@@ -132,8 +132,9 @@ class VipPeriodTests(unittest.TestCase):
         self.add_period(
             "2026-03-01T00:00:00+00:00", "2026-04-01T00:00:00+00:00", quota=9)
         self.db.executemany(
-            "INSERT INTO vip_period_selections(period_id,user_id,series_id,selected_at) VALUES(7,7,?,?)",
-            [(101, "2026-01-05T00:00:00+00:00"), (102, "2026-01-06T00:00:00+00:00")],
+            "INSERT INTO vip_period_selections(period_id,user_id,series_id,selected_at) VALUES(?,?,?,?)",
+            [(first, 7, 101, "2026-01-05T00:00:00+00:00"),
+             (first, 7, 102, "2026-01-06T00:00:00+00:00")],
         )
         self.db.commit()
 

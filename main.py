@@ -3616,7 +3616,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             duration_text = f"{total_months} ماه"
         else:
             duration_text = f"{max(0, (end_date.date() - start_date.date()).days)} روز"
-        status_text = "فعال ✅" if active else "منقضی شده ⛔"
+        status_text = ("تعلیق‌شده ⛔" if sub["status"] == "suspended"
+                       else ("فعال ✅" if active else "منقضی شده ⛔"))
         details = (
             "📅 وضعیت اشتراک VIP شما\n\n"
             f"وضعیت: {status_text}\n"

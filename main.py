@@ -2002,6 +2002,120 @@ async def render_receipt_archive(message, context, edit=False):
         except Exception: await message.reply_text('\n'.join(lines), reply_markup=markup)
     else: await message.reply_text('\n'.join(lines), reply_markup=markup)
 
+def delete_archived_order_and_receipt(order_id, admin_id):
+    """Atomically remove one archived receipt/order and repair its linked VIP entitlement."""
+    oid = int(order_id)
+    row = db.execute(
+        "SELECT id,user_id,product_id,amount,status,created FROM orders WHERE id=?", (oid,)
+    ).fetchone()
+    receipt_row = db.execute(
+        "SELECT order_id,user_id,amount,status,created FROM payment_receipts WHERE order_id=?", (oid,)
+    ).fetchone()
+    if not row and not receipt_row:
+        return None
+
+    source = row or receipt_row
+    counted_in_sales = bool(row and row["status"] == "approved")
+    sales_deduction = int(row["amount"]) if counted_in_sales else 0
+    try:
+        db.execute("SAVEPOINT admin_receipt_delete")
+        db.execute("DELETE FROM orders WHERE id=?", (oid,))
+        db.execute("DELETE FROM payment_receipts WHERE order_id=?", (oid,))
+        if row and int(row["product_id"]) < 0 and row["status"] == "approved":
+            deleted_user = int(row["user_id"])
+            period = db.execute(
+                "SELECT id FROM vip_subscription_periods WHERE order_id=? AND user_id=?",
+                (oid, deleted_user)
+            ).fetchone()
+            if period:
+                period_id = int(period["id"])
+                db.execute("DELETE FROM vip_period_selections WHERE period_id=?", (period_id,))
+                db.execute("DELETE FROM vip_series_selections WHERE period_id=?", (period_id,))
+                db.execute("DELETE FROM vip_series_period_progress WHERE period_id=?", (period_id,))
+                db.execute("DELETE FROM vip_subscription_periods WHERE id=?", (period_id,))
+
+            other_vip_orders = db.execute(
+                "SELECT COUNT(*) FROM orders WHERE user_id=? AND product_id<0 AND status='approved'",
+                (deleted_user,)
+            ).fetchone()[0]
+            manual_rows = db.execute(
+                "SELECT details FROM admin_logs WHERE action='manual_vip_grant' AND details LIKE ?",
+                (f"user={deleted_user},%",)
+            ).fetchall()
+            manual_active = False
+            for manual_row in manual_rows:
+                match = re.search(r"(?:^|[,; ])end=([^,; ]+)", str(manual_row["details"] or ""))
+                if match:
+                    try:
+                        if parse_date(match.group(1)) > now():
+                            manual_active = True
+                            break
+                    except (TypeError, ValueError):
+                        continue
+
+            if not other_vip_orders and not manual_active:
+                db.execute("DELETE FROM subscriptions WHERE user_id=?", (deleted_user,))
+                db.execute("DELETE FROM vip_series_progress WHERE user_id=?", (deleted_user,))
+                db.execute("DELETE FROM vip_series_period_progress WHERE user_id=?", (deleted_user,))
+                db.execute("DELETE FROM vip_deliveries WHERE user_id=?", (deleted_user,))
+                db.execute("DELETE FROM vip_episode_deliveries WHERE user_id=?", (deleted_user,))
+                db.execute("DELETE FROM vip_period_selections WHERE user_id=?", (deleted_user,))
+                db.execute("DELETE FROM vip_series_selections WHERE user_id=?", (deleted_user,))
+                db.execute("DELETE FROM vip_subscription_periods WHERE user_id=?", (deleted_user,))
+            elif other_vip_orders:
+                # Preserve every remaining purchase period exactly as recorded.
+                # Never move an expired period forward or turn an old purchase
+                # into fresh VIP time merely because another receipt was deleted.
+                remaining_bounds = db.execute(
+                    "SELECT MIN(start_date) AS first_start, MAX(end_date) AS last_end "
+                    "FROM vip_subscription_periods WHERE user_id=?",
+                    (deleted_user,)
+                ).fetchone()
+                if remaining_bounds and remaining_bounds["first_start"] and remaining_bounds["last_end"]:
+                    new_status = "active" if parse_date(remaining_bounds["last_end"]) > now() else "expired"
+                    db.execute(
+                        "UPDATE subscriptions SET start_date=?,end_date=?,status=? WHERE user_id=?",
+                        (remaining_bounds["first_start"], remaining_bounds["last_end"], new_status, deleted_user)
+                    )
+            elif manual_active:
+                manual_periods = db.execute(
+                    "SELECT start_date,end_date FROM vip_subscription_periods "
+                    "WHERE user_id=? AND source='manual' AND end_date>? ORDER BY start_date",
+                    (deleted_user, stamp())
+                ).fetchall()
+                if manual_periods:
+                    db.execute(
+                        "UPDATE subscriptions SET start_date=?,end_date=?,status='active' WHERE user_id=?",
+                        (manual_periods[0]["start_date"], manual_periods[-1]["end_date"], deleted_user)
+                    )
+
+        audit_details = (
+            f"order_id={oid}; user_id={source['user_id']}; receipt_amount={source['amount']}; "
+            f"order_amount={(int(row['amount']) if row else 0)}; previous_status={source['status']}; "
+            f"sales_deducted={sales_deduction}; receipt_and_order_deleted=1; version=DVB-006"
+        )
+        db.execute(
+            "INSERT INTO admin_logs(admin_id,action,details,created) VALUES(?,?,?,?)",
+            (int(admin_id), "delete_order_and_receipt", audit_details, stamp())
+        )
+        db.execute("RELEASE SAVEPOINT admin_receipt_delete")
+        db.commit()
+    except Exception:
+        try:
+            db.execute("ROLLBACK TO SAVEPOINT admin_receipt_delete")
+            db.execute("RELEASE SAVEPOINT admin_receipt_delete")
+        except Exception:
+            db.rollback()
+        raise
+
+    return {
+        "order_id": oid,
+        "user_id": int(source["user_id"]),
+        "sales_deduction": sales_deduction,
+        "previous_status": str(source["status"]),
+    }
+
+
 async def render_pending_orders(message, offset=0, edit=False):
     """Render a live, editable page of pending orders with per-order and bulk deletion."""
     page_size = 15
@@ -2388,121 +2502,19 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await raw_q.message.reply_text("شناسه سفارش نامعتبر است.")
             return
         log.info("DVB-004 receipt deletion confirmation received admin=%s order_id=%s", uid, oid)
-        row = db.execute(
-            "SELECT id,user_id,product_id,amount,status,created FROM orders WHERE id=?", (oid,)
-        ).fetchone()
-        receipt_row = db.execute(
-            "SELECT order_id,user_id,amount,status,created FROM payment_receipts WHERE order_id=?", (oid,)
-        ).fetchone()
-        if not row and not receipt_row:
+        try:
+            deletion = delete_archived_order_and_receipt(oid, uid)
+        except Exception as exc:
+            log.exception("DVB-006 failed deleting receipt/order order_id=%s", oid)
+            await raw_q.message.reply_text(f"حذف انجام نشد. خطای ثبت‌شده: {type(exc).__name__}")
+            return
+        if deletion is None:
             await raw_q.message.reply_text("این سفارش و رسید قبلاً حذف شده‌اند یا در آرشیو وجود ندارند.")
             await render_receipt_archive(raw_q.message, context, edit=True)
             return
-        source = row or receipt_row
-        # Sales totals are calculated from approved operational orders. Only an
-        # approved order contributes to sales; receipt-only archive rows do not.
-        counted_in_sales = bool(row and row["status"] == "approved")
-        sales_deduction = int(row["amount"]) if counted_in_sales else 0
-        try:
-            db.execute("SAVEPOINT admin_receipt_delete")
-            # Delete both records in one SQLite transaction. This handles all
-            # receipt types/statuses, including receipt rows whose order is absent.
-            db.execute("DELETE FROM orders WHERE id=?", (oid,))
-            db.execute("DELETE FROM payment_receipts WHERE order_id=?", (oid,))
-            if row and int(row["product_id"]) < 0 and row["status"] == "approved":
-                deleted_user = int(row["user_id"])
-                period = db.execute(
-                    "SELECT id FROM vip_subscription_periods WHERE order_id=? AND user_id=?",
-                    (oid, deleted_user)
-                ).fetchone()
-                if period:
-                    period_id = int(period["id"])
-                    db.execute("DELETE FROM vip_period_selections WHERE period_id=?", (period_id,))
-                    db.execute("DELETE FROM vip_series_selections WHERE period_id=?", (period_id,))
-                    db.execute("DELETE FROM vip_series_period_progress WHERE period_id=?", (period_id,))
-                    db.execute("DELETE FROM vip_subscription_periods WHERE id=?", (period_id,))
-
-                other_vip_orders = db.execute(
-                    "SELECT COUNT(*) FROM orders WHERE user_id=? AND product_id<0 AND status='approved'",
-                    (deleted_user,)
-                ).fetchone()[0]
-                manual_rows = db.execute(
-                    "SELECT details FROM admin_logs WHERE action='manual_vip_grant' AND details LIKE ?",
-                    (f"user={deleted_user},%",)
-                ).fetchall()
-                manual_active = False
-                for manual_row in manual_rows:
-                    match = re.search(r"(?:^|[,; ])end=([^,; ]+)", str(manual_row["details"] or ""))
-                    if match:
-                        try:
-                            if parse_date(match.group(1)) > now():
-                                manual_active = True
-                                break
-                        except (TypeError, ValueError):
-                            continue
-
-                if not other_vip_orders and not manual_active:
-                    # No paid or currently-valid manual VIP entitlement remains.
-                    # Remove legacy grace/delivery state as well as the subscription.
-                    db.execute("DELETE FROM subscriptions WHERE user_id=?", (deleted_user,))
-                    db.execute("DELETE FROM vip_series_progress WHERE user_id=?", (deleted_user,))
-                    db.execute("DELETE FROM vip_series_period_progress WHERE user_id=?", (deleted_user,))
-                    db.execute("DELETE FROM vip_deliveries WHERE user_id=?", (deleted_user,))
-                    db.execute("DELETE FROM vip_episode_deliveries WHERE user_id=?", (deleted_user,))
-                    db.execute("DELETE FROM vip_period_selections WHERE user_id=?", (deleted_user,))
-                    db.execute("DELETE FROM vip_series_selections WHERE user_id=?", (deleted_user,))
-                    db.execute("DELETE FROM vip_subscription_periods WHERE user_id=?", (deleted_user,))
-                elif other_vip_orders:
-                    # Preserve every remaining purchase period exactly as recorded.
-                    # Never move an expired period forward or turn an old purchase
-                    # into fresh VIP time merely because another receipt was deleted.
-                    remaining_bounds = db.execute(
-                        "SELECT MIN(start_date) AS first_start, MAX(end_date) AS last_end "
-                        "FROM vip_subscription_periods WHERE user_id=?",
-                        (deleted_user,)
-                    ).fetchone()
-                    if remaining_bounds and remaining_bounds["first_start"] and remaining_bounds["last_end"]:
-                        new_status = "active" if parse_date(remaining_bounds["last_end"]) > now() else "expired"
-                        db.execute(
-                            "UPDATE subscriptions SET start_date=?,end_date=?,status=? WHERE user_id=?",
-                            (remaining_bounds["first_start"], remaining_bounds["last_end"], new_status, deleted_user)
-                        )
-                elif manual_active:
-                    # No paid VIP orders remain, but a currently valid manual
-                    # grant still entitles the user; do not leave deleted paid
-                    # months appended to that manual entitlement.
-                    manual_periods = db.execute(
-                        "SELECT start_date,end_date FROM vip_subscription_periods "
-                        "WHERE user_id=? AND source='manual' AND end_date>? ORDER BY start_date",
-                        (deleted_user, stamp())
-                    ).fetchall()
-                    if manual_periods:
-                        db.execute(
-                            "UPDATE subscriptions SET start_date=?,end_date=?,status='active' WHERE user_id=?",
-                            (manual_periods[0]["start_date"], manual_periods[-1]["end_date"], deleted_user)
-                        )
-            audit_details = (
-                f"order_id={oid}; user_id={source['user_id']}; receipt_amount={source['amount']}; "
-                f"order_amount={(int(row['amount']) if row else 0)}; previous_status={source['status']}; "
-                f"sales_deducted={sales_deduction}; receipt_and_order_deleted=1; version=DVB-005"
-            )
-            db.execute(
-                "INSERT INTO admin_logs(admin_id,action,details,created) VALUES(?,?,?,?)",
-                (uid, "delete_order_and_receipt", audit_details, stamp())
-            )
-            db.execute("RELEASE SAVEPOINT admin_receipt_delete")
-            db.commit()
-        except Exception as exc:
-            try:
-                db.execute("ROLLBACK TO SAVEPOINT admin_receipt_delete")
-                db.execute("RELEASE SAVEPOINT admin_receipt_delete")
-            except Exception:
-                db.rollback()
-            log.exception("DVB-005 failed deleting receipt/order order_id=%s", oid)
-            await raw_q.message.reply_text(f"حذف انجام نشد. خطای ثبت‌شده: {type(exc).__name__}")
-            return
+        sales_deduction = int(deletion["sales_deduction"])
         # A repeated confirmation finds no rows and cannot deduct sales twice.
-        if sales_deduction:
+        if sales_deduction:        if sales_deduction:
             financial_note = f"مبلغ {money(sales_deduction)} از فروش تأییدشده کسر شد."
         else:
             financial_note = "این رسید در فروش تأییدشده محاسبه نشده بود؛ مبلغ فروش تغییری نکرد."

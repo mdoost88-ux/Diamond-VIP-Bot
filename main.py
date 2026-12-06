@@ -355,6 +355,7 @@ CREATE TABLE IF NOT EXISTS payment_receipts (
     order_id INTEGER NOT NULL UNIQUE,
     user_id INTEGER NOT NULL,
     amount INTEGER NOT NULL,
+    product_id INTEGER,
     receipt_file_id TEXT NOT NULL,
     receipt_type TEXT,
     created TEXT NOT NULL,
@@ -382,6 +383,13 @@ ensure_column("products", "episode_number", "INTEGER")
 ensure_column("products", "file_unique_id", "TEXT")
 ensure_column("products", "file_name", "TEXT")
 ensure_column("products", "planned_episode_count", "INTEGER NOT NULL DEFAULT 0")
+ensure_column("payment_receipts", "product_id", "INTEGER")
+# Recover product type for older receipt-ledger rows while their order still exists.
+db.execute("""UPDATE payment_receipts
+    SET product_id=(SELECT product_id FROM orders WHERE orders.id=payment_receipts.order_id)
+    WHERE product_id IS NULL AND EXISTS (
+        SELECT 1 FROM orders WHERE orders.id=payment_receipts.order_id
+    )""")
 ensure_column("series_completion", "actual_episode_count", "INTEGER NOT NULL DEFAULT 0")
 # Backfill the actual uploaded episode count for series completed by older versions.
 db.execute("""UPDATE series_completion SET actual_episode_count=(
@@ -2061,7 +2069,7 @@ def delete_archived_order_and_receipt(order_id, admin_id):
         "SELECT id,user_id,product_id,amount,status,created FROM orders WHERE id=?", (oid,)
     ).fetchone()
     receipt_row = db.execute(
-        "SELECT order_id,user_id,amount,status,created FROM payment_receipts WHERE order_id=?", (oid,)
+        "SELECT order_id,user_id,amount,product_id,status,created FROM payment_receipts WHERE order_id=?", (oid,)
     ).fetchone()
     if not row and not receipt_row:
         return None
@@ -2073,8 +2081,10 @@ def delete_archived_order_and_receipt(order_id, admin_id):
         db.execute("SAVEPOINT admin_receipt_delete")
         db.execute("DELETE FROM orders WHERE id=?", (oid,))
         db.execute("DELETE FROM payment_receipts WHERE order_id=?", (oid,))
-        if row and int(row["product_id"]) < 0 and row["status"] == "approved":
-            deleted_user = int(row["user_id"])
+        vip_product_id = int(row["product_id"]) if row else int(receipt_row["product_id"] or 0)
+        vip_order_status = row["status"] if row else receipt_row["status"]
+        if vip_product_id < 0 and vip_order_status == "approved":
+            deleted_user = int(source["user_id"])
             period = db.execute(
                 "SELECT id FROM vip_subscription_periods WHERE order_id=? AND user_id=?",
                 (oid, deleted_user)
@@ -5233,11 +5243,12 @@ async def receipt(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await msg.reply_text("سفارش معتبر یا در انتظار بررسی پیدا نشد. دوباره از منو اقدام کنید.")
         return
     db.execute("UPDATE orders SET receipt_file_id=?,receipt_type=? WHERE id=?", (file_id, file_type, oid))
-    db.execute("""INSERT INTO payment_receipts(order_id,user_id,amount,receipt_file_id,receipt_type,created,status)
-        VALUES(?,?,?,?,?,?,?) ON CONFLICT(order_id) DO UPDATE SET
-        user_id=excluded.user_id,amount=excluded.amount,receipt_file_id=excluded.receipt_file_id,
-        receipt_type=excluded.receipt_type,created=excluded.created,status=excluded.status""",
-        (oid, order['user_id'], order['amount'], file_id, file_type, order['created'], order['status']))
+    db.execute("""INSERT INTO payment_receipts(order_id,user_id,amount,product_id,receipt_file_id,receipt_type,created,status)
+        VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(order_id) DO UPDATE SET
+        user_id=excluded.user_id,amount=excluded.amount,product_id=excluded.product_id,
+        receipt_file_id=excluded.receipt_file_id,receipt_type=excluded.receipt_type,
+        created=excluded.created,status=excluded.status""",
+        (oid, order['user_id'], order['amount'], order['product_id'], file_id, file_type, order['created'], order['status']))
     db.commit()
     context.user_data.pop("waiting_receipt", None)
     buttons = [[InlineKeyboardButton("✅ تأیید", callback_data=f"approve_{oid}"),

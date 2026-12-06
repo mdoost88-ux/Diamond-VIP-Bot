@@ -30,7 +30,7 @@ assert 'actual_episode_count' in completion_columns
 assert db.execute('SELECT COUNT(*) FROM users').fetchone()[0] == 0
 app = main.build_application()
 assert app.job_queue is not None
-assert len(app.handlers) >= 2
+assert sum(len(group) for group in app.handlers.values()) >= 8
 """
     return subprocess.run(
         [sys.executable, "-c", script],

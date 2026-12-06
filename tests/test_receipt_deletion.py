@@ -43,7 +43,6 @@ class ReceiptDeletionTests(unittest.TestCase):
                 user_id INTEGER NOT NULL,
                 product_id INTEGER NOT NULL,
                 amount INTEGER NOT NULL,
-                product_id INTEGER,
                 status TEXT NOT NULL,
                 created TEXT NOT NULL
             );
@@ -51,6 +50,7 @@ class ReceiptDeletionTests(unittest.TestCase):
                 order_id INTEGER PRIMARY KEY,
                 user_id INTEGER NOT NULL,
                 amount INTEGER NOT NULL,
+                product_id INTEGER,
                 status TEXT NOT NULL,
                 created TEXT NOT NULL
             );

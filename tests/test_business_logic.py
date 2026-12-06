@@ -16,6 +16,7 @@ FUNCTIONS = {
     "now",
     "stamp",
     "record_vip_subscription_period",
+    "queue_vip_series_entry",
     "_jalali_to_gregorian",
     "_gregorian_to_jalali",
     "_as_datetime",
@@ -84,6 +85,17 @@ class VipPeriodTests(unittest.TestCase):
                 series_id INTEGER NOT NULL,
                 selected_at TEXT NOT NULL,
                 UNIQUE(period_id, series_id)
+            );
+            CREATE TABLE vip_deliveries (
+                user_id INTEGER NOT NULL,
+                product_id INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                sent_at TEXT,
+                error TEXT,
+                retry_count INTEGER NOT NULL DEFAULT 0,
+                retry_at TEXT,
+                created_at TEXT,
+                PRIMARY KEY(user_id,product_id)
             );
         """)
         # Function objects keep the globals dictionary used at compile time.
@@ -170,6 +182,26 @@ class VipPeriodTests(unittest.TestCase):
         self.assertTrue(self.ns["vip_series_is_selected"](7, 101, at_first))
         self.assertFalse(self.ns["vip_series_is_selected"](7, 101, at_second))
         self.assertEqual(first, 1)
+
+    def test_new_period_selection_requeues_a_previously_sent_series_link(self):
+        self.db.execute(
+            "INSERT INTO vip_deliveries(user_id,product_id,status,sent_at,error,retry_count,retry_at,created_at) "
+            "VALUES(7,101,'sent','2026-01-10','old failure',4,'2026-01-11','2026-01-01')")
+        self.db.commit()
+
+        self.ns["queue_vip_series_entry"](7, 101)
+        row = self.db.execute(
+            "SELECT status,sent_at,error,retry_count,retry_at FROM vip_deliveries "
+            "WHERE user_id=7 AND product_id=101"
+        ).fetchone()
+        self.assertEqual(row["status"], "pending")
+        self.assertIsNone(row["sent_at"])
+        self.assertIsNone(row["error"])
+        self.assertEqual(row["retry_count"], 0)
+        self.assertIsNone(row["retry_at"])
+        self.assertEqual(
+            self.db.execute("SELECT COUNT(*) FROM vip_deliveries WHERE user_id=7 AND product_id=101").fetchone()[0],
+            1)
 
     def test_subscription_months_create_three_independent_quota_slots_each(self):
         start = datetime(2026, 1, 1, tzinfo=timezone.utc)

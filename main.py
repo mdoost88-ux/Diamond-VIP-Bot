@@ -1712,6 +1712,7 @@ def _receipt_filters(context):
 
 
 async def render_receipt_archive(message, context, edit=False):
+    """Render every archived receipt in manageable pages; filters never restrict receipt type."""
     f = _receipt_filters(context)
     where = ['o.receipt_file_id IS NOT NULL', "TRIM(o.receipt_file_id) <> ''"]
     args = []
@@ -1727,19 +1728,42 @@ async def render_receipt_archive(message, context, edit=False):
         where.append('o.amount = ?'); args.append(int(f['amount']))
     if f.get('status'):
         where.append('o.status = ?'); args.append(f['status'])
-    sql = "SELECT o.order_id AS id,o.user_id,o.amount,o.status,o.created,o.receipt_type,o.receipt_file_id,u.username FROM payment_receipts o LEFT JOIN users u ON u.id=o.user_id WHERE " + ' AND '.join(where) + ' ORDER BY o.order_id DESC LIMIT 50'
-    rows = db.execute(sql, args).fetchall()
+
+    where_sql = ' AND '.join(where)
+    total = db.execute(
+        "SELECT COUNT(*) FROM payment_receipts o LEFT JOIN users u ON u.id=o.user_id WHERE " + where_sql,
+        args
+    ).fetchone()[0]
+    page_size = 15
+    total_pages = max(1, (int(total) + page_size - 1) // page_size)
+    page = max(0, min(int(context.user_data.get('receipt_archive_page', 0)), total_pages - 1))
+    context.user_data['receipt_archive_page'] = page
+    sql = ("SELECT o.order_id AS id,o.user_id,o.amount,o.status,o.created,o.receipt_type,"
+           "o.receipt_file_id,u.username FROM payment_receipts o "
+           "LEFT JOIN users u ON u.id=o.user_id WHERE " + where_sql +
+           " ORDER BY o.order_id DESC LIMIT ? OFFSET ?")
+    rows = db.execute(sql, args + [page_size, page * page_size]).fetchall()
     status_names = {'pending':'در انتظار', 'approved':'تأییدشده', 'rejected':'ردشده'}
-    lines = ['🧾 آرشیو رسیدهای پرداخت (حداکثر ۵۰ نتیجه اخیر)']
-    if not rows: lines.append('رسیدی با این فیلترها پیدا نشد.')
+    lines = [f'🧾 آرشیو کامل رسیدهای پرداخت | صفحه {page + 1} از {total_pages}',
+             f'تعداد رسیدهای منطبق با فیلتر: {total}']
+    if not rows:
+        lines.append('رسیدی با این فیلترها پیدا نشد.')
     buttons=[]
     for r in rows:
         who = ('@'+r['username']) if r['username'] else str(r['user_id'])
-        lines.append(f"\n#{r['id']} | {who} | {money(r['amount'])}\n{status_names.get(r['status'],r['status'])} | {r['created']}")
+        receipt_kind = 'سند' if r['receipt_type'] == 'document' else ('تصویر' if r['receipt_type'] == 'photo' else str(r['receipt_type'] or 'نوع نامشخص'))
+        lines.append(f"\n#{r['id']} | {who} | {money(r['amount'])}\n{status_names.get(r['status'],r['status'])} | {receipt_kind} | {r['created']}")
         buttons.append([
             InlineKeyboardButton(f"👁 رسید #{r['id']} | {r['user_id']}", callback_data=f"receipt_view_{r['id']}"),
             InlineKeyboardButton("🗑 حذف سفارش و رسید", callback_data=f"receipt_delete_{r['id']}")
         ])
+    nav = []
+    if page > 0:
+        nav.append(InlineKeyboardButton('⬅️ صفحه قبل', callback_data=f'receipt_page_{page - 1}'))
+    if page + 1 < total_pages:
+        nav.append(InlineKeyboardButton('صفحه بعد ➡️', callback_data=f'receipt_page_{page + 1}'))
+    if nav:
+        buttons.append(nav)
     buttons += [
         [InlineKeyboardButton('🔎 فیلتر مشتری (نام کاربری/شناسه)', callback_data='receipt_filter_customer')],
         [InlineKeyboardButton('📅 بازه تاریخ شمسی', callback_data='receipt_filter_dates'), InlineKeyboardButton('💰 فیلتر مبلغ', callback_data='receipt_filter_amount')],
@@ -1751,7 +1775,6 @@ async def render_receipt_archive(message, context, edit=False):
         try: await message.edit_text('\n'.join(lines), reply_markup=markup)
         except Exception: await message.reply_text('\n'.join(lines), reply_markup=markup)
     else: await message.reply_text('\n'.join(lines), reply_markup=markup)
-
 
 async def render_pending_orders(message, offset=0, edit=False):
     """Render a live, editable page of pending orders with per-order and bulk deletion."""
@@ -2150,8 +2173,14 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await render_receipt_archive(raw_q.message, context, edit=True)
             return
         source = row or receipt_row
+        # Sales totals are calculated from approved operational orders. Only an
+        # approved order contributes to sales; receipt-only archive rows do not.
+        counted_in_sales = bool(row and row["status"] == "approved")
+        sales_deduction = int(row["amount"]) if counted_in_sales else 0
         try:
             db.execute("SAVEPOINT admin_receipt_delete")
+            # Delete both records in one SQLite transaction. This handles all
+            # receipt types/statuses, including receipt rows whose order is absent.
             db.execute("DELETE FROM orders WHERE id=?", (oid,))
             db.execute("DELETE FROM payment_receipts WHERE order_id=?", (oid,))
             if row and int(row["product_id"]) < 0 and row["status"] == "approved":
@@ -2169,14 +2198,21 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 db.execute("RELEASE SAVEPOINT admin_receipt_delete")
             except Exception:
                 db.rollback()
-            log.exception("DVB-004 failed deleting receipt/order order_id=%s", oid)
+            log.exception("DVB-005 failed deleting receipt/order order_id=%s", oid)
             await raw_q.message.reply_text(f"حذف انجام نشد. خطای ثبت‌شده: {type(exc).__name__}")
             return
+        # A repeated confirmation finds no rows and cannot deduct sales twice.
         log_admin(uid, "delete_order_and_receipt",
-                  f"order_id={oid}; user_id={source['user_id']}; amount={source['amount']}; previous_status={source['status']}; order_and_receipt_deleted=1; version=DVB-004")
+                  f"order_id={oid}; user_id={source['user_id']}; receipt_amount={source['amount']}; "
+                  f"order_amount={(int(row['amount']) if row else 0)}; previous_status={source['status']}; "
+                  f"sales_deducted={sales_deduction}; receipt_and_order_deleted=1; version=DVB-005")
+        if sales_deduction:
+            financial_note = f"مبلغ {money(sales_deduction)} از فروش تأییدشده کسر شد."
+        else:
+            financial_note = "این رسید در فروش تأییدشده محاسبه نشده بود؛ مبلغ فروش تغییری نکرد."
         await raw_q.message.reply_text(
-            f"✅ سفارش #{oid} و رسید آن حذف شدند.\n"
-            f"مبلغ {money(source['amount'])} از گزارش فروش خارج شد."
+            f"✅ سفارش/رسید شماره #{oid} حذف شدند.\n{financial_note}\n"
+            "آمار داشبورد و گزارش فروش از اطلاعات باقی‌مانده محاسبه می‌شود."
         )
         await render_receipt_archive(raw_q.message, context, edit=True)
         return
@@ -4205,6 +4241,16 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not is_admin(uid): return
         context.user_data['bottom_menu'] = 'admin'
         context.user_data.pop('receipt_filters', None)
+        context.user_data['receipt_archive_page'] = 0
+        await render_receipt_archive(raw_q.message, context, edit=True)
+        return
+
+    if action.startswith('receipt_page_'):
+        if not is_admin(uid): return
+        try:
+            context.user_data['receipt_archive_page'] = max(0, int(action.rsplit('_', 1)[1]))
+        except (ValueError, IndexError):
+            context.user_data['receipt_archive_page'] = 0
         await render_receipt_archive(raw_q.message, context, edit=True)
         return
 

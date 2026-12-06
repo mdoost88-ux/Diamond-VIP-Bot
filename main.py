@@ -6494,14 +6494,10 @@ async def _verify_diamond_owner_lock():
         )
 
 
-def run():
+def build_application():
+    """Build and wire the Telegram application without starting network polling."""
     if not TOKEN:
         raise RuntimeError("TELEGRAM_BOT_TOKEN (or BOT_TOKEN) environment variable is missing.")
-    # Verify ownership before creating handlers, opening polling, or serving users.
-    # asyncio.run() closes the temporary loop it creates. Python 3.13 no longer
-    # implicitly creates a current loop, while PTB run_polling() expects one.
-    asyncio.run(_verify_diamond_owner_lock())
-    asyncio.set_event_loop(asyncio.new_event_loop())
     app = Application.builder().token(TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("cancel", cancel))
@@ -6525,6 +6521,18 @@ def run():
         app.job_queue.run_repeating(retry_vip_deliveries, interval=300, first=120)
     else:
         log.warning("JobQueue unavailable; expiry, reminders and delivery retries are disabled.")
+    return app
+
+
+def run():
+    if not TOKEN:
+        raise RuntimeError("TELEGRAM_BOT_TOKEN (or BOT_TOKEN) environment variable is missing.")
+    # Verify ownership before opening polling or serving users.
+    # asyncio.run() closes the temporary loop it creates. Python 3.13 no longer
+    # implicitly creates a current loop, while PTB run_polling() expects one.
+    asyncio.run(_verify_diamond_owner_lock())
+    asyncio.set_event_loop(asyncio.new_event_loop())
+    app = build_application()
     app.run_polling()
 
 

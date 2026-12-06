@@ -43,6 +43,7 @@ class ReceiptDeletionTests(unittest.TestCase):
                 user_id INTEGER NOT NULL,
                 product_id INTEGER NOT NULL,
                 amount INTEGER NOT NULL,
+                product_id INTEGER,
                 status TEXT NOT NULL,
                 created TEXT NOT NULL
             );
@@ -93,7 +94,7 @@ class ReceiptDeletionTests(unittest.TestCase):
             "INSERT INTO orders VALUES(?,7, -1, ?, 'approved', ?)",
             (order_id, amount, start))
         self.db.execute(
-            "INSERT INTO payment_receipts VALUES(?,7,?,'approved',?)",
+            "INSERT INTO payment_receipts VALUES(?,7,?,-1,'approved',?)",
             (order_id, amount, start))
         period_id = self.db.execute(
             "INSERT INTO vip_subscription_periods(user_id,start_date,end_date,quota_total,created_at,source,order_id) "
@@ -148,7 +149,7 @@ class ReceiptDeletionTests(unittest.TestCase):
         self.db.execute(
             "INSERT INTO orders VALUES(701,7,-1,4000,'pending','2026-12-01T00:00:00+00:00')")
         self.db.execute(
-            "INSERT INTO payment_receipts VALUES(701,7,4000,'pending','2026-12-01T00:00:00+00:00')")
+            "INSERT INTO payment_receipts VALUES(701,7,4000,-1,'pending','2026-12-01T00:00:00+00:00')")
         self.db.execute(
             "INSERT INTO subscriptions VALUES(7,'2026-11-26T00:00:00+00:00','2026-12-26T00:00:00+00:00','active')")
         self.db.commit()
@@ -162,7 +163,7 @@ class ReceiptDeletionTests(unittest.TestCase):
 
     def test_orphan_archived_receipt_can_be_deleted_without_sales_deduction(self):
         self.db.execute(
-            "INSERT INTO payment_receipts VALUES(801,8,9000,'rejected','2026-11-01T00:00:00+00:00')")
+            "INSERT INTO payment_receipts VALUES(801,8,9000,123,'rejected','2026-11-01T00:00:00+00:00')")
         self.db.commit()
 
         result = self.delete(801, 9286109408)
@@ -180,7 +181,7 @@ class ReceiptDeletionTests(unittest.TestCase):
         self.db.execute(
             "INSERT INTO orders VALUES(901,7,123,7000,'approved','2026-12-01T00:00:00+00:00')")
         self.db.execute(
-            "INSERT INTO payment_receipts VALUES(901,7,7000,'approved','2026-12-01T00:00:00+00:00')")
+            "INSERT INTO payment_receipts VALUES(901,7,7000,123,'approved','2026-12-01T00:00:00+00:00')")
         self.db.execute(
             "INSERT INTO subscriptions VALUES(7,'2026-11-26T00:00:00+00:00','2026-12-26T00:00:00+00:00','active')")
         self.db.commit()
@@ -191,6 +192,26 @@ class ReceiptDeletionTests(unittest.TestCase):
         self.assertEqual(
             self.db.execute("SELECT COALESCE(SUM(amount),0) FROM orders WHERE status='approved'").fetchone()[0],
             0)
+
+    def test_orphan_approved_vip_receipt_removes_its_linked_period(self):
+        start = "2026-11-26T00:00:00+00:00"
+        end = "2026-12-26T00:00:00+00:00"
+        self.db.execute(
+            "INSERT INTO payment_receipts VALUES(802,7,9000,-1,'approved',?)", (start,))
+        period_id = self.db.execute(
+            "INSERT INTO vip_subscription_periods(user_id,start_date,end_date,quota_total,created_at,source,order_id) "
+            "VALUES(7,?,?,3,?,'purchase',802)", (start, end, start)
+        ).lastrowid
+        self.db.execute("INSERT INTO subscriptions VALUES(7,?,?, 'active')", (start, end))
+        self.db.execute("INSERT INTO vip_series_period_progress VALUES(?,?,?)", (period_id,7,88))
+        self.db.commit()
+
+        result = self.delete(802, 9286109408)
+        self.assertEqual(result["sales_deduction"], 0)
+        self.assertIsNone(self.db.execute("SELECT 1 FROM payment_receipts WHERE order_id=802").fetchone())
+        self.assertIsNone(self.db.execute("SELECT 1 FROM vip_subscription_periods WHERE id=?", (period_id,)).fetchone())
+        self.assertIsNone(self.db.execute("SELECT 1 FROM vip_series_period_progress WHERE period_id=?", (period_id,)).fetchone())
+        self.assertIsNone(self.db.execute("SELECT 1 FROM subscriptions WHERE user_id=7").fetchone())
 
     def test_failed_audit_insert_rolls_back_financial_and_vip_changes(self):
         period_id = self.add_vip_order(

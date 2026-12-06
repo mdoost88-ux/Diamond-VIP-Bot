@@ -1761,6 +1761,10 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
     sent = failed = 0
     for row in subscribers:
         user_id = row["user_id"]
+        # Permanent purchasers already own every present and future episode;
+        # avoid duplicating the VIP auto-delivery stream for the same series.
+        if has_purchase_access(user_id, product):
+            continue
         currently_vip = subscription_is_valid(user_id, now())
         # Determine entitlement at the content's publication time, not at retry
         # time. A delayed callback/retry must not erase an entitlement earned
@@ -1858,6 +1862,29 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
         result = await process_vip_delivery(context, user_id, product["id"])
         sent += result == "sent"
         failed += result == "failed"
+        # A series record can be published after its episodes were uploaded
+        # (for example, an admin finishes a batch before exposing the series).
+        # Deliver every already-available episode in order as well; future
+        # episodes continue through this same per-episode delivery path.
+        if published["category"] == "series":
+            existing_episodes = db.execute(
+                "SELECT id FROM products WHERE parent_id=? AND category='episode' "
+                "AND active=1 AND deleted_at IS NULL AND file_id IS NOT NULL",
+                (int(product["id"]),)
+            ).fetchall()
+            existing_episodes = sorted(
+                existing_episodes,
+                key=lambda episode: _episode_sort_key(
+                    db.execute("SELECT * FROM products WHERE id=?", (int(episode["id"]),)).fetchone()
+                )
+            )
+            for episode in existing_episodes:
+                episode_result = await deliver_new_content_to_active_vips(
+                    context, int(episode["id"]), notify_admin=False,
+                    target_user_id=int(user_id)
+                )
+                sent += int(episode_result.get("sent", 0))
+                failed += int(episode_result.get("failed", 0))
     log.info("VIP delivery queued product=%s eligible=%s sent=%s failed=%s", product["id"], len(subscribers), sent, failed)
     if notify_admin:
         try:

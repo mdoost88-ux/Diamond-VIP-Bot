@@ -2190,6 +2190,15 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 ).fetchone()[0]
                 if not other_vip_orders:
                     db.execute("DELETE FROM subscriptions WHERE user_id=?", (row["user_id"],))
+            audit_details = (
+                f"order_id={oid}; user_id={source['user_id']}; receipt_amount={source['amount']}; "
+                f"order_amount={(int(row['amount']) if row else 0)}; previous_status={source['status']}; "
+                f"sales_deducted={sales_deduction}; receipt_and_order_deleted=1; version=DVB-005"
+            )
+            db.execute(
+                "INSERT INTO admin_logs(admin_id,action,details,created) VALUES(?,?,?,?)",
+                (uid, "delete_order_and_receipt", audit_details, stamp())
+            )
             db.execute("RELEASE SAVEPOINT admin_receipt_delete")
             db.commit()
         except Exception as exc:
@@ -2202,10 +2211,6 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await raw_q.message.reply_text(f"حذف انجام نشد. خطای ثبت‌شده: {type(exc).__name__}")
             return
         # A repeated confirmation finds no rows and cannot deduct sales twice.
-        log_admin(uid, "delete_order_and_receipt",
-                  f"order_id={oid}; user_id={source['user_id']}; receipt_amount={source['amount']}; "
-                  f"order_amount={(int(row['amount']) if row else 0)}; previous_status={source['status']}; "
-                  f"sales_deducted={sales_deduction}; receipt_and_order_deleted=1; version=DVB-005")
         if sales_deduction:
             financial_note = f"مبلغ {money(sales_deduction)} از فروش تأییدشده کسر شد."
         else:

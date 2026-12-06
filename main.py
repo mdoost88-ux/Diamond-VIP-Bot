@@ -3892,23 +3892,25 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     numbered.setdefault(number, []).append(ep)
 
             max_number = max(numbered.keys(), default=0)
+            planned_count = max(0, int(product["planned_episode_count"] or 0))
+            expected_max = max(max_number, planned_count)
             episode_page_size = 10
-            # Page over the expected numeric sequence, not merely existing rows,
-            # so absent episode numbers are visible as explicit upload gaps.
-            page_count = max(1, (max_number + episode_page_size - 1) // episode_page_size)
+            # Include the planned tail as explicit empty upload slots, even when
+            # no file has yet been uploaded for the final expected episode numbers.
+            page_count = max(1, (expected_max + episode_page_size - 1) // episode_page_size)
             episode_page = min(episode_page, page_count - 1)
             first_number = episode_page * episode_page_size + 1
-            last_number = min(max_number, first_number + episode_page_size - 1)
-            missing_numbers = [n for n in range(1, max_number + 1) if n not in numbered]
+            last_number = min(expected_max, first_number + episode_page_size - 1)
+            missing_numbers = [n for n in range(1, expected_max + 1) if n not in numbered]
             lines.extend([
                 "",
-                f"تعداد فایل‌های ثبت‌شده: {total_eps} | بیشترین شماره: {max_number or '—'}",
-                f"شماره‌های مفقود تا آخرین قسمت ثبت‌شده: {len(missing_numbers)}",
+                f"تعداد قسمت برنامه‌ریزی‌شده: {planned_count or 'ثبت نشده'} | فایل‌های ثبت‌شده: {total_eps} | بیشترین شماره موجود: {max_number or '—'}",
+                f"شماره‌های خالی در بازه برنامه‌ریزی‌شده/ثبت‌شده: {len(missing_numbers)}",
                 f"جدول قسمت‌ها | صفحه {episode_page + 1} از {page_count}",
                 "شماره | وضعیت | نام اصلی فایل"
             ])
 
-            if max_number:
+            if expected_max:
                 for number in range(first_number, last_number + 1):
                     rows_for_number = numbered.get(number, [])
                     if not rows_for_number:

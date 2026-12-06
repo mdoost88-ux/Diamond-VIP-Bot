@@ -1242,9 +1242,11 @@ def record_vip_series_start(user_id, series_id, episode_id=None, at_time=None):
     never revoke access already earned by a subscriber.
     """
     at_time = at_time or now()
-    if not subscription_is_valid(user_id, at_time):
-        return False
     period = current_vip_period(user_id, at_time)
+    # Period ledger remains authoritative for historical publication times,
+    # even if a cleanup task has since changed subscriptions.status to expired.
+    if not period and not subscription_is_valid(user_id, at_time):
+        return False
     if period:
         db.execute("""INSERT INTO vip_series_period_progress(user_id,series_id,period_id,started_at,last_episode_id)
             VALUES(?,?,?,?,?) ON CONFLICT(user_id,series_id,period_id) DO UPDATE SET
@@ -1263,12 +1265,16 @@ def record_vip_series_start(user_id, series_id, episode_id=None, at_time=None):
 def vip_series_earned_in_active_period(user_id, series_id, at_time=None):
     """True when the series or any available episode was published during this active subscription."""
     at_time = at_time or now()
-    if not subscription_is_valid(user_id, at_time):
-        return False
+    period = current_vip_period(user_id, at_time)
     sub = db.execute("SELECT start_date FROM subscriptions WHERE user_id=? AND status='active'", (int(user_id),)).fetchone()
-    if not sub:
+    if not period and not subscription_is_valid(user_id, at_time):
         return False
-    start = sub["start_date"]
+    if period:
+        start = period["start_date"]
+    elif sub:
+        start = sub["start_date"]
+    else:
+        return False
     end = stamp(at_time)
     row = db.execute("""SELECT 1 FROM products s
         WHERE s.id=? AND s.category='series' AND s.active=1 AND s.deleted_at IS NULL
@@ -1573,8 +1579,9 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
         notice_name = product["name"]
 
     active_subscribers = db.execute(
-        "SELECT user_id FROM subscriptions WHERE status='active' AND start_date<=? AND end_date>?",
-        (stamp(published_at), stamp(published_at))
+        "SELECT user_id FROM vip_subscription_periods WHERE start_date<=? AND end_date>? "
+        "UNION SELECT user_id FROM subscriptions WHERE status='active' AND start_date<=? AND end_date>?",
+        (stamp(published_at), stamp(published_at), stamp(published_at), stamp(published_at))
     ).fetchall()
     eligible_set = {int(row["user_id"]) for row in active_subscribers}
     # A series earned during a valid subscription must continue to its final
@@ -1596,7 +1603,8 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
         # Determine entitlement at the content's publication time, not at retry
         # time. A delayed callback/retry must not erase an entitlement earned
         # while the subscriber's VIP period was active.
-        eligible_at_publish = subscription_is_valid(user_id, published_at)
+        eligible_at_publish = (current_vip_period(user_id, published_at) is not None
+                               or subscription_is_valid(user_id, published_at))
         grace_entitled = has_vip_series_grace(user_id, product["id"])
         earned_in_period = eligible_at_publish and vip_series_earned_in_active_period(
             user_id, product["id"], published_at

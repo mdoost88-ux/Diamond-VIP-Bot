@@ -298,7 +298,8 @@ CREATE TABLE IF NOT EXISTS vip_subscription_periods (
     end_date TEXT NOT NULL,
     quota_total INTEGER NOT NULL,
     created_at TEXT NOT NULL,
-    source TEXT NOT NULL DEFAULT 'migration'
+    source TEXT NOT NULL DEFAULT 'migration',
+    order_id INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_vip_period_user_dates
     ON vip_subscription_periods(user_id, start_date, end_date);
@@ -319,6 +320,15 @@ CREATE TABLE IF NOT EXISTS vip_period_selections (
     series_id INTEGER NOT NULL,
     selected_at TEXT NOT NULL,
     UNIQUE(period_id, series_id)
+);
+CREATE TABLE IF NOT EXISTS vip_series_period_progress (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    series_id INTEGER NOT NULL,
+    period_id INTEGER NOT NULL,
+    started_at TEXT NOT NULL,
+    last_episode_id INTEGER,
+    UNIQUE(user_id, series_id, period_id)
 );
 CREATE INDEX IF NOT EXISTS idx_vip_period_selections_user_period ON vip_period_selections(user_id, period_id);
 CREATE TABLE IF NOT EXISTS series_completion (
@@ -377,6 +387,7 @@ db.commit()
 ensure_column("orders", "receipt_type", "TEXT")
 ensure_column("vip_series_selections", "period_id", "INTEGER NOT NULL DEFAULT 0")
 ensure_column("subscriptions", "status", "TEXT NOT NULL DEFAULT 'active'")
+ensure_column("vip_subscription_periods", "order_id", "INTEGER")
 for column, declaration in (
     ("published_at", "TEXT"),
     ("source_chat_id", "INTEGER"), ("source_message_id", "INTEGER")
@@ -393,6 +404,8 @@ db.execute("CREATE INDEX IF NOT EXISTS idx_subscriptions_active_end ON subscript
 db.execute("CREATE INDEX IF NOT EXISTS idx_products_active_category ON products(active, category)")
 db.execute("CREATE INDEX IF NOT EXISTS idx_vip_deliveries_status ON vip_deliveries(status)")
 db.execute("CREATE INDEX IF NOT EXISTS idx_vip_series_progress_series ON vip_series_progress(series_id)")
+db.execute("CREATE INDEX IF NOT EXISTS idx_vip_series_period_progress_series ON vip_series_period_progress(series_id)")
+db.execute("CREATE INDEX IF NOT EXISTS idx_vip_period_order ON vip_subscription_periods(order_id)")
 db.execute("PRAGMA journal_mode=WAL")
 db.execute("PRAGMA busy_timeout=5000")
 
@@ -491,12 +504,12 @@ def parse_date(value):
     dt = datetime.fromisoformat(value)
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
-def record_vip_subscription_period(user_id, start_date, end_date, months, source="purchase"):
+def record_vip_subscription_period(user_id, start_date, end_date, months, source="purchase", order_id=None):
     """Create an independent, non-carrying quota ledger for one subscription purchase."""
     months = max(1, min(12, int(months)))
     db.execute(
-        "INSERT INTO vip_subscription_periods(user_id,start_date,end_date,quota_total,created_at,source) VALUES(?,?,?,?,?,?)",
-        (int(user_id), stamp(start_date), stamp(end_date), months * 3, stamp(), source),
+        "INSERT INTO vip_subscription_periods(user_id,start_date,end_date,quota_total,created_at,source,order_id) VALUES(?,?,?,?,?,?,?)",
+        (int(user_id), stamp(start_date), stamp(end_date), months * 3, stamp(), source, int(order_id) if order_id is not None else None),
     )
 
 # One-time, conservative migration from the legacy 30-days-per-month rule.
@@ -1220,10 +1233,18 @@ def record_vip_series_start(user_id, series_id, episode_id=None, at_time=None):
     at_time = at_time or now()
     if not subscription_is_valid(user_id, at_time):
         return False
-    db.execute("""INSERT INTO vip_series_progress(user_id,series_id,started_at,last_episode_id)
-        VALUES(?,?,?,?) ON CONFLICT(user_id,series_id) DO UPDATE SET
-        last_episode_id=COALESCE(excluded.last_episode_id,vip_series_progress.last_episode_id)""",
-        (int(user_id), int(series_id), stamp(at_time), int(episode_id) if episode_id else None))
+    period = current_vip_period(user_id, at_time)
+    if period:
+        db.execute("""INSERT INTO vip_series_period_progress(user_id,series_id,period_id,started_at,last_episode_id)
+            VALUES(?,?,?,?,?) ON CONFLICT(user_id,series_id,period_id) DO UPDATE SET
+            last_episode_id=COALESCE(excluded.last_episode_id,vip_series_period_progress.last_episode_id)""",
+            (int(user_id), int(series_id), int(period["id"]), stamp(at_time), int(episode_id) if episode_id else None))
+    else:
+        # Preserve compatibility for legacy accounts that have no migrated period row.
+        db.execute("""INSERT INTO vip_series_progress(user_id,series_id,started_at,last_episode_id)
+            VALUES(?,?,?,?) ON CONFLICT(user_id,series_id) DO UPDATE SET
+            last_episode_id=COALESCE(excluded.last_episode_id,vip_series_progress.last_episode_id)""",
+            (int(user_id), int(series_id), stamp(at_time), int(episode_id) if episode_id else None))
     db.commit()
     return True
 
@@ -1250,9 +1271,12 @@ def vip_series_earned_in_active_period(user_id, series_id, at_time=None):
 
 
 def has_vip_series_grace(user_id, series_id):
-    """A series earned during VIP remains accessible through its completion, even after expiry."""
-    return bool(db.execute("SELECT 1 FROM vip_series_progress WHERE user_id=? AND series_id=?",
-                           (int(user_id), int(series_id))).fetchone())
+    """A series earned during a VIP period remains accessible through completion."""
+    return bool(db.execute(
+        "SELECT 1 FROM vip_series_progress WHERE user_id=? AND series_id=? "
+        "UNION ALL SELECT 1 FROM vip_series_period_progress WHERE user_id=? AND series_id=? LIMIT 1",
+        (int(user_id), int(series_id), int(user_id), int(series_id))
+    ).fetchone())
 
 
 def mark_series_completed(series_id, admin_id):
@@ -1546,7 +1570,9 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
     # episode even if that subscription has since expired.
     if published["category"] == "episode":
         eligible_set.update(int(row["user_id"]) for row in db.execute(
-            "SELECT user_id FROM vip_series_progress WHERE series_id=?", (int(product["id"]),)
+            "SELECT user_id FROM vip_series_progress WHERE series_id=? "
+            "UNION SELECT user_id FROM vip_series_period_progress WHERE series_id=?",
+            (int(product["id"]), int(product["id"]))
         ).fetchall())
     eligible_ids = sorted(eligible_set)
     subscribers = [{"user_id": uid} for uid in eligible_ids]
@@ -1694,6 +1720,65 @@ def _jalali_to_gregorian(jy, jm, jd):
     return datetime(gy, gm, gd, tzinfo=timezone.utc)
 
 
+def _gregorian_to_jalali(gy, gm, gd):
+    """Convert a Gregorian date to Jalali without changing the stored timestamp."""
+    g_days = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
+    gy2 = gy + 1 if gm > 2 else gy
+    days = (365 * gy + (gy2 + 3) // 4 - (gy2 + 99) // 100
+            + (gy2 + 399) // 400 - 80 + gd + g_days[gm - 1])
+    jy = 979
+    days += 365 * 1600 + (1600 + 3) // 4 - (1600 + 99) // 100 + (1600 + 399) // 400
+    # Convert absolute Gregorian day count to the 979-based Jalali epoch.
+    days -= 365 * 1600 + (1600 + 3) // 4 - (1600 + 99) // 100 + (1600 + 399) // 400
+    jy += 33 * (days // 12053)
+    days %= 12053
+    jy += 4 * (days // 1461)
+    days %= 1461
+    if days > 365:
+        jy += (days - 1) // 365
+        days = (days - 1) % 365
+    if days < 186:
+        jm = 1 + days // 31
+        jd = 1 + days % 31
+    else:
+        jm = 7 + (days - 186) // 30
+        jd = 1 + (days - 186) % 30
+    return jy, jm, jd
+
+
+def _as_datetime(value):
+    if isinstance(value, datetime):
+        return value
+    if value is None or str(value).strip() == "":
+        return None
+    try:
+        return parse_date(str(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _persian_digits(value):
+    return str(value).translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
+
+
+def format_jalali_date(value):
+    """Format a datetime/ISO timestamp as a Persian-digit Jalali date."""
+    dt = _as_datetime(value)
+    if dt is None:
+        return "—"
+    jy, jm, jd = _gregorian_to_jalali(dt.year, dt.month, dt.day)
+    return _persian_digits(f"{jy:04d}/{jm:02d}/{jd:02d}")
+
+
+def format_jalali_datetime(value):
+    """Format a datetime/ISO timestamp as Jalali date and 24-hour time."""
+    dt = _as_datetime(value)
+    if dt is None:
+        return "—"
+    jy, jm, jd = _gregorian_to_jalali(dt.year, dt.month, dt.day)
+    return _persian_digits(f"{jy:04d}/{jm:02d}/{jd:02d} {dt.hour:02d}:{dt.minute:02d}")
+
+
 def _receipt_date_bound(value, end=False):
     value = str(value or '').strip().translate(str.maketrans('۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩','01234567890123456789')).replace('-', '/').replace('.', '/')
     parts = value.split('/')
@@ -1752,7 +1837,7 @@ async def render_receipt_archive(message, context, edit=False):
     for r in rows:
         who = ('@'+r['username']) if r['username'] else str(r['user_id'])
         receipt_kind = 'سند' if r['receipt_type'] == 'document' else ('تصویر' if r['receipt_type'] == 'photo' else str(r['receipt_type'] or 'نوع نامشخص'))
-        lines.append(f"\n#{r['id']} | {who} | {money(r['amount'])}\n{status_names.get(r['status'],r['status'])} | {receipt_kind} | {r['created']}")
+        lines.append(f"\n#{r['id']} | {who} | {money(r['amount'])}\n{status_names.get(r['status'],r['status'])} | {receipt_kind} | {format_jalali_datetime(r['created'])}")
         buttons.append([
             InlineKeyboardButton(f"👁 رسید #{r['id']} | {r['user_id']}", callback_data=f"receipt_view_{r['id']}"),
             InlineKeyboardButton("🗑 حذف سفارش و رسید", callback_data=f"receipt_delete_{r['id']}")
@@ -1799,7 +1884,7 @@ async def render_pending_orders(message, offset=0, edit=False):
             receipt = "✅ رسید دریافت شده" if order["receipt_file_id"] else "⚠️ بدون رسید"
             lines.append(
                 f"\nدرخواست #{order['id']} | کاربر: {order['user_id']} | "
-                f"مبلغ: {money(order['amount'])}\n{receipt}\nثبت: {order['created']}"
+                f"مبلغ: {money(order['amount'])}\n{receipt}\nثبت: {format_jalali_datetime(order['created'])}"
             )
             if order["receipt_file_id"]:
                 keyboard.append([
@@ -2184,12 +2269,73 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             db.execute("DELETE FROM orders WHERE id=?", (oid,))
             db.execute("DELETE FROM payment_receipts WHERE order_id=?", (oid,))
             if row and int(row["product_id"]) < 0 and row["status"] == "approved":
+                deleted_user = int(row["user_id"])
+                period = db.execute(
+                    "SELECT id FROM vip_subscription_periods WHERE order_id=? AND user_id=?",
+                    (oid, deleted_user)
+                ).fetchone()
+                if period:
+                    period_id = int(period["id"])
+                    db.execute("DELETE FROM vip_period_selections WHERE period_id=?", (period_id,))
+                    db.execute("DELETE FROM vip_series_selections WHERE period_id=?", (period_id,))
+                    db.execute("DELETE FROM vip_series_period_progress WHERE period_id=?", (period_id,))
+                    db.execute("DELETE FROM vip_subscription_periods WHERE id=?", (period_id,))
+
                 other_vip_orders = db.execute(
                     "SELECT COUNT(*) FROM orders WHERE user_id=? AND product_id<0 AND status='approved'",
-                    (row["user_id"],)
+                    (deleted_user,)
                 ).fetchone()[0]
-                if not other_vip_orders:
-                    db.execute("DELETE FROM subscriptions WHERE user_id=?", (row["user_id"],))
+                manual_rows = db.execute(
+                    "SELECT details FROM admin_logs WHERE action='manual_vip_grant' AND details LIKE ?",
+                    (f"user={deleted_user},%",)
+                ).fetchall()
+                manual_active = False
+                for manual_row in manual_rows:
+                    match = re.search(r"(?:^|[,; ])end=([^,; ]+)", str(manual_row["details"] or ""))
+                    if match:
+                        try:
+                            if parse_date(match.group(1)) > now():
+                                manual_active = True
+                                break
+                        except (TypeError, ValueError):
+                            continue
+
+                if not other_vip_orders and not manual_active:
+                    # No paid or currently-valid manual VIP entitlement remains.
+                    # Remove legacy grace/delivery state as well as the subscription.
+                    db.execute("DELETE FROM subscriptions WHERE user_id=?", (deleted_user,))
+                    db.execute("DELETE FROM vip_series_progress WHERE user_id=?", (deleted_user,))
+                    db.execute("DELETE FROM vip_series_period_progress WHERE user_id=?", (deleted_user,))
+                    db.execute("DELETE FROM vip_deliveries WHERE user_id=?", (deleted_user,))
+                    db.execute("DELETE FROM vip_period_selections WHERE user_id=?", (deleted_user,))
+                    db.execute("DELETE FROM vip_series_selections WHERE user_id=?", (deleted_user,))
+                    db.execute("DELETE FROM vip_subscription_periods WHERE user_id=?", (deleted_user,))
+                elif other_vip_orders:
+                    # Rebuild the remaining linked paid/manual periods from now so
+                    # deleting an earlier purchase does not leave an inactive quota gap.
+                    remaining_periods = db.execute(
+                        "SELECT id,quota_total FROM vip_subscription_periods WHERE user_id=? "
+                        "AND (order_id IS NOT NULL OR source='manual') ORDER BY created_at,id",
+                        (deleted_user,)
+                    ).fetchall()
+                    linked_paid = db.execute(
+                        "SELECT COUNT(*) FROM vip_subscription_periods WHERE user_id=? AND order_id IS NOT NULL",
+                        (deleted_user,)
+                    ).fetchone()[0]
+                    if remaining_periods and linked_paid == int(other_vip_orders):
+                        cursor = now()
+                        for remaining_period in remaining_periods:
+                            months_left = max(1, min(12, int(remaining_period["quota_total"]) // 3))
+                            next_end = add_calendar_months(cursor, months_left)
+                            db.execute(
+                                "UPDATE vip_subscription_periods SET start_date=?,end_date=? WHERE id=?",
+                                (stamp(cursor), stamp(next_end), int(remaining_period["id"]))
+                            )
+                            cursor = next_end
+                        db.execute(
+                            "UPDATE subscriptions SET start_date=?,end_date=?,status='active' WHERE user_id=?",
+                            (stamp(now()), stamp(cursor), deleted_user)
+                        )
             audit_details = (
                 f"order_id={oid}; user_id={source['user_id']}; receipt_amount={source['amount']}; "
                 f"order_amount={(int(row['amount']) if row else 0)}; previous_status={source['status']}; "
@@ -3270,8 +3416,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         details = (
             "📅 وضعیت اشتراک VIP شما\n\n"
             f"وضعیت: {status_text}\n"
-            f"تاریخ شروع: {start_date.strftime('%Y-%m-%d')}\n"
-            f"تاریخ انقضا: {end_date.strftime('%Y-%m-%d')}\n"
+            f"تاریخ شروع: {format_jalali_date(start_date)}\n"
+            f"تاریخ انقضا: {format_jalali_date(end_date)}\n"
             f"مدت اشتراک: {duration_text}\n"
             f"روزهای باقی‌مانده: {remaining_days if active else 0}"
         )
@@ -3303,7 +3449,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             lines.append(f"سفارش {o['id']} | {money(o['amount'])} | {status}")
         sub = db.execute("SELECT * FROM subscriptions WHERE user_id=?", (uid,)).fetchone()
         if sub:
-            lines.append(f"پایان اشتراک VIP: {parse_date(sub['end_date']).strftime('%Y-%m-%d')}")
+            lines.append(f"پایان اشتراک VIP: {format_jalali_date(sub['end_date'])}")
         await q.message.reply_text("\n".join(lines), reply_markup=persistent_home_keyboard(is_admin(uid)))
         purchased = db.execute("""SELECT DISTINCT p.id,p.name,p.category FROM orders o JOIN products p ON p.id=o.product_id
             WHERE o.user_id=? AND o.status='approved' AND o.product_id>0 ORDER BY p.id DESC LIMIT 30""", (uid,)).fetchall()
@@ -3322,7 +3468,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not rows: lines.append("هنوز محتوایی در سابقه VIP شما ثبت نشده است.")
         for r in rows:
             status = "ارسال شده" if r["status"] == "sent" else ("ناموفق/در انتظار" if r["status"] in ("failed","pending") else "بدون دسترسی فعلی")
-            sent = parse_date(r["sent_at"]).strftime("%Y-%m-%d %H:%M") if r["sent_at"] else "—"
+            sent = format_jalali_datetime(r["sent_at"]) if r["sent_at"] else "—"
             lines.append(f"• {r['name']} | {status} | {sent} | ارسال مجدد: {r['resend_count']}")
         await q.message.reply_text("\n".join(lines), reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 اشتراک من", callback_data="my_subscription")]]))
         return
@@ -4184,8 +4330,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             elif suspended:
                 control_buttons.append([InlineKeyboardButton(f"▶️ فعال‌سازی مجدد {sub['user_id']}", callback_data=f"sub_resume_{sub['user_id']}")])
             username = f"@{sub['username']}" if sub["username"] else "بدون نام کاربری"
-            start_text = start_dt.strftime("%Y-%m-%d")
-            end_text = end_dt.strftime("%Y-%m-%d")
+            start_text = format_jalali_date(start_dt)
+            end_text = format_jalali_date(end_dt)
             total_days = max(0, (end_dt.date() - start_dt.date()).days)
             lines.append(
                 f"\nکاربر: {sub['user_id']} ({username}) | {status}\n"
@@ -4200,7 +4346,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 lines.append("سفارش‌های اشتراک:")
                 for order_row in order_rows:
                     months = abs(int(order_row["product_id"]))
-                    created_text = parse_date(order_row["created"]).strftime("%Y-%m-%d")
+                    created_text = format_jalali_date(order_row["created"])
                     lines.append(
                         f"  سفارش {order_row['id']}: {months} ماه | "
                         f"{money(order_row['amount'])} | {order_row['status']} | {created_text}"
@@ -4213,7 +4359,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if manual_rows:
                 lines.append("تمدید/ثبت دستی:")
                 for log_row in manual_rows:
-                    log_date = parse_date(log_row["created"]).strftime("%Y-%m-%d")
+                    log_date = format_jalali_date(log_row["created"])
                     lines.append(f"  {log_date} | {log_row['details']}")
             delivery_rows = db.execute("""SELECT p.name,d.status,d.sent_at,d.resend_count
                 FROM vip_deliveries d JOIN products p ON p.id=d.product_id
@@ -4222,7 +4368,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if delivery_rows:
                 lines.append("محتوای VIP ارسال‌شده/ثبت‌شده:")
                 for delivery_row in delivery_rows:
-                    delivery_date = parse_date(delivery_row["sent_at"]).strftime("%Y-%m-%d") if delivery_row["sent_at"] else "ارسال نشده"
+                    delivery_date = format_jalali_date(delivery_row["sent_at"]) if delivery_row["sent_at"] else "ارسال نشده"
                     lines.append(f"  {delivery_row['name']} | {delivery_row['status']} | {delivery_date} | تکرار: {delivery_row['resend_count']}")
         report = "\n".join(lines)
         chunk = ""
@@ -4264,6 +4410,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         mode = action[len('receipt_filter_'):]
         if mode == 'clear':
             context.user_data.pop('receipt_filters', None)
+            context.user_data['receipt_archive_page'] = 0
             await render_receipt_archive(raw_q.message, context, edit=True); return
         prompts = {
             'customer': ('receipt_customer', 'شناسه عددی مشتری یا نام کاربری (با یا بدون @) را بفرستید.'),
@@ -4293,7 +4440,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await raw_q.message.edit_text(
             f"⚠️ تأیید حذف سفارش و رسید شماره #{oid}\n\n"
             f"مشتری: {source['user_id']}\nمبلغ: {money(source['amount'])}\nوضعیت: {status_text}\n\n"
-            "با تأیید، سفارش از سوابق عملیاتی حذف می‌شود و اگر تأییدشده باشد، مبلغ آن نیز از گزارش فروش کسر خواهد شد. دسترسی خرید سریالیِ وابسته به این سفارش هم لغو می‌شود. این عمل قابل بازگشت خودکار نیست.",
+            "با تأیید، سفارش و رسید حذف می‌شوند. اگر سفارش تأییدشده باشد، مبلغ آن از گزارش فروش خارج می‌شود و دسترسی وابسته به همان خرید اصلاح خواهد شد. این عمل قابل بازگشت خودکار نیست.",
             reply_markup=InlineKeyboardMarkup([
                 [InlineKeyboardButton("🗑 بله، سفارش و رسید حذف شوند", callback_data=f"receipt_delete_confirm_{oid}")],
                 [InlineKeyboardButton("انصراف و بازگشت به آرشیو", callback_data="receipt_archive")]
@@ -4311,7 +4458,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await raw_q.message.reply_text('رسید این سفارش در دیتابیس موجود نیست.'); return
         who='@'+row['username'] if row['username'] else str(row['user_id'])
         status={'pending':'در انتظار بررسی','approved':'تأییدشده','rejected':'ردشده'}.get(row['status'],row['status'])
-        caption=f"🧾 رسید سفارش #{oid}\nمشتری: {who} | شناسه: {row['user_id']}\nمبلغ: {money(row['amount'])}\nتاریخ: {row['created']}\nوضعیت: {status}"
+        caption=f"🧾 رسید سفارش #{oid}\nمشتری: {who} | شناسه: {row['user_id']}\nمبلغ: {money(row['amount'])}\nتاریخ: {format_jalali_datetime(row['created'])}\nوضعیت: {status}"
         if row['receipt_type']=='document': await context.bot.send_document(chat_id=ADMIN_ID, document=row['receipt_file_id'], caption=caption, protect_content=False)
         else: await context.bot.send_photo(chat_id=ADMIN_ID, photo=row['receipt_file_id'], caption=caption, protect_content=False)
         await raw_q.message.reply_text('رسید دوباره برای مدیر ارسال شد؛ امکان ذخیره و فوروارد آن برای مدیر فعال است.')
@@ -4785,14 +4932,14 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 (order["user_id"], stamp(start_date), stamp(end_date))
             )
             quota_period_start = parse_date(existing["end_date"]) if existing and parse_date(existing["end_date"]) > current_time else start_date
-            record_vip_subscription_period(order["user_id"], quota_period_start, end_date, months, "purchase")
+            record_vip_subscription_period(order["user_id"], quota_period_start, end_date, months, "purchase", order_id=oid)
             db.execute("UPDATE orders SET status='approved' WHERE id=?", (oid,))
             db.execute("UPDATE payment_receipts SET status='approved' WHERE order_id=?", (oid,))
             db.commit()
             try:
                 await context.bot.send_message(
                     order["user_id"],
-                    f"✅ اشتراک تأیید شد.\nاعتبار تا: {end_date.strftime('%Y-%m-%d')}{invite_text}\n\nلینک اختصاصی سریال‌های فعال در ادامه برایتان ارسال می‌شود."
+                    f"✅ اشتراک تأیید شد.\nاعتبار تا: {format_jalali_date(end_date)}{invite_text}\n\nلینک اختصاصی سریال‌های فعال در ادامه برایتان ارسال می‌شود."
                 )
             except Exception:
                 log.exception("VIP activation notice failed user=%s", order["user_id"])
@@ -5080,7 +5227,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 status_text = "فعال"
             else:
                 status_text = "منقضی/غیرفعال"
-            sub_text = (f"اشتراک VIP: {status_text} | شروع: {sub['start_date']} | پایان: {sub['end_date']}")
+            sub_text = (f"اشتراک VIP: {status_text} | شروع: {format_jalali_date(sub['start_date'])} | پایان: {format_jalali_date(sub['end_date'])}")
         orders = db.execute("""SELECT o.id,o.product_id,o.amount,o.status,o.created,p.name AS product_name
             FROM orders o LEFT JOIN products p ON p.id=o.product_id
             WHERE o.user_id=? ORDER BY o.id DESC LIMIT 50""", (target_uid,)).fetchall()
@@ -5088,7 +5235,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "👤 پرونده مشتری",
             f"شناسه کاربر: {target_uid}",
             f"نام کاربری: @{user_row['username']}" if user_row["username"] else "نام کاربری: ثبت نشده",
-            f"تاریخ ثبت: {user_row['created']}",
+            f"تاریخ ثبت: {format_jalali_datetime(user_row['created'])}",
             sub_text,
             "",
             f"🧾 سفارش‌ها (حداکثر ۵۰ مورد): {len(orders)}",
@@ -5102,7 +5249,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 item_name = o["product_name"] or f"محصول حذف‌شده/ناموجود (شناسه {o['product_id']})"
             status_map = {"approved":"تأییدشده", "pending":"در انتظار بررسی", "rejected":"ردشده"}
             status_label = status_map.get(o["status"], o["status"])
-            lines.append(f"سفارش {o['id']} | {item_name} | {money(o['amount'])} | {status_label} | {o['created']}")
+            lines.append(f"سفارش {o['id']} | {item_name} | {money(o['amount'])} | {status_label} | {format_jalali_datetime(o['created'])}")
         approved_products = db.execute("""SELECT DISTINCT p.id,p.name FROM orders o JOIN products p ON p.id=o.product_id
             WHERE o.user_id=? AND o.status='approved' AND o.product_id>0 ORDER BY p.name""", (target_uid,)).fetchall()
         lines.append("")
@@ -5382,11 +5529,11 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 log.exception("Optional manual VIP invite creation failed")
                 invite_text="\n(لینک کانال صادر نشد؛ دسترسی محتوایی از طریق همین ربات فعال است.)"
         try:
-            await context.bot.send_message(user_id,f"✅ اشتراک VIP شما به‌صورت دستی فعال/تمدید شد تا {end.strftime('%Y-%m-%d')}.{invite_text}\nلینک اختصاصی سریال‌های فعال در ادامه ارسال می‌شود.")
+            await context.bot.send_message(user_id,f"✅ اشتراک VIP شما به‌صورت دستی فعال/تمدید شد تا {format_jalali_date(end)}.{invite_text}\nلینک اختصاصی سریال‌های فعال در ادامه ارسال می‌شود.")
         except Exception:
             log.exception("Manual VIP activation notice failed user=%s", user_id)
         await deliver_catalog_to_vip(context, user_id)
-        await update.message.reply_text(f"✅ اشتراک کاربر {user_id} تا {end.strftime('%Y-%m-%d')} ثبت شد.{invite_text}"); return
+        await update.message.reply_text(f"✅ اشتراک کاربر {user_id} تا {format_jalali_date(end)} ثبت شد.{invite_text}"); return
 
     if state == "archive_edit_episode_number":
         episode_id = context.user_data.get("archive_edit_episode_id")
@@ -6002,7 +6149,7 @@ async def restore_test(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await context.bot.send_message(
             user_id,
             "✅ اشتراک آزمایشی به حالت اصلی بازگردانده شد.\n"
-            f"اعتبار تا: {parse_date(backup['original_end_date']).strftime('%Y-%m-%d')}"
+            f"اعتبار تا: {format_jalali_date(backup['original_end_date'])}"
             f"{invite_text}"
         )
     except Exception:

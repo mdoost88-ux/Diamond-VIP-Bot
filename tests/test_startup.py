@@ -28,6 +28,10 @@ completion_columns = {row['name'] for row in db.execute('PRAGMA table_info(serie
 assert 'product_id' in receipt_columns
 assert 'actual_episode_count' in completion_columns
 assert db.execute('SELECT COUNT(*) FROM users').fetchone()[0] == 0
+app = main.build_application()
+assert app.job_queue is not None
+assert len(app.handlers) >= 2
+assert len(app.job_queue.jobs()) == 4
 """
     return subprocess.run(
         [sys.executable, "-c", script],
@@ -101,6 +105,9 @@ assert receipt['receipt_file_id'] == 'receipt-41'
 columns = {row['name'] for row in db.execute('PRAGMA table_info(series_completion)')}
 assert 'actual_episode_count' in columns
 assert db.execute('SELECT COUNT(*) FROM orders WHERE id=41').fetchone()[0] == 1
+app = main.build_application()
+assert app.job_queue is not None
+assert len(app.job_queue.jobs()) == 4
 """
             result = subprocess.run(
                 [sys.executable, "-c", script],

@@ -1678,6 +1678,19 @@ async def process_vip_delivery(context, user_id, product_id, allow_retry=True):
         db.execute("UPDATE vip_deliveries SET status='sent',sent_at=?,error=NULL,retry_at=NULL WHERE user_id=? AND product_id=?",
                    (stamp(), user_id, product_id))
         db.commit()
+        # The series may have been published after its episodes were uploaded.
+        # Deliver all currently available episodes as part of this same durable
+        # series-entry workflow, including after a suspended/failed link is retried.
+        existing_episodes = db.execute(
+            "SELECT * FROM products WHERE parent_id=? AND category='episode' "
+            "AND active=1 AND deleted_at IS NULL AND file_id IS NOT NULL",
+            (int(product_id),)
+        ).fetchall()
+        for episode in sorted(existing_episodes, key=_episode_sort_key):
+            await deliver_new_content_to_active_vips(
+                context, int(episode["id"]), notify_admin=False,
+                target_user_id=int(user_id)
+            )
         return "sent"
     except Exception as exc:
         retry_count = int(delivery["retry_count"] or 0) + 1
@@ -1862,24 +1875,6 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
         result = await process_vip_delivery(context, user_id, product["id"])
         sent += result == "sent"
         failed += result == "failed"
-        # A series record can be published after its episodes were uploaded
-        # (for example, an admin finishes a batch before exposing the series).
-        # Deliver every already-available episode in order as well; future
-        # episodes continue through this same per-episode delivery path.
-        if published["category"] == "series":
-            existing_episodes = db.execute(
-                "SELECT * FROM products WHERE parent_id=? AND category='episode' "
-                "AND active=1 AND deleted_at IS NULL AND file_id IS NOT NULL",
-                (int(product["id"]),)
-            ).fetchall()
-            existing_episodes = sorted(existing_episodes, key=_episode_sort_key)
-            for episode in existing_episodes:
-                episode_result = await deliver_new_content_to_active_vips(
-                    context, int(episode["id"]), notify_admin=False,
-                    target_user_id=int(user_id)
-                )
-                sent += int(episode_result.get("sent", 0))
-                failed += int(episode_result.get("failed", 0))
     log.info("VIP delivery queued product=%s eligible=%s sent=%s failed=%s", product["id"], len(subscribers), sent, failed)
     if notify_admin:
         try:

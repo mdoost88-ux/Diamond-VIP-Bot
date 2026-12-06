@@ -1723,13 +1723,15 @@ def _jalali_to_gregorian(jy, jm, jd):
 def _gregorian_to_jalali(gy, gm, gd):
     """Convert a Gregorian date to Jalali without changing the stored timestamp."""
     g_days = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
+    if gy > 1600:
+        jy = 979
+        gy -= 1600
+    else:
+        jy = 0
+        gy -= 621
     gy2 = gy + 1 if gm > 2 else gy
     days = (365 * gy + (gy2 + 3) // 4 - (gy2 + 99) // 100
             + (gy2 + 399) // 400 - 80 + gd + g_days[gm - 1])
-    jy = 979
-    days += 365 * 1600 + (1600 + 3) // 4 - (1600 + 99) // 100 + (1600 + 399) // 400
-    # Convert absolute Gregorian day count to the 979-based Jalali epoch.
-    days -= 365 * 1600 + (1600 + 3) // 4 - (1600 + 99) // 100 + (1600 + 399) // 400
     jy += 33 * (days // 12053)
     days %= 12053
     jy += 4 * (days // 1461)

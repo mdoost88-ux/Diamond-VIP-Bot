@@ -90,9 +90,9 @@ class LegacyMigrationTests(unittest.TestCase):
             active_start = (now - timedelta(days=20)).isoformat()
             active_end = (now + timedelta(days=10)).isoformat()
 
-            db.execute(
+            old_id = db.execute(
                 "INSERT INTO vip_subscription_periods(user_id,start_date,end_date,quota_total,created_at) "
-                "VALUES(7,?,?,3,?)", (old_start, old_end, old_start))
+                "VALUES(7,?,?,3,?)", (old_start, old_end, old_start)).lastrowid
             active_id = db.execute(
                 "INSERT INTO vip_subscription_periods(user_id,start_date,end_date,quota_total,created_at) "
                 "VALUES(7,?,?,6,?)", (active_start, active_end, active_start)
@@ -104,6 +104,10 @@ class LegacyMigrationTests(unittest.TestCase):
             db.execute(
                 "INSERT INTO vip_series_selections(user_id,series_id,period_id,selected_at,subscription_end) "
                 "VALUES(7,101,0,?,?)", (active_start, active_end))
+            # A selection already associated with an older period must stay there.
+            db.execute(
+                "INSERT INTO vip_series_selections(user_id,series_id,period_id,selected_at,subscription_end) "
+                "VALUES(7,102,?,?,?)", (old_id, old_start, old_end))
             db.commit()
 
             run_actual_migration(db)
@@ -111,6 +115,9 @@ class LegacyMigrationTests(unittest.TestCase):
                 "SELECT COUNT(*) FROM vip_subscription_periods WHERE user_id=7").fetchone()[0]
             selection = db.execute(
                 "SELECT period_id FROM vip_period_selections WHERE user_id=7 AND series_id=101"
+            ).fetchone()
+            historical_selection = db.execute(
+                "SELECT period_id FROM vip_period_selections WHERE user_id=7 AND series_id=102"
             ).fetchone()
 
             run_actual_migration(db)
@@ -121,6 +128,8 @@ class LegacyMigrationTests(unittest.TestCase):
             self.assertEqual(count_after_second, 2)
             self.assertIsNotNone(selection)
             self.assertEqual(selection["period_id"], active_id)
+            self.assertIsNotNone(historical_selection)
+            self.assertEqual(historical_selection["period_id"], old_id)
         finally:
             db.close()
 

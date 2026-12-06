@@ -144,6 +144,54 @@ class ReceiptDeletionTests(unittest.TestCase):
             self.db.execute("SELECT COUNT(*) FROM admin_logs WHERE action='delete_order_and_receipt'").fetchone()[0],
             1)
 
+    def test_pending_or_rejected_receipt_does_not_change_sales_or_subscription(self):
+        self.db.execute(
+            "INSERT INTO orders VALUES(701,7,-1,4000,'pending','2026-12-01T00:00:00+00:00')")
+        self.db.execute(
+            "INSERT INTO payment_receipts VALUES(701,7,4000,'pending','2026-12-01T00:00:00+00:00')")
+        self.db.execute(
+            "INSERT INTO subscriptions VALUES(7,'2026-11-26T00:00:00+00:00','2026-12-26T00:00:00+00:00','active')")
+        self.db.commit()
+
+        result = self.delete(701, 9286109408)
+        self.assertEqual(result["sales_deduction"], 0)
+        self.assertIsNotNone(self.db.execute("SELECT 1 FROM subscriptions WHERE user_id=7").fetchone())
+        self.assertEqual(
+            self.db.execute("SELECT COALESCE(SUM(amount),0) FROM orders WHERE status='approved'").fetchone()[0],
+            0)
+
+    def test_orphan_archived_receipt_can_be_deleted_without_sales_deduction(self):
+        self.db.execute(
+            "INSERT INTO payment_receipts VALUES(801,8,9000,'rejected','2026-11-01T00:00:00+00:00')")
+        self.db.commit()
+
+        result = self.delete(801, 9286109408)
+        self.assertEqual(result["sales_deduction"], 0)
+        self.assertIsNone(self.db.execute("SELECT 1 FROM payment_receipts WHERE order_id=801").fetchone())
+        self.assertEqual(
+            self.db.execute("SELECT COALESCE(SUM(amount),0) FROM orders WHERE status='approved'").fetchone()[0],
+            0)
+        audit = self.db.execute(
+            "SELECT details FROM admin_logs WHERE action='delete_order_and_receipt'").fetchone()
+        self.assertIn("order_amount=0", audit["details"])
+        self.assertIn("sales_deducted=0", audit["details"])
+
+    def test_approved_single_purchase_deletion_does_not_touch_vip_subscription(self):
+        self.db.execute(
+            "INSERT INTO orders VALUES(901,7,123,7000,'approved','2026-12-01T00:00:00+00:00')")
+        self.db.execute(
+            "INSERT INTO payment_receipts VALUES(901,7,7000,'approved','2026-12-01T00:00:00+00:00')")
+        self.db.execute(
+            "INSERT INTO subscriptions VALUES(7,'2026-11-26T00:00:00+00:00','2026-12-26T00:00:00+00:00','active')")
+        self.db.commit()
+
+        result = self.delete(901, 9286109408)
+        self.assertEqual(result["sales_deduction"], 7000)
+        self.assertIsNotNone(self.db.execute("SELECT 1 FROM subscriptions WHERE user_id=7").fetchone())
+        self.assertEqual(
+            self.db.execute("SELECT COALESCE(SUM(amount),0) FROM orders WHERE status='approved'").fetchone()[0],
+            0)
+
     def test_failed_audit_insert_rolls_back_financial_and_vip_changes(self):
         period_id = self.add_vip_order(
             601, "2026-11-26T00:00:00+00:00", "2026-12-26T00:00:00+00:00", 3000)

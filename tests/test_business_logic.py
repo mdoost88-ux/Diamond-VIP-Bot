@@ -68,6 +68,15 @@ class VipPeriodTests(unittest.TestCase):
                 end_date TEXT NOT NULL,
                 status TEXT NOT NULL
             );
+            CREATE TABLE vip_migration_review (
+                user_id INTEGER PRIMARY KEY,
+                reason TEXT NOT NULL,
+                detected_at TEXT NOT NULL,
+                blocks_access INTEGER NOT NULL DEFAULT 1,
+                resolved_at TEXT,
+                resolved_by INTEGER,
+                resolution_note TEXT
+            );
             CREATE TABLE vip_subscription_periods (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id INTEGER NOT NULL,

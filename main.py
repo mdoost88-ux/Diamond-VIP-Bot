@@ -1901,8 +1901,13 @@ async def retry_vip_deliveries(context: ContextTypes.DEFAULT_TYPE):
     for row in rows:
         await process_vip_delivery(context, row["user_id"], row["product_id"])
     episode_rows = db.execute(
-        "SELECT user_id,episode_id FROM vip_episode_deliveries WHERE status IN ('pending','failed') "
-        "ORDER BY created_at LIMIT 50"
+        """SELECT d.user_id,d.episode_id
+           FROM vip_episode_deliveries d
+           JOIN products p ON p.id=d.episode_id
+           WHERE d.status IN ('pending','failed')
+           ORDER BY d.user_id,COALESCE(p.parent_id,0),
+                    CAST(COALESCE(p.episode_number,0) AS INTEGER),p.id
+           LIMIT 50"""
     ).fetchall()
     for row in episode_rows:
         await deliver_new_content_to_active_vips(
@@ -1967,7 +1972,13 @@ async def retry_all_failed(context: ContextTypes.DEFAULT_TYPE):
     for row in rows:
         await process_vip_delivery(context, row["user_id"], row["product_id"])
     episode_rows = db.execute(
-        "SELECT user_id,episode_id FROM vip_episode_deliveries WHERE status IN ('pending','failed') ORDER BY created_at LIMIT 100"
+        """SELECT d.user_id,d.episode_id
+           FROM vip_episode_deliveries d
+           JOIN products p ON p.id=d.episode_id
+           WHERE d.status IN ('pending','failed')
+           ORDER BY d.user_id,COALESCE(p.parent_id,0),
+                    CAST(COALESCE(p.episode_number,0) AS INTEGER),p.id
+           LIMIT 100"""
     ).fetchall()
     for row in episode_rows:
         await deliver_new_content_to_active_vips(

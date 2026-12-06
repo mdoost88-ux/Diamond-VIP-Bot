@@ -1256,17 +1256,16 @@ def subscription_is_valid(user_id, at_time=None):
     row = db.execute("SELECT * FROM subscriptions WHERE user_id=?", (user_id,)).fetchone()
     if not row or row["status"] != "active":
         return False
-    if not (parse_date(row["start_date"]) <= at_time < parse_date(row["end_date"])):
-        return False
-    # Once a period ledger exists, it is authoritative. This prevents a gap
-    # between separate purchases from being treated as a continuous subscription.
+    # Once a period ledger exists, it is authoritative. The aggregate
+    # subscriptions.start_date may point to a future renewal period even while
+    # the previous period is still active, so do not gate ledger checks on it.
     has_period_ledger = db.execute(
         "SELECT 1 FROM vip_subscription_periods WHERE user_id=? LIMIT 1",
         (int(user_id),)
     ).fetchone()
     if has_period_ledger:
         return current_vip_period(user_id, at_time) is not None
-    return True
+    return parse_date(row["start_date"]) <= at_time < parse_date(row["end_date"])
 
 
 def is_subscription_suspended(user_id):
@@ -1280,12 +1279,14 @@ def current_vip_user_ids(at_time=None):
     current_stamp = stamp(at_time)
     rows = db.execute(
         """SELECT s.user_id FROM subscriptions s
-           WHERE s.status='active' AND s.start_date<=? AND s.end_date>?
-           AND (
-               NOT EXISTS (SELECT 1 FROM vip_subscription_periods p WHERE p.user_id=s.user_id)
-               OR EXISTS (
+           WHERE s.status='active' AND (
+               EXISTS (
                    SELECT 1 FROM vip_subscription_periods p
                    WHERE p.user_id=s.user_id AND p.start_date<=? AND p.end_date>?
+               )
+               OR (
+                   NOT EXISTS (SELECT 1 FROM vip_subscription_periods p WHERE p.user_id=s.user_id)
+                   AND s.start_date<=? AND s.end_date>?
                )
            )""",
         (current_stamp, current_stamp, current_stamp, current_stamp)

@@ -13,6 +13,8 @@ from pathlib import Path
 SOURCE = Path(__file__).resolve().parents[1] / "main.py"
 FUNCTIONS = {
     "parse_date",
+    "now",
+    "stamp",
     "_jalali_to_gregorian",
     "_gregorian_to_jalali",
     "_as_datetime",
@@ -22,6 +24,7 @@ FUNCTIONS = {
     "format_jalali_datetime",
     "current_vip_period",
     "subscription_is_valid",
+    "current_vip_user_ids",
     "vip_selection_quota",
     "vip_selected_series",
     "vip_series_is_selected",
@@ -114,6 +117,20 @@ class VipPeriodTests(unittest.TestCase):
             7, datetime(2026, 2, 15, tzinfo=timezone.utc)))
         self.assertTrue(self.ns["subscription_is_valid"](
             7, datetime(2026, 3, 15, tzinfo=timezone.utc)))
+
+    def test_active_vip_user_list_excludes_gaps_between_periods(self):
+        self.add_period("2026-01-01T00:00:00+00:00", "2026-02-01T00:00:00+00:00")
+        self.add_period("2026-03-01T00:00:00+00:00", "2026-04-01T00:00:00+00:00")
+        self.db.execute(
+            "INSERT INTO subscriptions VALUES(7,?,?, 'active')",
+            ("2026-01-01T00:00:00+00:00", "2026-04-01T00:00:00+00:00"),
+        )
+        self.db.commit()
+
+        gap = datetime(2026, 2, 15, tzinfo=timezone.utc)
+        active = datetime(2026, 3, 15, tzinfo=timezone.utc)
+        self.assertEqual(self.ns["current_vip_user_ids"](gap), [])
+        self.assertEqual(self.ns["current_vip_user_ids"](active), [7])
 
     def test_expired_status_does_not_erase_historical_period_record(self):
         period_id = self.add_period(

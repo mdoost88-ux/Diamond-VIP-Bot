@@ -382,6 +382,13 @@ ensure_column("products", "episode_number", "INTEGER")
 ensure_column("products", "file_unique_id", "TEXT")
 ensure_column("products", "file_name", "TEXT")
 ensure_column("products", "planned_episode_count", "INTEGER NOT NULL DEFAULT 0")
+ensure_column("series_completion", "actual_episode_count", "INTEGER NOT NULL DEFAULT 0")
+# Backfill the actual uploaded episode count for series completed by older versions.
+db.execute("""UPDATE series_completion SET actual_episode_count=(
+    SELECT COUNT(*) FROM products e
+    WHERE e.parent_id=series_completion.series_id AND e.category='episode'
+    AND e.active=1 AND e.deleted_at IS NULL AND e.file_id IS NOT NULL
+) WHERE actual_episode_count=0""")
 ensure_column("episode_batch_items", "file_unique_id", "TEXT")
 ensure_column("episode_batch_items", "file_name", "TEXT")
 # One-time, non-destructive backfill: preserve the current ID-based episode order.
@@ -1346,9 +1353,18 @@ def has_vip_series_grace(user_id, series_id):
 
 
 def mark_series_completed(series_id, admin_id):
-    db.execute("INSERT OR REPLACE INTO series_completion(series_id,completed_at,completed_by) VALUES(?,?,?)",
-               (int(series_id), stamp(), int(admin_id)))
+    actual_count = db.execute(
+        "SELECT COUNT(*) FROM products WHERE parent_id=? AND category='episode' "
+        "AND active=1 AND deleted_at IS NULL AND file_id IS NOT NULL",
+        (int(series_id),)
+    ).fetchone()[0]
+    db.execute(
+        "INSERT OR REPLACE INTO series_completion(series_id,completed_at,completed_by,actual_episode_count) "
+        "VALUES(?,?,?,?)",
+        (int(series_id), stamp(), int(admin_id), int(actual_count))
+    )
     db.commit()
+    return int(actual_count)
 
 
 def reopen_series(series_id):
@@ -3888,20 +3904,23 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except ValueError:
             await q.answer("شناسه سریال نامعتبر است.", show_alert=True)
             return
-        series = db.execute("SELECT id,name FROM products WHERE id=? AND category='series' AND deleted_at IS NULL", (series_id,)).fetchone()
+        series = db.execute("SELECT id,name,planned_episode_count FROM products WHERE id=? AND category='series' AND deleted_at IS NULL", (series_id,)).fetchone()
         if not series:
             await q.answer("سریال پیدا نشد.", show_alert=True)
             return
         if series_is_completed(series_id):
             await q.answer("این سریال قبلاً پایان‌یافته ثبت شده است.", show_alert=True)
             return
-        mark_series_completed(series_id, uid)
+        actual_count = mark_series_completed(series_id, uid)
         sent, failed = await notify_series_completion(context.bot, series_id, series["name"])
+        planned_count = int(series["planned_episode_count"] or 0)
+        planned_text = str(planned_count) if planned_count else "ثبت نشده"
         await q.answer("پایان سریال ثبت شد.", show_alert=True)
         await q.message.reply_text(
             f"✅ پایان سریال «{series['name']}» ثبت شد.\n"
+            f"تعداد واقعی قسمت‌های بارگذاری‌شده: {actual_count} از {planned_text}\n"
             f"اعلان برای {sent} نفر ارسال شد؛ ناموفق: {failed} نفر.\n"
-            "وضعیت پایان‌یافته در فهرست مشتریان نمایش داده می‌شود."
+            "تعداد واقعی و تاریخ پایان در آرشیو سریال ذخیره شدند."
         )
         return
 
@@ -3946,6 +3965,13 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             state_text = ("✅ وضعیت انتشار: پایان‌یافته" if completed else "⏳ وضعیت انتشار: در حال انتشار")
             lines.extend(["", state_text])
             if completed:
+                completion = db.execute(
+                    "SELECT actual_episode_count,completed_at FROM series_completion WHERE series_id=?",
+                    (pid,)
+                ).fetchone()
+                if completion:
+                    lines.append(f"تعداد واقعی قسمت‌های ثبت‌شده هنگام پایان: {int(completion['actual_episode_count'])}")
+                    lines.append(f"تاریخ ثبت پایان: {format_jalali_datetime(completion['completed_at'])}")
                 lines.append("دسترسی تکمیل VIP برای این سریال متوقف شده است.")
                 inline_rows.append([InlineKeyboardButton("↩️ بازگرداندن به در حال انتشار", callback_data=f"series_reopen_{pid}")])
             else:

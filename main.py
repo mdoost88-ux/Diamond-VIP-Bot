@@ -572,29 +572,47 @@ if not calendar_migration:
         log.info("Migrated %s unambiguous active subscriptions to calendar-month duration", migrated_subscriptions)
 
 
-# Migrate each legacy subscription into its own durable quota period. Existing
-# selections are attached to that period and are never carried into later renewals.
+# Migrate legacy subscriptions only when a user has no period ledger at all.
+# A subscription row may span several purchases; turning its min/max bounds into
+# one synthetic period would incorrectly grant VIP during gaps between purchases.
 _legacy_subs = db.execute("SELECT user_id,start_date,end_date FROM subscriptions").fetchall()
 for _sub in _legacy_subs:
+    _user_id = int(_sub["user_id"])
     _period = db.execute(
-        "SELECT id FROM vip_subscription_periods WHERE user_id=? AND start_date=? AND end_date=?",
-        (int(_sub["user_id"]), _sub["start_date"], _sub["end_date"]),
+        "SELECT id FROM vip_subscription_periods WHERE user_id=? "
+        "AND start_date<=? AND end_date>? ORDER BY start_date DESC,id DESC LIMIT 1",
+        (_user_id, stamp(), stamp()),
     ).fetchone()
     if not _period:
+        _period = db.execute(
+            "SELECT id FROM vip_subscription_periods WHERE user_id=? ORDER BY start_date DESC,id DESC LIMIT 1",
+            (_user_id,),
+        ).fetchone()
+    _has_any_period = db.execute(
+        "SELECT 1 FROM vip_subscription_periods WHERE user_id=? LIMIT 1",
+        (_user_id,),
+    ).fetchone()
+    if not _has_any_period:
         _start, _end = parse_date(_sub["start_date"]), parse_date(_sub["end_date"])
         _months = max(0, (_end.year - _start.year) * 12 + _end.month - _start.month)
         if add_calendar_months(_start, _months) < _end:
             _months += 1
         _cur = db.execute(
             "INSERT INTO vip_subscription_periods(user_id,start_date,end_date,quota_total,created_at,source) VALUES(?,?,?,?,?,'migration')",
-            (int(_sub["user_id"]), _sub["start_date"], _sub["end_date"], min(12, _months) * 3, stamp()),
+            (_user_id, _sub["start_date"], _sub["end_date"], min(12, _months) * 3, stamp()),
         )
         _period_id = int(_cur.lastrowid)
-    else:
+    elif _period:
         _period_id = int(_period["id"])
-    # Existing selections belong to the legacy/current period.
-    db.execute("UPDATE vip_series_selections SET period_id=? WHERE user_id=? AND period_id=0",
-               (_period_id, int(_sub["user_id"])))
+    else:
+        # The user has period history but no matching current subscription row.
+        # Do not fabricate a new period from the aggregate subscription bounds.
+        _period_id = None
+    if _period_id is not None:
+        # Legacy selections are assigned to one actual period, never a synthetic
+        # aggregate period that would bridge gaps between purchases.
+        db.execute("UPDATE vip_series_selections SET period_id=? WHERE user_id=? AND period_id=0",
+                   (_period_id, _user_id))
 for _sel in db.execute("SELECT user_id,series_id,selected_at FROM vip_series_selections").fetchall():
     _p = db.execute("SELECT id FROM vip_subscription_periods WHERE user_id=? ORDER BY id DESC LIMIT 1", (int(_sel["user_id"]),)).fetchone()
     if _p:

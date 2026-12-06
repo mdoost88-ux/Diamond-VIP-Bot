@@ -1687,10 +1687,18 @@ async def process_vip_delivery(context, user_id, product_id, allow_retry=True):
             (int(product_id),)
         ).fetchall()
         for episode in sorted(existing_episodes, key=_episode_sort_key):
-            await deliver_new_content_to_active_vips(
-                context, int(episode["id"]), notify_admin=False,
-                target_user_id=int(user_id)
-            )
+            try:
+                await deliver_new_content_to_active_vips(
+                    context, int(episode["id"]), notify_admin=False,
+                    target_user_id=int(user_id)
+                )
+            except Exception:
+                # The series link is already delivered; episode retries have
+                # their own per-user ledger and must not resend that link.
+                log.exception(
+                    "Initial VIP episode delivery queue failed user=%s episode=%s",
+                    user_id, episode["id"]
+                )
         return "sent"
     except Exception as exc:
         retry_count = int(delivery["retry_count"] or 0) + 1
@@ -3407,6 +3415,24 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         period = current_vip_period(uid, now())
         if not period:
             await q.message.reply_text("برای این اشتراک سهمیه فعالی ثبت نشده است. لطفاً با پشتیبانی تماس بگیرید.")
+            return
+        if has_purchase_access(uid, series):
+            try:
+                await send_secure_access_link(
+                    context.bot, uid, series,
+                    f"✅ این سریال قبلاً به‌صورت دائمی خریداری شده است: {series['name']}",
+                    "purchase"
+                )
+                await show_vip_series_choices(
+                    context.bot, uid, message=q.message,
+                    notice=f"سریال «{series['name']}» قبلاً خریداری شده است؛ لینک دائمی ارسال شد و سهمیه VIP مصرف نشد."
+                )
+            except Exception:
+                log.exception("Purchased series link recovery from VIP catalog failed user=%s series=%s", uid, series_id)
+                await show_vip_series_choices(
+                    context.bot, uid, message=q.message,
+                    notice="این سریال قبلاً خریداری شده است؛ سهمیه VIP مصرف نشد، اما ارسال لینک دائمی ناموفق بود."
+                )
             return
         chosen = vip_selected_series(uid, now())
         if series_id in chosen:

@@ -1197,7 +1197,17 @@ def subscription_is_valid(user_id, at_time=None):
     row = db.execute("SELECT * FROM subscriptions WHERE user_id=?", (user_id,)).fetchone()
     if not row or row["status"] != "active":
         return False
-    return parse_date(row["start_date"]) <= at_time < parse_date(row["end_date"])
+    if not (parse_date(row["start_date"]) <= at_time < parse_date(row["end_date"])):
+        return False
+    # Once a period ledger exists, it is authoritative. This prevents a gap
+    # between separate purchases from being treated as a continuous subscription.
+    has_period_ledger = db.execute(
+        "SELECT 1 FROM vip_subscription_periods WHERE user_id=? LIMIT 1",
+        (int(user_id),)
+    ).fetchone()
+    if has_period_ledger:
+        return current_vip_period(user_id, at_time) is not None
+    return True
 
 
 def resend_keyboard(product_id, access_type="vip"):
@@ -2387,32 +2397,19 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     db.execute("DELETE FROM vip_series_selections WHERE user_id=?", (deleted_user,))
                     db.execute("DELETE FROM vip_subscription_periods WHERE user_id=?", (deleted_user,))
                 elif other_vip_orders:
-                    # Rebuild remaining paid periods and any still-valid manual
-                    # grant periods from now so deleted purchases do not leave
-                    # stale expiry dates or inactive quota gaps.
-                    remaining_periods = db.execute(
-                        "SELECT id,quota_total FROM vip_subscription_periods WHERE user_id=? "
-                        "AND (order_id IS NOT NULL OR (source='manual' AND end_date>?)) "
-                        "ORDER BY created_at,id",
-                        (deleted_user, stamp())
-                    ).fetchall()
-                    linked_paid = db.execute(
-                        "SELECT COUNT(*) FROM vip_subscription_periods WHERE user_id=? AND order_id IS NOT NULL",
+                    # Preserve every remaining purchase period exactly as recorded.
+                    # Never move an expired period forward or turn an old purchase
+                    # into fresh VIP time merely because another receipt was deleted.
+                    remaining_bounds = db.execute(
+                        "SELECT MIN(start_date) AS first_start, MAX(end_date) AS last_end "
+                        "FROM vip_subscription_periods WHERE user_id=?",
                         (deleted_user,)
-                    ).fetchone()[0]
-                    if remaining_periods and linked_paid == int(other_vip_orders):
-                        cursor = now()
-                        for remaining_period in remaining_periods:
-                            months_left = max(1, min(12, int(remaining_period["quota_total"]) // 3))
-                            next_end = add_calendar_months(cursor, months_left)
-                            db.execute(
-                                "UPDATE vip_subscription_periods SET start_date=?,end_date=? WHERE id=?",
-                                (stamp(cursor), stamp(next_end), int(remaining_period["id"]))
-                            )
-                            cursor = next_end
+                    ).fetchone()
+                    if remaining_bounds and remaining_bounds["first_start"] and remaining_bounds["last_end"]:
+                        new_status = "active" if parse_date(remaining_bounds["last_end"]) > now() else "expired"
                         db.execute(
-                            "UPDATE subscriptions SET start_date=?,end_date=?,status='active' WHERE user_id=?",
-                            (stamp(now()), stamp(cursor), deleted_user)
+                            "UPDATE subscriptions SET start_date=?,end_date=?,status=? WHERE user_id=?",
+                            (remaining_bounds["first_start"], remaining_bounds["last_end"], new_status, deleted_user)
                         )
                 elif manual_active:
                     # No paid VIP orders remain, but a currently valid manual

@@ -71,6 +71,7 @@ class VipInitialEpisodeDeliveryTests(unittest.TestCase):
 
         namespace = {
             "db": db,
+            "now": lambda: "2026-12-01T00:00:00+00:00",
             "is_subscription_suspended": lambda user_id: False,
             "subscription_is_valid": lambda user_id, at_time=None: True,
             "vip_series_is_selected": lambda user_id, series_id, at_time=None: True,

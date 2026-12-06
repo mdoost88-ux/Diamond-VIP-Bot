@@ -131,6 +131,24 @@ class VipPeriodTests(unittest.TestCase):
         self.assertTrue(self.ns["subscription_is_valid"](
             7, datetime(2026, 3, 15, tzinfo=timezone.utc)))
 
+    def test_early_renewal_does_not_disable_the_current_period(self):
+        self.add_period("2026-01-01T00:00:00+00:00", "2026-02-01T00:00:00+00:00")
+        self.add_period("2026-03-01T00:00:00+00:00", "2026-04-01T00:00:00+00:00")
+        # The aggregate row now points at the future renewal period, as the
+        # purchase flow does after an early renewal.
+        self.db.execute(
+            "INSERT INTO subscriptions VALUES(7,?,?, 'active')",
+            ("2026-03-01T00:00:00+00:00", "2026-04-01T00:00:00+00:00"),
+        )
+        self.db.commit()
+
+        current = datetime(2026, 1, 15, tzinfo=timezone.utc)
+        gap = datetime(2026, 2, 15, tzinfo=timezone.utc)
+        self.assertTrue(self.ns["subscription_is_valid"](7, current))
+        self.assertEqual(self.ns["current_vip_user_ids"](current), [7])
+        self.assertFalse(self.ns["subscription_is_valid"](7, gap))
+        self.assertEqual(self.ns["current_vip_user_ids"](gap), [])
+
     def test_active_vip_user_list_excludes_gaps_between_periods(self):
         self.add_period("2026-01-01T00:00:00+00:00", "2026-02-01T00:00:00+00:00")
         self.add_period("2026-03-01T00:00:00+00:00", "2026-04-01T00:00:00+00:00")

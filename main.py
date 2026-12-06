@@ -1709,9 +1709,21 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
         if not auto_new_series and not selected_now and not grace_entitled and not earned_in_period:
             continue
         if is_subscription_suspended(user_id):
-            # Preserve an episode retry so it can be delivered after the admin
-            # explicitly resumes this subscriber; never push media during suspension.
-            if published["category"] == "episode":
+            # Preserve content earned during a valid period, but never send a
+            # link or media while the administrator's suspension is active.
+            if published["category"] == "series" and auto_new_series:
+                record_vip_series_start(user_id, product["id"], at_time=published_at)
+                db.execute(
+                    "INSERT OR IGNORE INTO vip_deliveries(user_id,product_id,status,created_at) "
+                    "VALUES(?,?,'pending',?)",
+                    (user_id, int(product["id"]), stamp(published_at))
+                )
+                db.commit()
+            elif published["category"] == "episode":
+                if earned_in_period:
+                    record_vip_series_start(
+                        user_id, product["id"], published["id"], at_time=published_at
+                    )
                 db.execute(
                     "INSERT OR IGNORE INTO vip_episode_deliveries(user_id,episode_id,status,created_at) "
                     "VALUES(?,?,'pending',?)",

@@ -3221,8 +3221,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["bottom_menu"] = "vip"
         if menu_changed or keyboard_changed or is_back or action == "vip" or action.startswith("plan_"):
             await q.message.reply_text(
-                "👑 بخش اشتراک VIP؛ برای بازگشت از دکمه پایین استفاده کنید.",
-                reply_markup=persistent_back_only_keyboard(),
+                "👑 بخش اشتراک VIP؛ از دکمه‌های پایین برای بازگشت یا جابه‌جایی استفاده کنید.",
+                reply_markup=persistent_main_keyboard(is_admin(uid)),
             )
     elif target_menu == "admin" or target_menu == "content":
         menu_changed = context.user_data.get("bottom_menu") != target_menu
@@ -3592,7 +3592,11 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         active_count = len(current_vip_user_ids())
         await q.edit_message_text(
             f"👑 بخش VIP مدیر\n\nدسترسی مدیر به همه بخش‌ها و امکانات ربات رایگان و بدون نیاز به اشتراک است.\nاشتراک فعال مشتریان: {active_count}\n\nبرای مدیریت اشتراک مشتریان از پنل مدیریت استفاده کنید.",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")], [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")]], navigation=False))
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
+                [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")],
+                [InlineKeyboardButton("🔙 بازگشت", callback_data="back")]
+            ], navigation=False))
         return
 
     if action == "vip":
@@ -3604,10 +3608,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if not price_row or int(price_row["value"]) <= 0 or not enabled_row or enabled_row["value"] != "1":
                 continue
             buttons.append([InlineKeyboardButton(f"{months} ماهه — {money(price_row['value'])}", callback_data=f"plan_{months}")])
-        # The plan-selection screen replaces the earlier reply keyboard, so
-        # include its own Back action explicitly. It returns to the page that
-        # opened VIP (normally Home); no separate Home button is needed.
+        # Keep explicit Back and Home actions on the plan selector. The
+        # persistent reply keyboard also includes the admin panel only for admins.
         buttons.append([InlineKeyboardButton("🔙 بازگشت", callback_data="back")])
+        buttons.append([InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")])
         if not any(row and getattr(row[0], "callback_data", "").startswith("plan_") for row in buttons):
             await q.edit_message_text("در حال حاضر پلن فعالی برای خرید وجود ندارد.",
                                       reply_markup=InlineKeyboardMarkup(buttons, navigation=False))
@@ -3619,7 +3623,11 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if action.startswith("plan_"):
         if is_admin(uid):
             await q.edit_message_text("مدیر برای استفاده از امکانات ربات نیازی به خرید اشتراک ندارد.",
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")], [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")]], navigation=False))
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
+                    [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")],
+                    [InlineKeyboardButton("🔙 بازگشت", callback_data="back")]
+                ], navigation=False))
             return
         months = int(action.split("_", 1)[1])
         if months not in range(1, 13):

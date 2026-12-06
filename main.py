@@ -4602,17 +4602,20 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         for sub in rows:
             start_dt = parse_date(sub["start_date"])
             end_dt = parse_date(sub["end_date"])
+            active_period = current_vip_period(sub["user_id"], current)
+            display_start = parse_date(active_period["start_date"]) if active_period else start_dt
+            display_end = parse_date(active_period["end_date"]) if active_period else end_dt
             active = sub["status"] == "active" and subscription_is_valid(sub["user_id"], current)
-            suspended = sub["status"] == "suspended" and end_dt > current
-            status = "فعال" if active else ("تعلیق‌شده" if suspended else "منقضی")
+            suspended = sub["status"] == "suspended" and display_end > current
+            status = "فعال" if active else ("تعلیق‌شده" if suspended else "منقضی/وقفه")
             if active:
                 control_buttons.append([InlineKeyboardButton(f"⏸ تعلیق {sub['user_id']}", callback_data=f"sub_suspend_{sub['user_id']}")])
             elif suspended:
                 control_buttons.append([InlineKeyboardButton(f"▶️ فعال‌سازی مجدد {sub['user_id']}", callback_data=f"sub_resume_{sub['user_id']}")])
             username = f"@{sub['username']}" if sub["username"] else "بدون نام کاربری"
-            start_text = format_jalali_date(start_dt)
-            end_text = format_jalali_date(end_dt)
-            total_days = max(0, (end_dt.date() - start_dt.date()).days)
+            start_text = format_jalali_date(display_start)
+            end_text = format_jalali_date(display_end)
+            total_days = max(0, (display_end.date() - display_start.date()).days)
             lines.append(
                 f"\nکاربر: {sub['user_id']} ({username}) | {status}\n"
                 f"شروع: {start_text} | پایان: {end_text} | فاصله: {total_days} روز"
@@ -5508,13 +5511,16 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             sub_text = "اشتراک VIP: ثبت نشده"
         else:
             end_dt = parse_date(sub["end_date"])
+            active_period = current_vip_period(target_uid, now_dt)
+            display_start = parse_date(active_period["start_date"]) if active_period else parse_date(sub["start_date"])
+            display_end = parse_date(active_period["end_date"]) if active_period else end_dt
             if sub["status"] == "suspended":
                 status_text = "تعلیق‌شده"
             elif subscription_is_valid(target_uid, now_dt):
                 status_text = "فعال"
             else:
-                status_text = "منقضی/غیرفعال"
-            sub_text = (f"اشتراک VIP: {status_text} | شروع: {format_jalali_date(sub['start_date'])} | پایان: {format_jalali_date(sub['end_date'])}")
+                status_text = "منقضی/وقفه"
+            sub_text = (f"اشتراک VIP: {status_text} | شروع: {format_jalali_date(display_start)} | پایان: {format_jalali_date(display_end)}")
         orders = db.execute("""SELECT o.id,o.product_id,o.amount,o.status,o.created,p.name AS product_name
             FROM orders o LEFT JOIN products p ON p.id=o.product_id
             WHERE o.user_id=? ORDER BY o.id DESC LIMIT 50""", (target_uid,)).fetchall()

@@ -230,6 +230,16 @@ CREATE TABLE IF NOT EXISTS vip_deliveries (
     resend_count INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(user_id, product_id)
 );
+CREATE TABLE IF NOT EXISTS vip_episode_deliveries (
+    user_id INTEGER NOT NULL,
+    episode_id INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    sent_at TEXT,
+    error TEXT,
+    created_at TEXT NOT NULL,
+    last_attempt_at TEXT,
+    PRIMARY KEY(user_id, episode_id)
+);
 CREATE TABLE IF NOT EXISTS subscription_reminders (
     user_id INTEGER NOT NULL,
     end_date TEXT NOT NULL,
@@ -472,6 +482,7 @@ db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_products_channel_message ON pr
 # Recover interrupted in-flight rows after a process restart. Telegram delivery is at-least-once,
 # so a crash after Telegram accepted a message but before SQLite commit can rarely duplicate it.
 db.execute("UPDATE vip_deliveries SET status='pending', retry_at=NULL WHERE status='sending'")
+db.execute("UPDATE vip_episode_deliveries SET status='failed',error=COALESCE(error,'ارسال در زمان توقف ربات ناتمام ماند') WHERE status='sending'")
 db.commit()
 
 
@@ -1595,8 +1606,23 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
         existing = db.execute("SELECT * FROM vip_deliveries WHERE user_id=? AND product_id=?",
                               (user_id, product["id"])).fetchone()
         if published["category"] == "episode":
-            # Deliver each new episode directly to active subscribers and to
-            # post-expiry users who started this unfinished series during VIP.
+            # Per-user/per-episode ledger prevents duplicate sends when upload
+            # callbacks, retries, or webhook handling run more than once.
+            episode_delivery = db.execute(
+                "SELECT status FROM vip_episode_deliveries WHERE user_id=? AND episode_id=?",
+                (user_id, int(published["id"]))
+            ).fetchone()
+            if episode_delivery and episode_delivery["status"] in ("sent", "sending"):
+                continue
+            db.execute(
+                "INSERT OR IGNORE INTO vip_episode_deliveries(user_id,episode_id,status,created_at) VALUES(?,?,'pending',?)",
+                (user_id, int(published["id"]), stamp())
+            )
+            db.execute(
+                "UPDATE vip_episode_deliveries SET status='sending',last_attempt_at=?,error=NULL WHERE user_id=? AND episode_id=?",
+                (stamp(), user_id, int(published["id"]))
+            )
+            db.commit()
             try:
                 delivered = await send_stored_media(
                     context.bot, user_id, published,
@@ -1607,8 +1633,18 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
                     record_vip_series_start(user_id, product["id"], published["id"], at_time=now())
                 access_type = "purchase" if has_purchase_access(user_id, product) else "vip"
                 log_content_delivery(user_id, published["id"], access_type, "new_episode_auto_delivery")
+                db.execute(
+                    "UPDATE vip_episode_deliveries SET status='sent',sent_at=?,error=NULL WHERE user_id=? AND episode_id=?",
+                    (stamp(), user_id, int(published["id"]))
+                )
+                db.commit()
                 sent += 1
-            except Exception:
+            except Exception as exc:
+                db.execute(
+                    "UPDATE vip_episode_deliveries SET status='failed',error=? WHERE user_id=? AND episode_id=?",
+                    (str(exc)[:500], user_id, int(published["id"]))
+                )
+                db.commit()
                 log.exception("VIP/grace new episode auto-delivery failed user=%s episode=%s", user_id, published["id"])
                 failed += 1
             continue
@@ -1638,6 +1674,12 @@ async def retry_vip_deliveries(context: ContextTypes.DEFAULT_TYPE):
         AND (retry_at IS NULL OR retry_at<=?) ORDER BY created_at LIMIT 50""", (stamp(),)).fetchall()
     for row in rows:
         await process_vip_delivery(context, row["user_id"], row["product_id"])
+    episode_rows = db.execute(
+        "SELECT user_id,episode_id FROM vip_episode_deliveries WHERE status IN ('pending','failed') "
+        "ORDER BY created_at LIMIT 50"
+    ).fetchall()
+    for row in episode_rows:
+        await deliver_new_content_to_active_vips(context, int(row["episode_id"]), notify_admin=False)
 
 
 async def resend_vip_content(update: Update, context: ContextTypes.DEFAULT_TYPE, user_id: int, product_id: int):
@@ -2309,6 +2351,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     db.execute("DELETE FROM vip_series_progress WHERE user_id=?", (deleted_user,))
                     db.execute("DELETE FROM vip_series_period_progress WHERE user_id=?", (deleted_user,))
                     db.execute("DELETE FROM vip_deliveries WHERE user_id=?", (deleted_user,))
+                    db.execute("DELETE FROM vip_episode_deliveries WHERE user_id=?", (deleted_user,))
                     db.execute("DELETE FROM vip_period_selections WHERE user_id=?", (deleted_user,))
                     db.execute("DELETE FROM vip_series_selections WHERE user_id=?", (deleted_user,))
                     db.execute("DELETE FROM vip_subscription_periods WHERE user_id=?", (deleted_user,))

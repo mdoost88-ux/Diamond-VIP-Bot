@@ -197,7 +197,7 @@ class ReceiptDeletionTests(unittest.TestCase):
         start = "2026-11-26T00:00:00+00:00"
         end = "2026-12-26T00:00:00+00:00"
         self.db.execute(
-            "INSERT INTO payment_receipts VALUES(802,7,9000,-1,'approved',?)", (start,))
+            "INSERT INTO payment_receipts VALUES(802,7,9000,NULL,'approved',?)", (start,))
         period_id = self.db.execute(
             "INSERT INTO vip_subscription_periods(user_id,start_date,end_date,quota_total,created_at,source,order_id) "
             "VALUES(7,?,?,3,?,'purchase',802)", (start, end, start)

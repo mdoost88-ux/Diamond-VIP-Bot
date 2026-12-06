@@ -68,6 +68,15 @@ class VipPeriodTests(unittest.TestCase):
                 end_date TEXT NOT NULL,
                 status TEXT NOT NULL
             );
+            CREATE TABLE vip_migration_review (
+                user_id INTEGER PRIMARY KEY,
+                reason TEXT NOT NULL,
+                detected_at TEXT NOT NULL,
+                blocks_access INTEGER NOT NULL DEFAULT 1,
+                resolved_at TEXT,
+                resolved_by INTEGER,
+                resolution_note TEXT
+            );
             CREATE TABLE vip_subscription_periods (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id INTEGER NOT NULL,
@@ -114,6 +123,21 @@ class VipPeriodTests(unittest.TestCase):
         )
         self.db.commit()
         return cur.lastrowid
+
+    def test_unresolved_legacy_migration_review_blocks_vip_access(self):
+        self.add_period("2026-01-01T00:00:00+00:00", "2026-04-01T00:00:00+00:00")
+        self.db.execute(
+            "INSERT INTO subscriptions VALUES(7,?,?, 'active')",
+            ("2026-01-01T00:00:00+00:00", "2026-04-01T00:00:00+00:00"),
+        )
+        self.db.execute(
+            "INSERT INTO vip_migration_review(user_id,reason,detected_at,blocks_access) VALUES(7,?,?,1)",
+            ("ambiguous_legacy_subscription_history", "2026-01-01T00:00:00+00:00"),
+        )
+        self.db.commit()
+        at_time = datetime(2026, 2, 1, tzinfo=timezone.utc)
+        self.assertFalse(self.ns["subscription_is_valid"](7, at_time))
+        self.assertEqual(self.ns["current_vip_user_ids"](at_time), [])
 
     def test_gap_between_two_periods_is_not_vip_access(self):
         self.add_period("2026-01-01T00:00:00+00:00", "2026-02-01T00:00:00+00:00")

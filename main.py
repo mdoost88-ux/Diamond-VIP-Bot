@@ -1369,10 +1369,16 @@ def vip_catalog_requires_selection():
     return True
 
 
-async def show_vip_series_choices(bot, user_id):
-    """Show every archived series name; only selected titles unlock their episodes."""
+async def show_vip_series_choices(bot, user_id, message=None, notice=None):
+    """Show every archived series name; edit the existing catalog message when possible."""
     if not subscription_is_valid(user_id, now()):
-        await bot.send_message(user_id, "اشتراک VIP شما فعال نیست.")
+        if message:
+            try:
+                await message.edit_text("اشتراک VIP شما فعال نیست.")
+            except Exception:
+                await bot.send_message(user_id, "اشتراک VIP شما فعال نیست.")
+        else:
+            await bot.send_message(user_id, "اشتراک VIP شما فعال نیست.")
         return
     rows = db.execute("SELECT id,name FROM products WHERE category='series' AND active=1 AND deleted_at IS NULL ORDER BY name COLLATE NOCASE").fetchall()
     quota = vip_selection_quota(user_id)
@@ -1385,8 +1391,17 @@ async def show_vip_series_choices(bot, user_id):
     text = (f"📚 انتخاب سریال‌های VIP\nسهمیه باقی‌مانده: {quota} عنوان | انتخاب‌شده: {len(selected)}\n"
             "با انتخاب هر عنوان، یک سهمیه همان اشتراک مصرف می‌شود و انتخاب قابل تغییر نیست.\n"
             "قسمت‌های فعلی از قسمت اول و قسمت‌های بعدی تا پایان همان سریال در دسترس می‌مانند، حتی اگر اشتراک منقضی شود.")
+    if notice:
+        text = f"{notice}\n\n{text}"
     buttons.append([InlineKeyboardButton("🔄 به‌روزرسانی فهرست", callback_data="vip_catalog")])
-    await bot.send_message(user_id, text, reply_markup=InlineKeyboardMarkup(buttons), protect_content=int(user_id) != int(ADMIN_ID))
+    markup = InlineKeyboardMarkup(buttons)
+    if message:
+        try:
+            await message.edit_text(text, reply_markup=markup)
+            return
+        except Exception:
+            pass
+    await bot.send_message(user_id, text, reply_markup=markup, protect_content=int(user_id) != int(ADMIN_ID))
 
 
 def has_vip_access(user_id, product, at_time=None):
@@ -3178,7 +3193,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.message.reply_text("بخش فیلم از ربات حذف شده است. محتوای قابل ارائه فقط از بخش سریال‌ها در دسترس است.")
         return
     if action == "vip_catalog":
-        await show_vip_series_choices(context.bot, uid)
+        await show_vip_series_choices(context.bot, uid, message=q.message)
         return
 
     if action.startswith("vip_pick_"):
@@ -3207,13 +3222,16 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     context.bot, uid, series,
                     f"🔄 دسترسی مجدد به سریال انتخاب‌شده VIP\n{series['name']}", "vip"
                 )
-                await q.message.reply_text(
-                    f"✅ سریال «{series['name']}» قبلاً در سهمیه همین اشتراک ثبت شده است؛ "
-                    "سهمیه دوباره کم نمی‌شود و لینک دسترسی مجدد ارسال شد."
+                await show_vip_series_choices(
+                    context.bot, uid, message=q.message,
+                    notice=f"✅ سریال «{series['name']}» قبلاً انتخاب شده بود؛ سهمیه جدیدی مصرف نشد و لینک دسترسی دوباره ارسال شد."
                 )
             except Exception:
                 log.exception("VIP selected-series link recovery failed user=%s series=%s", uid, series_id)
-                await q.message.reply_text("این سریال قبلاً انتخاب شده و سهمیه دیگری مصرف نمی‌شود؛ ارسال لینک مجدد فعلاً ناموفق بود. کمی بعد از بخش محتوای VIP دوباره تلاش کنید.")
+                await show_vip_series_choices(
+                    context.bot, uid, message=q.message,
+                    notice="ارسال لینک مجدد ناموفق بود؛ این سریال همچنان در انتخاب‌های قبلی شما ثبت است و سهمیه دیگری مصرف نشده است."
+                )
             return
         quota = vip_selection_quota(uid, now())
         if quota <= 0:
@@ -3236,13 +3254,16 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.message.reply_text("این سریال قبلاً در سهمیه همین اشتراک ثبت شده است و قابل جایگزینی نیست.")
             return
         record_vip_series_start(uid, series_id, at_time=now())
-        await q.message.reply_text(f"✅ سریال «{series['name']}» به انتخاب‌های VIP این اشتراک اضافه شد. قسمت‌های فعلی از قسمت اول و قسمت‌های بعدی تا پایان همان سریال در دسترس می‌مانند.")
-        # Deliver the selected title's secure series entry once.
+        # Deliver the selected title's secure series entry once, then refresh
+        # the same catalog message so selection does not create a stack of menus.
         db.execute("INSERT OR IGNORE INTO vip_deliveries(user_id,product_id,status,created_at) VALUES(?,?,'pending',?)",
                    (uid, series_id, stamp()))
         db.commit()
         await process_vip_delivery(context, uid, series_id)
-        await show_vip_series_choices(context.bot, uid)
+        await show_vip_series_choices(
+            context.bot, uid, message=q.message,
+            notice=f"✅ سریال «{series['name']}» به‌صورت قطعی انتخاب شد و یک سهمیه از این اشتراک مصرف شد."
+        )
         return
 
     if action == "series":

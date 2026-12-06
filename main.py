@@ -2212,9 +2212,11 @@ def delete_archived_order_and_receipt(order_id, admin_id):
                         (manual_periods[0]["start_date"], manual_periods[-1]["end_date"], deleted_user)
                     )
 
+        receipt_amount = int(receipt_row["amount"]) if receipt_row else 0
+        order_amount = int(row["amount"]) if row else 0
         audit_details = (
-            f"order_id={oid}; user_id={source['user_id']}; receipt_amount={source['amount']}; "
-            f"order_amount={(int(row['amount']) if row else 0)}; previous_status={source['status']}; "
+            f"order_id={oid}; user_id={source['user_id']}; receipt_amount={receipt_amount}; "
+            f"order_amount={order_amount}; previous_status={source['status']}; "
             f"sales_deducted={sales_deduction}; receipt_and_order_deleted=1; version=DVB-006"
         )
         db.execute(

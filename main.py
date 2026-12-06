@@ -2514,7 +2514,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         sales_deduction = int(deletion["sales_deduction"])
         # A repeated confirmation finds no rows and cannot deduct sales twice.
-        if sales_deduction:        if sales_deduction:
+        if sales_deduction:
             financial_note = f"مبلغ {money(sales_deduction)} از فروش تأییدشده کسر شد."
         else:
             financial_note = "این رسید در فروش تأییدشده محاسبه نشده بود؛ مبلغ فروش تغییری نکرد."

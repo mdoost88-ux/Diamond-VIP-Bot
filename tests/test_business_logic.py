@@ -172,8 +172,8 @@ class VipPeriodTests(unittest.TestCase):
         self.assertEqual(first, 1)
 
     def test_subscription_months_create_three_independent_quota_slots_each(self):
-        start = "2026-01-01T00:00:00+00:00"
-        end = "2027-01-01T00:00:00+00:00"
+        start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        end = datetime(2027, 1, 1, tzinfo=timezone.utc)
         for user_id, months in [(21, 1), (22, 2), (23, 3), (24, 12)]:
             self.ns["record_vip_subscription_period"](
                 user_id, start, end, months, source="test")

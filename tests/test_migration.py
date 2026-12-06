@@ -82,6 +82,22 @@ class LegacyMigrationTests(unittest.TestCase):
                 selected_at TEXT NOT NULL,
                 UNIQUE(period_id, series_id)
             );
+            CREATE TABLE vip_series_progress (
+                user_id INTEGER NOT NULL,
+                series_id INTEGER NOT NULL,
+                started_at TEXT NOT NULL,
+                last_episode_id INTEGER,
+                PRIMARY KEY(user_id,series_id)
+            );
+            CREATE TABLE vip_series_period_progress (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                series_id INTEGER NOT NULL,
+                period_id INTEGER NOT NULL,
+                started_at TEXT NOT NULL,
+                last_episode_id INTEGER,
+                UNIQUE(user_id,series_id,period_id)
+            );
         """)
         try:
             now = datetime.now(timezone.utc)
@@ -108,6 +124,12 @@ class LegacyMigrationTests(unittest.TestCase):
             db.execute(
                 "INSERT INTO vip_series_selections(user_id,series_id,period_id,selected_at,subscription_end) "
                 "VALUES(7,102,?,?,?)", (old_id, old_start, old_end))
+            legacy_started = (now - timedelta(days=90)).isoformat()
+            outside_started = (now - timedelta(days=200)).isoformat()
+            db.execute(
+                "INSERT INTO vip_series_progress VALUES(7,301,?,901)", (legacy_started,))
+            db.execute(
+                "INSERT INTO vip_series_progress VALUES(7,302,?,902)", (outside_started,))
             db.commit()
 
             run_actual_migration(db)
@@ -118,6 +140,12 @@ class LegacyMigrationTests(unittest.TestCase):
             ).fetchone()
             historical_selection = db.execute(
                 "SELECT period_id FROM vip_period_selections WHERE user_id=7 AND series_id=102"
+            ).fetchone()
+            migrated_progress = db.execute(
+                "SELECT period_id,last_episode_id FROM vip_series_period_progress WHERE user_id=7 AND series_id=301"
+            ).fetchone()
+            unmatched_legacy = db.execute(
+                "SELECT 1 FROM vip_series_progress WHERE user_id=7 AND series_id=302"
             ).fetchone()
 
             run_actual_migration(db)
@@ -130,6 +158,13 @@ class LegacyMigrationTests(unittest.TestCase):
             self.assertEqual(selection["period_id"], active_id)
             self.assertIsNotNone(historical_selection)
             self.assertEqual(historical_selection["period_id"], old_id)
+            self.assertIsNotNone(migrated_progress)
+            self.assertEqual(migrated_progress["period_id"], old_id)
+            self.assertEqual(migrated_progress["last_episode_id"], 901)
+            self.assertIsNotNone(unmatched_legacy)
+            self.assertEqual(
+                db.execute("SELECT COUNT(*) FROM vip_series_period_progress WHERE user_id=7 AND series_id=301").fetchone()[0],
+                1)
         finally:
             db.close()
 

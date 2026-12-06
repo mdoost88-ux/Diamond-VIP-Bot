@@ -1583,6 +1583,19 @@ async def deliver_series_batch(update, context, series_id, start_index=0):
             f"✅ دریافت همه قسمت‌های منتشرشده سریال «{series['name']}» کامل شد. ({len(episodes)} قسمت)")
 
 
+def queue_vip_series_entry(user_id, series_id):
+    """Queue a fresh secure-link notification for a series newly selected in this VIP period."""
+    db.execute(
+        """INSERT INTO vip_deliveries(user_id,product_id,status,created_at)
+           VALUES(?,?,'pending',?)
+           ON CONFLICT(user_id,product_id) DO UPDATE SET
+               status='pending',sent_at=NULL,error=NULL,retry_count=0,
+               retry_at=NULL,created_at=excluded.created_at""",
+        (int(user_id), int(series_id), stamp())
+    )
+    db.commit()
+
+
 async def process_vip_delivery(context, user_id, product_id, allow_retry=True):
     """Process one persistent delivery record, rechecking entitlement before every attempt."""
     product = db.execute("SELECT * FROM products WHERE id=? AND active=1 AND category='series' AND deleted_at IS NULL", (product_id,)).fetchone()
@@ -3373,9 +3386,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         record_vip_series_start(uid, series_id, at_time=now())
         # Deliver the selected title's secure series entry once, then refresh
         # the same catalog message so selection does not create a stack of menus.
-        db.execute("INSERT OR IGNORE INTO vip_deliveries(user_id,product_id,status,created_at) VALUES(?,?,'pending',?)",
-                   (uid, series_id, stamp()))
-        db.commit()
+        queue_vip_series_entry(uid, series_id)
         await process_vip_delivery(context, uid, series_id)
         await show_vip_series_choices(
             context.bot, uid, message=q.message,

@@ -86,8 +86,9 @@ class VipInitialEpisodeDeliveryTests(unittest.TestCase):
         }
         load_process_function(namespace)
 
+        context = type("Context", (), {"bot": object()})()
         result = asyncio.run(namespace["process_vip_delivery"](
-            object(), 7, 50
+            context, 7, 50
         ))
 
         self.assertEqual(result, "sent")

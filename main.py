@@ -1868,16 +1868,11 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
         # episodes continue through this same per-episode delivery path.
         if published["category"] == "series":
             existing_episodes = db.execute(
-                "SELECT id FROM products WHERE parent_id=? AND category='episode' "
+                "SELECT * FROM products WHERE parent_id=? AND category='episode' "
                 "AND active=1 AND deleted_at IS NULL AND file_id IS NOT NULL",
                 (int(product["id"]),)
             ).fetchall()
-            existing_episodes = sorted(
-                existing_episodes,
-                key=lambda episode: _episode_sort_key(
-                    db.execute("SELECT * FROM products WHERE id=?", (int(episode["id"]),)).fetchone()
-                )
-            )
+            existing_episodes = sorted(existing_episodes, key=_episode_sort_key)
             for episode in existing_episodes:
                 episode_result = await deliver_new_content_to_active_vips(
                     context, int(episode["id"]), notify_admin=False,

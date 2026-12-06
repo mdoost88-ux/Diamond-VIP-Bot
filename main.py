@@ -623,11 +623,8 @@ for _sub in _legacy_subs:
         # The user has period history but no matching current subscription row.
         # Do not fabricate a new period from the aggregate subscription bounds.
         _period_id = None
-    if _period_id is not None:
-        # Legacy selections are assigned to one actual period, never a synthetic
-        # aggregate period that would bridge gaps between purchases.
-        db.execute("UPDATE vip_series_selections SET period_id=? WHERE user_id=? AND period_id=0",
-                   (_period_id, _user_id))
+    # Legacy selections are mapped individually below using their own
+    # selected_at/subscription_end values; do not bulk-assign them to the newest period.
 # Attach legacy series-grace records to the exact period containing their start
 # timestamp. This makes later receipt deletion able to revoke only that period's
 # entitlement instead of leaving an unscoped legacy grace row behind.
@@ -652,10 +649,34 @@ for _progress in db.execute(
             (int(_progress["user_id"]), int(_progress["series_id"]), _progress["started_at"])
         )
 
-for _sel in db.execute("SELECT user_id,series_id,period_id,selected_at FROM vip_series_selections").fetchall():
-    # Keep each legacy selection attached to the actual period assigned above;
-    # never copy every historical selection into the user's newest period.
+for _sel in db.execute(
+    "SELECT id,user_id,series_id,period_id,selected_at,subscription_end FROM vip_series_selections"
+).fetchall():
     _period_id = int(_sel["period_id"] or 0)
+    if not _period_id:
+        # Prefer the exact historical subscription end stored with the choice,
+        # then fall back to the period containing the selection timestamp.
+        _legacy_period = db.execute(
+            "SELECT id FROM vip_subscription_periods WHERE user_id=? AND end_date=? "
+            "ORDER BY start_date DESC,id DESC LIMIT 1",
+            (int(_sel["user_id"]), _sel["subscription_end"])
+        ).fetchone()
+        if not _legacy_period:
+            _legacy_period = db.execute(
+                "SELECT id FROM vip_subscription_periods WHERE user_id=? "
+                "AND start_date<=? AND end_date>? ORDER BY start_date DESC,id DESC LIMIT 1",
+                (int(_sel["user_id"]), _sel["selected_at"], _sel["selected_at"])
+            ).fetchone()
+        if not _legacy_period:
+            _legacy_period = db.execute(
+                "SELECT id FROM vip_subscription_periods WHERE user_id=? "
+                "ORDER BY start_date DESC,id DESC LIMIT 1",
+                (int(_sel["user_id"]),)
+            ).fetchone()
+        if _legacy_period:
+            _period_id = int(_legacy_period["id"])
+            db.execute("UPDATE vip_series_selections SET period_id=? WHERE id=?",
+                       (_period_id, int(_sel["id"])))
     if _period_id:
         db.execute("INSERT OR IGNORE INTO vip_period_selections(period_id,user_id,series_id,selected_at) VALUES(?,?,?,?)",
                    (_period_id, int(_sel["user_id"]), int(_sel["series_id"]), _sel["selected_at"]))

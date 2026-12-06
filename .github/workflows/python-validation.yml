@@ -16,7 +16,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install runtime dependency
-        run: python -m pip install "python-telegram-bot==21.6"
+        run: python -m pip install "python-telegram-bot[job-queue]==21.6"
       - name: Compile Python source
         run: python -m compileall -q main.py tests
       - name: Run regression tests

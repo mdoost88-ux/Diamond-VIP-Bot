@@ -628,6 +628,30 @@ for _sub in _legacy_subs:
         # aggregate period that would bridge gaps between purchases.
         db.execute("UPDATE vip_series_selections SET period_id=? WHERE user_id=? AND period_id=0",
                    (_period_id, _user_id))
+# Attach legacy series-grace records to the exact period containing their start
+# timestamp. This makes later receipt deletion able to revoke only that period's
+# entitlement instead of leaving an unscoped legacy grace row behind.
+for _progress in db.execute(
+    "SELECT user_id,series_id,started_at,last_episode_id FROM vip_series_progress"
+).fetchall():
+    _progress_period = db.execute(
+        "SELECT id FROM vip_subscription_periods WHERE user_id=? "
+        "AND start_date<=? AND end_date>? ORDER BY start_date DESC,id DESC LIMIT 1",
+        (int(_progress["user_id"]), _progress["started_at"], _progress["started_at"])
+    ).fetchone()
+    if _progress_period:
+        db.execute(
+            """INSERT OR IGNORE INTO vip_series_period_progress(
+                   user_id,series_id,period_id,started_at,last_episode_id
+               ) VALUES(?,?,?,?,?)""",
+            (int(_progress["user_id"]), int(_progress["series_id"]),
+             int(_progress_period["id"]), _progress["started_at"], _progress["last_episode_id"])
+        )
+        db.execute(
+            "DELETE FROM vip_series_progress WHERE user_id=? AND series_id=? AND started_at=?",
+            (int(_progress["user_id"]), int(_progress["series_id"]), _progress["started_at"])
+        )
+
 for _sel in db.execute("SELECT user_id,series_id,period_id,selected_at FROM vip_series_selections").fetchall():
     # Keep each legacy selection attached to the actual period assigned above;
     # never copy every historical selection into the user's newest period.

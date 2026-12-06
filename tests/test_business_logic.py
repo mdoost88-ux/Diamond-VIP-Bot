@@ -6,7 +6,7 @@ so these tests compile only the named pure/helper functions from its AST.
 import ast
 import sqlite3
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
 
@@ -17,6 +17,7 @@ FUNCTIONS = {
     "_gregorian_to_jalali",
     "_as_datetime",
     "_persian_digits",
+    "_receipt_date_bound",
     "format_jalali_date",
     "format_jalali_datetime",
     "current_vip_period",
@@ -41,6 +42,7 @@ def load_helpers():
     namespace = {
         "datetime": datetime,
         "timezone": timezone,
+        "timedelta": timedelta,
         "sqlite3": sqlite3,
     }
     exec(compile(ast.Module(body=selected, type_ignores=[]), str(SOURCE), "exec"), namespace)
@@ -175,6 +177,18 @@ class JalaliDateTests(unittest.TestCase):
         formatted = HELPERS["format_jalali_datetime"](
             "2024-03-20T14:05:00+00:00")
         self.assertEqual(formatted, "۱۴۰۳/۰۱/۰۱ ۱۴:۰۵")
+
+    def test_jalali_receipt_filter_converts_start_and_inclusive_end(self):
+        start = HELPERS["_receipt_date_bound"]("۱۴۰۳/۰۱/۰۱")
+        end = HELPERS["_receipt_date_bound"]("۱۴۰۳/۰۱/۰۱", end=True)
+        self.assertEqual(start, "2024-03-20T00:00:00+00:00")
+        self.assertEqual(end, "2024-03-20T23:59:59.999999+00:00")
+
+    def test_jalali_leap_year_end_of_esfand(self):
+        convert = HELPERS["_gregorian_to_jalali"]
+        self.assertEqual(convert(2025, 3, 20), (1403, 12, 30))
+        reverse = HELPERS["_jalali_to_gregorian"]
+        self.assertEqual(reverse(1403, 12, 30).date().isoformat(), "2025-03-20")
 
 
 if __name__ == "__main__":

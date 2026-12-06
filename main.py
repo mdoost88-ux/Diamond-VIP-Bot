@@ -1714,15 +1714,21 @@ async def resend_vip_content(update: Update, context: ContextTypes.DEFAULT_TYPE,
 async def show_failed_deliveries(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update.effective_user.id):
         return
-    rows = db.execute("""SELECT d.user_id,d.product_id,d.error,d.retry_count,p.name
+    rows = db.execute("""SELECT * FROM (
+        SELECT d.user_id,d.product_id AS content_id,d.error,d.retry_count,p.name,'سریال' AS kind,d.created_at
         FROM vip_deliveries d JOIN products p ON p.id=d.product_id
-        WHERE d.status IN ('failed','pending') ORDER BY d.created_at DESC LIMIT 25""").fetchall()
+        WHERE d.status IN ('failed','pending')
+        UNION ALL
+        SELECT d.user_id,d.episode_id AS content_id,d.error,0 AS retry_count,p.name,'قسمت' AS kind,d.created_at
+        FROM vip_episode_deliveries d JOIN products p ON p.id=d.episode_id
+        WHERE d.status IN ('failed','pending')
+    ) ORDER BY created_at DESC LIMIT 25""").fetchall()
     if not rows:
         await update.callback_query.message.reply_text("ارسال ناموفقی در صف وجود ندارد.")
         return
     lines = ["⚠️ ارسال‌های نیازمند بررسی:"]
     for r in rows:
-        lines.append(f"کاربر {r['user_id']} | {r['name']} | تلاش: {r['retry_count']} | {str(r['error'] or 'در انتظار')[:100]}")
+        lines.append(f"کاربر {r['user_id']} | {r['kind']} {r['name']} | تلاش: {r['retry_count']} | {str(r['error'] or 'در انتظار')[:100]}")
     await update.callback_query.message.reply_text("\n".join(lines), reply_markup=InlineKeyboardMarkup([
         [InlineKeyboardButton("🔄 تلاش مجدد همه", callback_data="retry_failed")]
     ], navigation=False))
@@ -1732,6 +1738,11 @@ async def retry_all_failed(context: ContextTypes.DEFAULT_TYPE):
     rows = db.execute("SELECT user_id,product_id FROM vip_deliveries WHERE status IN ('pending','failed') AND retry_count<8 ORDER BY created_at LIMIT 100").fetchall()
     for row in rows:
         await process_vip_delivery(context, row["user_id"], row["product_id"])
+    episode_rows = db.execute(
+        "SELECT episode_id FROM vip_episode_deliveries WHERE status IN ('pending','failed') ORDER BY created_at LIMIT 100"
+    ).fetchall()
+    for row in episode_rows:
+        await deliver_new_content_to_active_vips(context, int(row["episode_id"]), notify_admin=False)
 
 
 def _jalali_to_gregorian(jy, jm, jd):

@@ -613,11 +613,13 @@ for _sub in _legacy_subs:
         # aggregate period that would bridge gaps between purchases.
         db.execute("UPDATE vip_series_selections SET period_id=? WHERE user_id=? AND period_id=0",
                    (_period_id, _user_id))
-for _sel in db.execute("SELECT user_id,series_id,selected_at FROM vip_series_selections").fetchall():
-    _p = db.execute("SELECT id FROM vip_subscription_periods WHERE user_id=? ORDER BY id DESC LIMIT 1", (int(_sel["user_id"]),)).fetchone()
-    if _p:
+for _sel in db.execute("SELECT user_id,series_id,period_id,selected_at FROM vip_series_selections").fetchall():
+    # Keep each legacy selection attached to the actual period assigned above;
+    # never copy every historical selection into the user's newest period.
+    _period_id = int(_sel["period_id"] or 0)
+    if _period_id:
         db.execute("INSERT OR IGNORE INTO vip_period_selections(period_id,user_id,series_id,selected_at) VALUES(?,?,?,?)",
-                   (int(_p["id"]), int(_sel["user_id"]), int(_sel["series_id"]), _sel["selected_at"]))
+                   (_period_id, int(_sel["user_id"]), int(_sel["series_id"]), _sel["selected_at"]))
 db.commit()
 
 

@@ -1399,8 +1399,11 @@ async def show_vip_series_choices(bot, user_id, message=None, notice=None):
         try:
             await message.edit_text(text, reply_markup=markup)
             return
-        except Exception:
-            pass
+        except Exception as exc:
+            # Telegram reports an unchanged message as an error; do not create
+            # a duplicate catalog message in that harmless case.
+            if "message is not modified" in str(exc).lower():
+                return
     await bot.send_message(user_id, text, reply_markup=markup, protect_content=int(user_id) != int(ADMIN_ID))
 
 

@@ -2312,12 +2312,12 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     db.execute("DELETE FROM vip_period_selections WHERE user_id=?", (deleted_user,))
                     db.execute("DELETE FROM vip_series_selections WHERE user_id=?", (deleted_user,))
                     db.execute("DELETE FROM vip_subscription_periods WHERE user_id=?", (deleted_user,))
-                elif other_vip_orders:
-                    # Rebuild the remaining linked paid/manual periods from now so
-                    # deleting an earlier purchase does not leave an inactive quota gap.
+                elif other_vip_orders and not manual_active:
+                    # Rebuild remaining linked paid periods from now so deleting
+                    # an earlier purchase does not leave an inactive quota gap.
                     remaining_periods = db.execute(
                         "SELECT id,quota_total FROM vip_subscription_periods WHERE user_id=? "
-                        "AND (order_id IS NOT NULL OR source='manual') ORDER BY created_at,id",
+                        "AND order_id IS NOT NULL ORDER BY created_at,id",
                         (deleted_user,)
                     ).fetchall()
                     linked_paid = db.execute(

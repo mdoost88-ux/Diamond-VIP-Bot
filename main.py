@@ -4592,7 +4592,16 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 lines.append("تمدید/ثبت دستی:")
                 for log_row in manual_rows:
                     log_date = format_jalali_date(log_row["created"])
-                    lines.append(f"  {log_date} | {log_row['details']}")
+                    details_text = str(log_row["details"] or "")
+                    end_match = re.search(r"(?:^|[,; ])end=([^,; ]+)", details_text)
+                    if end_match:
+                        try:
+                            jalali_end = format_jalali_datetime(end_match.group(1))
+                            details_text = (details_text[:end_match.start(1)] + jalali_end
+                                            + details_text[end_match.end(1):])
+                        except (TypeError, ValueError):
+                            pass
+                    lines.append(f"  {log_date} | {details_text}")
             delivery_rows = db.execute("""SELECT p.name,d.status,d.sent_at,d.resend_count
                 FROM vip_deliveries d JOIN products p ON p.id=d.product_id
                 WHERE d.user_id=? ORDER BY COALESCE(d.sent_at,d.created_at) DESC LIMIT 20""",

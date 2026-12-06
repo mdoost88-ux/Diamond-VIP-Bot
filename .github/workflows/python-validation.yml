@@ -16,4 +16,6 @@ jobs:
         with:
           python-version: "3.11"
       - name: Compile Python source
-        run: python -m py_compile main.py
+        run: python -m py_compile main.py tests/test_business_logic.py
+      - name: Run regression tests
+        run: python -m unittest discover -s tests -v

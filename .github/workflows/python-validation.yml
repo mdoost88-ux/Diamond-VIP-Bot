@@ -1,6 +1,8 @@
 name: Python validation
 
 on:
+  push:
+    branches: [fix/012-vip-delivery-entitlement]
   pull_request:
     branches: [main]
   workflow_dispatch:

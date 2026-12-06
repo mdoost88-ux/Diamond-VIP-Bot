@@ -124,6 +124,11 @@ class LegacyMigrationTests(unittest.TestCase):
             db.execute(
                 "INSERT INTO vip_series_selections(user_id,series_id,period_id,selected_at,subscription_end) "
                 "VALUES(7,102,?,?,?)", (old_id, old_start, old_end))
+            # A second unscoped legacy choice is identified by its own recorded
+            # subscription_end and must map to the historical period, not the newest.
+            db.execute(
+                "INSERT INTO vip_series_selections(user_id,series_id,period_id,selected_at,subscription_end) "
+                "VALUES(7,103,0,?,?)", (old_start, old_end))
             legacy_started = (now - timedelta(days=90)).isoformat()
             outside_started = (now - timedelta(days=200)).isoformat()
             db.execute(
@@ -140,6 +145,9 @@ class LegacyMigrationTests(unittest.TestCase):
             ).fetchone()
             historical_selection = db.execute(
                 "SELECT period_id FROM vip_period_selections WHERE user_id=7 AND series_id=102"
+            ).fetchone()
+            unscoped_historical_selection = db.execute(
+                "SELECT period_id FROM vip_period_selections WHERE user_id=7 AND series_id=103"
             ).fetchone()
             migrated_progress = db.execute(
                 "SELECT period_id,last_episode_id FROM vip_series_period_progress WHERE user_id=7 AND series_id=301"
@@ -158,6 +166,8 @@ class LegacyMigrationTests(unittest.TestCase):
             self.assertEqual(selection["period_id"], active_id)
             self.assertIsNotNone(historical_selection)
             self.assertEqual(historical_selection["period_id"], old_id)
+            self.assertIsNotNone(unscoped_historical_selection)
+            self.assertEqual(unscoped_historical_selection["period_id"], old_id)
             self.assertIsNotNone(migrated_progress)
             self.assertEqual(migrated_progress["period_id"], old_id)
             self.assertEqual(migrated_progress["last_episode_id"], 901)

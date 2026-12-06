@@ -4419,8 +4419,9 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if sub["status"] != "suspended":
             await q.message.reply_text("وضعیت این اشتراک تعلیق‌شده نیست.")
             return
-        if parse_date(sub["end_date"]) <= now():
-            await q.message.reply_text("مدت اعتبار این اشتراک تمام شده است؛ ابتدا آن را تمدید کنید.")
+        if (parse_date(sub["end_date"]) <= now()
+                or current_vip_period(target_user_id, now()) is None):
+            await q.message.reply_text("در حال حاضر دوره معتبر VIP برای این کاربر وجود ندارد؛ ابتدا اشتراک را تمدید کنید.")
             return
         db.execute("UPDATE subscriptions SET status='active' WHERE user_id=?", (target_user_id,))
         db.commit()

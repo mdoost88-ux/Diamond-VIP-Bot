@@ -2083,12 +2083,14 @@ def delete_archived_order_and_receipt(order_id, admin_id):
         db.execute("DELETE FROM payment_receipts WHERE order_id=?", (oid,))
         vip_product_id = int(row["product_id"]) if row else int(receipt_row["product_id"] or 0)
         vip_order_status = row["status"] if row else receipt_row["status"]
-        if vip_product_id < 0 and vip_order_status == "approved":
-            deleted_user = int(source["user_id"])
-            period = db.execute(
-                "SELECT id FROM vip_subscription_periods WHERE order_id=? AND user_id=?",
-                (oid, deleted_user)
-            ).fetchone()
+        deleted_user = int(source["user_id"])
+        period = db.execute(
+            "SELECT id FROM vip_subscription_periods WHERE order_id=? AND user_id=?",
+            (oid, deleted_user)
+        ).fetchone()
+        # A linked VIP period is definitive even for legacy orphan receipts
+        # whose product_id could not be backfilled after their order was removed.
+        if (vip_product_id < 0 or period) and vip_order_status == "approved":
             if period:
                 period_id = int(period["id"])
                 db.execute("DELETE FROM vip_period_selections WHERE period_id=?", (period_id,))

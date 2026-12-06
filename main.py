@@ -1545,7 +1545,7 @@ async def deliver_catalog_to_vip(context, user_id):
     return sent, failed
 
 
-async def deliver_new_content_to_active_vips(context, product_id, notify_admin=True):
+async def deliver_new_content_to_active_vips(context, product_id, notify_admin=True, target_user_id=None):
     """Grant active VIP users access to a newly published series or episode."""
     published = db.execute(
         "SELECT * FROM products WHERE id=? AND active=1 AND deleted_at IS NULL",
@@ -1585,24 +1585,32 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
             "UNION SELECT user_id FROM vip_series_period_progress WHERE series_id=?",
             (int(product["id"]), int(product["id"]))
         ).fetchall())
+    if target_user_id is not None:
+        eligible_set.intersection_update({int(target_user_id)})
     eligible_ids = sorted(eligible_set)
     subscribers = [{"user_id": uid} for uid in eligible_ids]
     sent = failed = 0
     for row in subscribers:
         user_id = row["user_id"]
         currently_vip = subscription_is_valid(user_id, now())
+        # Determine entitlement at the content's publication time, not at retry
+        # time. A delayed callback/retry must not erase an entitlement earned
+        # while the subscriber's VIP period was active.
+        eligible_at_publish = subscription_is_valid(user_id, published_at)
         grace_entitled = has_vip_series_grace(user_id, product["id"])
-        earned_in_period = currently_vip and vip_series_earned_in_active_period(user_id, product["id"], now())
+        earned_in_period = eligible_at_publish and vip_series_earned_in_active_period(
+            user_id, product["id"], published_at
+        )
         selected_now = currently_vip and vip_series_is_selected(user_id, product["id"], now())
-        auto_new_series = published["category"] == "series" and currently_vip
+        auto_new_series = published["category"] == "series" and eligible_at_publish
         if not auto_new_series and not selected_now and not grace_entitled and not earned_in_period:
             continue
-        if earned_in_period and currently_vip:
+        if earned_in_period:
             record_vip_series_start(user_id, product["id"],
                                     published["id"] if published["category"] == "episode" else None,
-                                    at_time=now())
+                                    at_time=published_at)
         if auto_new_series and published["category"] == "series":
-            record_vip_series_start(user_id, product["id"], at_time=now())
+            record_vip_series_start(user_id, product["id"], at_time=published_at)
         existing = db.execute("SELECT * FROM vip_deliveries WHERE user_id=? AND product_id=?",
                               (user_id, product["id"])).fetchone()
         if published["category"] == "episode":
@@ -1739,10 +1747,12 @@ async def retry_all_failed(context: ContextTypes.DEFAULT_TYPE):
     for row in rows:
         await process_vip_delivery(context, row["user_id"], row["product_id"])
     episode_rows = db.execute(
-        "SELECT episode_id FROM vip_episode_deliveries WHERE status IN ('pending','failed') ORDER BY created_at LIMIT 100"
+        "SELECT user_id,episode_id FROM vip_episode_deliveries WHERE status IN ('pending','failed') ORDER BY created_at LIMIT 100"
     ).fetchall()
     for row in episode_rows:
-        await deliver_new_content_to_active_vips(context, int(row["episode_id"]), notify_admin=False)
+        await deliver_new_content_to_active_vips(
+            context, int(row["episode_id"]), notify_admin=False, target_user_id=int(row["user_id"])
+        )
 
 
 def _jalali_to_gregorian(jy, jm, jd):

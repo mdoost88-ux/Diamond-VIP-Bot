@@ -1453,7 +1453,9 @@ async def show_vip_series_choices(bot, user_id, message=None, notice=None):
     if notice:
         text = f"{notice}\n\n{text}"
     buttons.append([InlineKeyboardButton("🔄 به‌روزرسانی فهرست", callback_data="vip_catalog")])
-    markup = InlineKeyboardMarkup(buttons)
+    # This catalog must use a true inline keyboard so Telegram can edit the
+    # existing message in place after a selection or refresh.
+    markup = TelegramInlineKeyboardMarkup(buttons)
     if message:
         try:
             await message.edit_text(text, reply_markup=markup)

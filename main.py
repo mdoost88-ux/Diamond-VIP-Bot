@@ -1237,6 +1237,11 @@ def subscription_is_valid(user_id, at_time=None):
     return True
 
 
+def is_subscription_suspended(user_id):
+    row = db.execute("SELECT status FROM subscriptions WHERE user_id=?", (int(user_id),)).fetchone()
+    return bool(row and row["status"] == "suspended")
+
+
 def current_vip_user_ids(at_time=None):
     """Return currently entitled VIP users, excluding gaps in a multi-period ledger."""
     at_time = at_time or now()
@@ -1477,6 +1482,9 @@ def has_vip_access(user_id, product, at_time=None):
         pass
     if is_admin(int(user_id)):
         return True
+    # Suspension blocks both current VIP access and post-expiry series grace.
+    if is_subscription_suspended(user_id):
+        return False
     at_time = at_time or now()
     series_id = int(product["parent_id"]) if product["category"] == "episode" and product["parent_id"] else int(product["id"])
     active_subscription = subscription_is_valid(user_id, at_time)
@@ -1570,6 +1578,9 @@ async def process_vip_delivery(context, user_id, product_id, allow_retry=True):
     product = db.execute("SELECT * FROM products WHERE id=? AND active=1 AND category='series' AND deleted_at IS NULL", (product_id,)).fetchone()
     delivery = db.execute("SELECT * FROM vip_deliveries WHERE user_id=? AND product_id=?", (user_id, product_id)).fetchone()
     if not product or not delivery or delivery["status"] == "sent":
+        return "skipped"
+    # Keep pending/failed entries retryable, but never send while an admin suspension is active.
+    if is_subscription_suspended(user_id):
         return "skipped"
 
     # Existing catalog items are also included when a VIP subscription is activated.
@@ -1695,6 +1706,17 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
         auto_new_series = published["category"] == "series" and eligible_at_publish
         if not auto_new_series and not selected_now and not grace_entitled and not earned_in_period:
             continue
+        if is_subscription_suspended(user_id):
+            # Preserve an episode retry so it can be delivered after the admin
+            # explicitly resumes this subscriber; never push media during suspension.
+            if published["category"] == "episode":
+                db.execute(
+                    "INSERT OR IGNORE INTO vip_episode_deliveries(user_id,episode_id,status,created_at) "
+                    "VALUES(?,?,'pending',?)",
+                    (user_id, int(published["id"]), stamp())
+                )
+                db.commit()
+            continue
         if earned_in_period:
             record_vip_series_start(user_id, product["id"],
                                     published["id"] if published["category"] == "episode" else None,
@@ -1786,7 +1808,7 @@ async def resend_vip_content(update: Update, context: ContextTypes.DEFAULT_TYPE,
     """Recover a VIP link for an active series while the subscription is valid."""
     product = db.execute("SELECT * FROM products WHERE id=? AND active=1 AND deleted_at IS NULL AND category='series'",
                          (product_id,)).fetchone()
-    if not product or not ((subscription_is_valid(user_id, now()) and vip_series_is_selected(user_id, product_id, now())) or has_vip_series_grace(user_id, product_id)):
+    if is_subscription_suspended(user_id) or not product or not ((subscription_is_valid(user_id, now()) and vip_series_is_selected(user_id, product_id, now())) or has_vip_series_grace(user_id, product_id)):
         await update.callback_query.message.reply_text("برای دریافت این محتوا، اشتراک VIP معتبر یا حق ادامه سریالِ واجد شرایط لازم است.")
         return
     if product["category"] == "series":

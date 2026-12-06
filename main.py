@@ -1695,7 +1695,9 @@ async def retry_vip_deliveries(context: ContextTypes.DEFAULT_TYPE):
         "ORDER BY created_at LIMIT 50"
     ).fetchall()
     for row in episode_rows:
-        await deliver_new_content_to_active_vips(context, int(row["episode_id"]), notify_admin=False)
+        await deliver_new_content_to_active_vips(
+            context, int(row["episode_id"]), notify_admin=False, target_user_id=int(row["user_id"])
+        )
 
 
 async def resend_vip_content(update: Update, context: ContextTypes.DEFAULT_TYPE, user_id: int, product_id: int):

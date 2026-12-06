@@ -116,6 +116,9 @@ class ReceiptDeletionTests(unittest.TestCase):
         self.db.execute("INSERT INTO vip_period_selections VALUES(?,?,?,?)", (second_id,7,22,"2026-11-27"))
         self.db.execute("INSERT INTO vip_series_period_progress VALUES(?,?,?)", (first_id,7,11))
         self.db.execute("INSERT INTO vip_series_period_progress VALUES(?,?,?)", (second_id,7,22))
+        # The uploaded receipt amount may differ from the approved order amount;
+        # audit must preserve both while sales deduction follows the order.
+        self.db.execute("UPDATE payment_receipts SET amount=1400 WHERE order_id=501")
         self.db.commit()
 
         result = self.delete(501, 9286109408)
@@ -134,8 +137,10 @@ class ReceiptDeletionTests(unittest.TestCase):
         sub = self.db.execute("SELECT start_date,end_date,status FROM subscriptions WHERE user_id=7").fetchone()
         self.assertEqual((sub["start_date"], sub["end_date"], sub["status"]),
                          (second_start, second_end, "active"))
-        audit = self.db.execute("SELECT COUNT(*) FROM admin_logs WHERE action='delete_order_and_receipt'").fetchone()[0]
-        self.assertEqual(audit, 1)
+        audit = self.db.execute("SELECT details FROM admin_logs WHERE action='delete_order_and_receipt'").fetchone()
+        self.assertIn("receipt_amount=1400", audit["details"])
+        self.assertIn("order_amount=1500", audit["details"])
+        self.assertIn("sales_deducted=1500", audit["details"])
 
         self.assertIsNone(self.delete(501, 9286109408))
         self.assertEqual(

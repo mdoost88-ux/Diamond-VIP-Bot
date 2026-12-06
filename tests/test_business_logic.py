@@ -15,6 +15,7 @@ FUNCTIONS = {
     "parse_date",
     "now",
     "stamp",
+    "record_vip_subscription_period",
     "_jalali_to_gregorian",
     "_gregorian_to_jalali",
     "_as_datetime",
@@ -169,6 +170,19 @@ class VipPeriodTests(unittest.TestCase):
         self.assertTrue(self.ns["vip_series_is_selected"](7, 101, at_first))
         self.assertFalse(self.ns["vip_series_is_selected"](7, 101, at_second))
         self.assertEqual(first, 1)
+
+    def test_subscription_months_create_three_independent_quota_slots_each(self):
+        start = "2026-01-01T00:00:00+00:00"
+        end = "2027-01-01T00:00:00+00:00"
+        for user_id, months in [(21, 1), (22, 2), (23, 3), (24, 12)]:
+            self.ns["record_vip_subscription_period"](
+                user_id, start, end, months, source="test")
+        quotas = [
+            row["quota_total"] for row in self.db.execute(
+                "SELECT quota_total FROM vip_subscription_periods ORDER BY user_id"
+            ).fetchall()
+        ]
+        self.assertEqual(quotas, [3, 6, 9, 36])
 
     def test_period_boundaries_are_start_inclusive_end_exclusive(self):
         self.add_period("2026-01-01T00:00:00+00:00", "2026-02-01T00:00:00+00:00")

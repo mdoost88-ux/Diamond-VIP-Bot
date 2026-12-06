@@ -80,7 +80,10 @@ class VipPeriodTests(unittest.TestCase):
                 UNIQUE(period_id, series_id)
             );
         """)
-        self.ns = dict(HELPERS, db=self.db)
+        # Function objects keep the globals dictionary used at compile time.
+        # Rebind its database handle for this isolated in-memory test case.
+        HELPERS["db"] = self.db
+        self.ns = HELPERS
 
     def tearDown(self):
         self.db.close()

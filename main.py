@@ -2366,13 +2366,15 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     db.execute("DELETE FROM vip_period_selections WHERE user_id=?", (deleted_user,))
                     db.execute("DELETE FROM vip_series_selections WHERE user_id=?", (deleted_user,))
                     db.execute("DELETE FROM vip_subscription_periods WHERE user_id=?", (deleted_user,))
-                elif other_vip_orders and not manual_active:
-                    # Rebuild remaining linked paid periods from now so deleting
-                    # an earlier purchase does not leave an inactive quota gap.
+                elif other_vip_orders:
+                    # Rebuild remaining paid periods and any still-valid manual
+                    # grant periods from now so deleted purchases do not leave
+                    # stale expiry dates or inactive quota gaps.
                     remaining_periods = db.execute(
                         "SELECT id,quota_total FROM vip_subscription_periods WHERE user_id=? "
-                        "AND order_id IS NOT NULL ORDER BY created_at,id",
-                        (deleted_user,)
+                        "AND (order_id IS NOT NULL OR (source='manual' AND end_date>?)) "
+                        "ORDER BY created_at,id",
+                        (deleted_user, stamp())
                     ).fetchall()
                     linked_paid = db.execute(
                         "SELECT COUNT(*) FROM vip_subscription_periods WHERE user_id=? AND order_id IS NOT NULL",
@@ -2391,6 +2393,20 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         db.execute(
                             "UPDATE subscriptions SET start_date=?,end_date=?,status='active' WHERE user_id=?",
                             (stamp(now()), stamp(cursor), deleted_user)
+                        )
+                elif manual_active:
+                    # No paid VIP orders remain, but a currently valid manual
+                    # grant still entitles the user; do not leave deleted paid
+                    # months appended to that manual entitlement.
+                    manual_periods = db.execute(
+                        "SELECT start_date,end_date FROM vip_subscription_periods "
+                        "WHERE user_id=? AND source='manual' AND end_date>? ORDER BY start_date",
+                        (deleted_user, stamp())
+                    ).fetchall()
+                    if manual_periods:
+                        db.execute(
+                            "UPDATE subscriptions SET start_date=?,end_date=?,status='active' WHERE user_id=?",
+                            (manual_periods[0]["start_date"], manual_periods[-1]["end_date"], deleted_user)
                         )
             audit_details = (
                 f"order_id={oid}; user_id={source['user_id']}; receipt_amount={source['amount']}; "

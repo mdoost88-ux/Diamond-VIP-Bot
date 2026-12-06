@@ -3560,15 +3560,18 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         start_date = parse_date(sub["start_date"])
         end_date = parse_date(sub["end_date"])
         current_time = now()
+        active_period = current_vip_period(uid, current_time)
+        display_start = parse_date(active_period["start_date"]) if active_period else start_date
+        display_end = parse_date(active_period["end_date"]) if active_period else end_date
         active = subscription_is_valid(uid, current_time)
-        remaining_seconds = max(0, (end_date - current_time).total_seconds())
+        remaining_seconds = max(0, (display_end - current_time).total_seconds())
         remaining_days = int((remaining_seconds + 86399) // 86400)
-        total_months = (end_date.year - start_date.year) * 12 + end_date.month - start_date.month
-        if add_calendar_months(start_date, total_months) > end_date:
+        total_months = (display_end.year - display_start.year) * 12 + display_end.month - display_start.month
+        if add_calendar_months(display_start, total_months) > display_end:
             total_months -= 1
         total_months = max(0, total_months)
-        month_anchor = add_calendar_months(start_date, total_months)
-        extra_days = max(0, (end_date.date() - month_anchor.date()).days)
+        month_anchor = add_calendar_months(display_start, total_months)
+        extra_days = max(0, (display_end.date() - month_anchor.date()).days)
         if total_months and extra_days:
             duration_text = f"{total_months} ماه و {extra_days} روز"
         elif total_months:
@@ -3579,8 +3582,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         details = (
             "📅 وضعیت اشتراک VIP شما\n\n"
             f"وضعیت: {status_text}\n"
-            f"تاریخ شروع: {format_jalali_date(start_date)}\n"
-            f"تاریخ انقضا: {format_jalali_date(end_date)}\n"
+            f"تاریخ شروع: {format_jalali_date(display_start)}\n"
+            f"تاریخ انقضا: {format_jalali_date(display_end)}\n"
             f"مدت اشتراک: {duration_text}\n"
             f"روزهای باقی‌مانده: {remaining_days if active else 0}"
         )

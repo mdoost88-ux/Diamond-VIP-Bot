@@ -341,6 +341,17 @@ CREATE TABLE IF NOT EXISTS vip_series_period_progress (
     UNIQUE(user_id, series_id, period_id)
 );
 CREATE INDEX IF NOT EXISTS idx_vip_period_selections_user_period ON vip_period_selections(user_id, period_id);
+CREATE TABLE IF NOT EXISTS vip_migration_review (
+    user_id INTEGER PRIMARY KEY,
+    reason TEXT NOT NULL,
+    detected_at TEXT NOT NULL,
+    blocks_access INTEGER NOT NULL DEFAULT 1,
+    resolved_at TEXT,
+    resolved_by INTEGER,
+    resolution_note TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_vip_migration_review_access
+    ON vip_migration_review(blocks_access, resolved_at);
 CREATE TABLE IF NOT EXISTS series_completion (
     series_id INTEGER PRIMARY KEY,
     completed_at TEXT NOT NULL,
@@ -608,15 +619,42 @@ for _sub in _legacy_subs:
         (_user_id,),
     ).fetchone()
     if not _has_any_period:
-        _start, _end = parse_date(_sub["start_date"]), parse_date(_sub["end_date"])
-        _months = max(0, (_end.year - _start.year) * 12 + _end.month - _start.month)
-        if add_calendar_months(_start, _months) < _end:
-            _months += 1
-        _cur = db.execute(
-            "INSERT INTO vip_subscription_periods(user_id,start_date,end_date,quota_total,created_at,source) VALUES(?,?,?,?,?,'migration')",
-            (_user_id, _sub["start_date"], _sub["end_date"], min(12, _months) * 3, stamp()),
-        )
-        _period_id = int(_cur.lastrowid)
+        # Rebuild a legacy period only when one approved VIP order and its
+        # calendar-month duration unambiguously match the aggregate subscription.
+        # Multiple/absent orders, manual grants, or mismatched dates are ambiguous:
+        # never turn aggregate min/max dates into entitlement across purchase gaps.
+        _approved_vip_orders = db.execute(
+            "SELECT id,product_id FROM orders WHERE user_id=? AND product_id<0 AND status='approved' ORDER BY created,id",
+            (_user_id,)
+        ).fetchall()
+        _manual_grant = db.execute(
+            "SELECT 1 FROM admin_logs WHERE action='manual_vip_grant' AND details LIKE ? LIMIT 1",
+            (f"user={_user_id},%",)
+        ).fetchone()
+        _reconstructed = False
+        if len(_approved_vip_orders) == 1 and not _manual_grant:
+            _order = _approved_vip_orders[0]
+            _months = abs(int(_order["product_id"]))
+            _start, _end = parse_date(_sub["start_date"]), parse_date(_sub["end_date"])
+            if 1 <= _months <= 12 and add_calendar_months(_start, _months).date() == _end.date():
+                _cur = db.execute(
+                    "INSERT INTO vip_subscription_periods(user_id,start_date,end_date,quota_total,created_at,source,order_id) VALUES(?,?,?,?,?,'migration',?)",
+                    (_user_id, _sub["start_date"], _sub["end_date"], _months * 3, stamp(), int(_order["id"])),
+                )
+                _period_id = int(_cur.lastrowid)
+                _reconstructed = True
+        if not _reconstructed:
+            _period_id = None
+            db.execute(
+                """INSERT INTO vip_migration_review(user_id,reason,detected_at,blocks_access)
+                   VALUES(?,?,?,1)
+                   ON CONFLICT(user_id) DO UPDATE SET
+                     reason=excluded.reason, detected_at=excluded.detected_at,
+                     blocks_access=1, resolved_at=NULL, resolved_by=NULL, resolution_note=NULL""",
+                (_user_id, "ambiguous_legacy_subscription_history", stamp())
+            )
+            log.warning("VIP legacy migration requires manual review user=%s approved_vip_orders=%s manual_grant=%s",
+                        _user_id, len(_approved_vip_orders), bool(_manual_grant))
     elif _period:
         _period_id = int(_period["id"])
     else:
@@ -667,12 +705,6 @@ for _sel in db.execute(
                 "AND start_date<=? AND end_date>? ORDER BY start_date DESC,id DESC LIMIT 1",
                 (int(_sel["user_id"]), _sel["selected_at"], _sel["selected_at"])
             ).fetchone()
-        if not _legacy_period:
-            _legacy_period = db.execute(
-                "SELECT id FROM vip_subscription_periods WHERE user_id=? "
-                "ORDER BY start_date DESC,id DESC LIMIT 1",
-                (int(_sel["user_id"]),)
-            ).fetchone()
         if _legacy_period:
             _period_id = int(_legacy_period["id"])
             db.execute("UPDATE vip_series_selections SET period_id=? WHERE id=?",
@@ -680,6 +712,14 @@ for _sel in db.execute(
     if _period_id:
         db.execute("INSERT OR IGNORE INTO vip_period_selections(period_id,user_id,series_id,selected_at) VALUES(?,?,?,?)",
                    (_period_id, int(_sel["user_id"]), int(_sel["series_id"]), _sel["selected_at"]))
+    else:
+        # Preserve unmatched legacy choices without assigning them to an arbitrary period.
+        db.execute(
+            """INSERT INTO vip_migration_review(user_id,reason,detected_at,blocks_access)
+               VALUES(?,?,?,0)
+               ON CONFLICT(user_id) DO NOTHING""",
+            (int(_sel["user_id"]), "unmatched_legacy_series_selection", stamp())
+        )
 db.commit()
 
 
@@ -1274,6 +1314,12 @@ async def open_secure_access(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
 def subscription_is_valid(user_id, at_time=None):
     at_time = at_time or now()
+    unresolved_migration = db.execute(
+        "SELECT 1 FROM vip_migration_review WHERE user_id=? AND blocks_access=1 AND resolved_at IS NULL",
+        (int(user_id),)
+    ).fetchone()
+    if unresolved_migration:
+        return False
     row = db.execute("SELECT * FROM subscriptions WHERE user_id=?", (user_id,)).fetchone()
     if not row or row["status"] != "active":
         return False
@@ -1300,7 +1346,12 @@ def current_vip_user_ids(at_time=None):
     current_stamp = stamp(at_time)
     rows = db.execute(
         """SELECT s.user_id FROM subscriptions s
-           WHERE s.status='active' AND (
+           WHERE s.status='active'
+             AND NOT EXISTS (
+                 SELECT 1 FROM vip_migration_review mr
+                 WHERE mr.user_id=s.user_id AND mr.blocks_access=1 AND mr.resolved_at IS NULL
+             )
+             AND (
                EXISTS (
                    SELECT 1 FROM vip_subscription_periods p
                    WHERE p.user_id=s.user_id AND p.start_date<=? AND p.end_date>?

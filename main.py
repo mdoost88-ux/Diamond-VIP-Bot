@@ -1230,6 +1230,25 @@ def subscription_is_valid(user_id, at_time=None):
     return True
 
 
+def current_vip_user_ids(at_time=None):
+    """Return currently entitled VIP users, excluding gaps in a multi-period ledger."""
+    at_time = at_time or now()
+    current_stamp = stamp(at_time)
+    rows = db.execute(
+        """SELECT s.user_id FROM subscriptions s
+           WHERE s.status='active' AND s.start_date<=? AND s.end_date>?
+           AND (
+               NOT EXISTS (SELECT 1 FROM vip_subscription_periods p WHERE p.user_id=s.user_id)
+               OR EXISTS (
+                   SELECT 1 FROM vip_subscription_periods p
+                   WHERE p.user_id=s.user_id AND p.start_date<=? AND p.end_date>?
+               )
+           )""",
+        (current_stamp, current_stamp, current_stamp, current_stamp)
+    ).fetchall()
+    return [int(row["user_id"]) for row in rows]
+
+
 def resend_keyboard(product_id, access_type="vip"):
     prefix = "resend_purchase_" if access_type == "purchase" else "resend_"
     return InlineKeyboardMarkup([[InlineKeyboardButton("🔄 دریافت مجدد محتوا", callback_data=f"{prefix}{product_id}")]])
@@ -1343,9 +1362,8 @@ async def notify_series_completion(bot, series_id, series_name):
         LEFT JOIN products p ON p.id=o.product_id
         WHERE o.status='approved' AND (o.product_id=? OR p.parent_id=?)""",
         (int(series_id), int(series_id))).fetchall()
-    active_vips = db.execute("SELECT user_id FROM subscriptions WHERE status='active' AND start_date<=? AND end_date>?",
-                             (stamp(), stamp())).fetchall()
-    recipients = sorted({int(r['user_id']) for r in buyers} | {int(r['user_id']) for r in active_vips})
+    active_vips = current_vip_user_ids()
+    recipients = sorted({int(r['user_id']) for r in buyers} | set(active_vips))
     sent = failed = 0
     message = f"🏁 اطلاعیه پایان سریال\n\nسریال «{series_name}» به پایان رسیده و انتشار تمام قسمت‌های آن تکمیل شده است.\n\nاز همراهی شما سپاسگزاریم."
     for user_id in recipients:
@@ -3459,7 +3477,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if action == "vip" and is_admin(uid):
-        active_count = db.execute("SELECT COUNT(*) FROM subscriptions WHERE status='active' AND start_date<=? AND end_date>?", (stamp(), stamp())).fetchone()[0]
+        active_count = len(current_vip_user_ids())
         await q.edit_message_text(
             f"👑 بخش VIP مدیر\n\nدسترسی مدیر به همه بخش‌ها و امکانات ربات رایگان و بدون نیاز به اشتراک است.\nاشتراک فعال مشتریان: {active_count}\n\nبرای مدیریت اشتراک مشتریان از پنل مدیریت استفاده کنید.",
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")], [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")]], navigation=False))
@@ -3530,7 +3548,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         start_date = parse_date(sub["start_date"])
         end_date = parse_date(sub["end_date"])
         current_time = now()
-        active = sub["status"] == "active" and start_date <= current_time < end_date
+        active = subscription_is_valid(uid, current_time)
         remaining_seconds = max(0, (end_date - current_time).total_seconds())
         remaining_days = int((remaining_seconds + 86399) // 86400)
         total_months = (end_date.year - start_date.year) * 12 + end_date.month - start_date.month
@@ -4376,7 +4394,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.message.reply_text("اشتراک این کاربر پیدا نشد.")
             return
         if action.startswith("sub_suspend_"):
-            if sub["status"] != "active" or parse_date(sub["end_date"]) <= now():
+            if not subscription_is_valid(target_user_id, now()):
                 await q.message.reply_text("این اشتراک فعال و قابل تعلیق نیست.")
                 return
             db.execute("UPDATE subscriptions SET status='suspended' WHERE user_id=?", (target_user_id,))
@@ -4457,7 +4475,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         for sub in rows:
             start_dt = parse_date(sub["start_date"])
             end_dt = parse_date(sub["end_date"])
-            active = sub["status"] == "active" and end_dt > current
+            active = sub["status"] == "active" and subscription_is_valid(sub["user_id"], current)
             suspended = sub["status"] == "suspended" and end_dt > current
             status = "فعال" if active else ("تعلیق‌شده" if suspended else "منقضی")
             if active:
@@ -4711,10 +4729,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not is_admin(uid):
             return
         count = db.execute("SELECT COUNT(*) FROM users").fetchone()[0]
-        active = db.execute(
-            "SELECT COUNT(*) FROM subscriptions WHERE status='active' AND end_date>?",
-            (stamp(),)
-        ).fetchone()[0]
+        active = len(current_vip_user_ids())
         context.user_data["bottom_menu"] = "admin"
         await q.message.reply_text(
             f"👥 گزارش مشتریان\nکل مشتریان: {count}\nاشتراک‌های فعال: {active}",
@@ -4727,7 +4742,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         users=db.execute("SELECT COUNT(*) FROM users").fetchone()[0]
         products=db.execute("SELECT COUNT(*) FROM products WHERE active=1 AND category='series' AND deleted_at IS NULL").fetchone()[0]
         pending=db.execute("SELECT COUNT(*) FROM orders WHERE status='pending'").fetchone()[0]
-        active=db.execute("SELECT COUNT(*) FROM subscriptions WHERE status='active' AND end_date>?",(stamp(),)).fetchone()[0]
+        active=len(current_vip_user_ids())
         sales=db.execute("SELECT COALESCE(SUM(amount),0) FROM orders WHERE status='approved'").fetchone()[0]
         context.user_data["bottom_menu"] = "admin"
         await q.message.reply_text(
@@ -5358,7 +5373,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             end_dt = parse_date(sub["end_date"])
             if sub["status"] == "suspended":
                 status_text = "تعلیق‌شده"
-            elif sub["status"] == "active" and end_dt > now_dt:
+            elif subscription_is_valid(target_uid, now_dt):
                 status_text = "فعال"
             else:
                 status_text = "منقضی/غیرفعال"

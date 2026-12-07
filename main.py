@@ -6045,6 +6045,14 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 if val not in mapping: raise ValueError('یکی از وضعیت‌های در انتظار، تأییدشده یا ردشده را وارد کنید.')
                 f['status'] = mapping[val]
             context.user_data.pop('admin_state', None)
+            # The filter prompt is an intermediate input step, not a durable
+            # page. Once the filtered archive is rendered, collapse that prompt
+            # from navigation history so Back leaves the archive instead of
+            # reopening an identical archive page.
+            history_stack = context.user_data.setdefault("nav_history", [])
+            if history_stack and history_stack[-1] == "receipt_archive":
+                history_stack.pop()
+            context.user_data["current_page"] = "receipt_archive"
             await render_receipt_archive(update.message, context, edit=False)
         except Exception as exc:
             await update.message.reply_text(f'ورودی معتبر نیست: {exc}\nدوباره وارد کنید یا بازگشت را بزنید.')

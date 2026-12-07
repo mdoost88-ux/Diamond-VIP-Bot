@@ -575,6 +575,7 @@ def parse_date(value):
     dt = datetime.fromisoformat(value)
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
+# Monthly selection quota: 3 series per month (1–12 months = 3–36); quota resets independently each period.
 def record_vip_subscription_period(user_id, start_date, end_date, months, source="purchase", order_id=None):
     """Create an independent, non-carrying quota ledger for one subscription purchase."""
     months = max(1, min(12, int(months)))

@@ -233,6 +233,22 @@ class EpisodeBatchArchiveRegressionTests(unittest.TestCase):
         )
 
 
+
+    def test_archive_query_excludes_batch_items_already_saved_as_pending_products(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn(
+            "AND NOT EXISTS (",
+            source
+        )
+        self.assertIn(
+            "p.source_chat_id=i.source_chat_id",
+            source
+        )
+        self.assertIn(
+            "p.source_message_id=i.source_message_id",
+            source
+        )
+
     def test_batch_summary_counts_retained_pending_files(self):
         source = SOURCE.read_text(encoding="utf-8")
         self.assertIn(

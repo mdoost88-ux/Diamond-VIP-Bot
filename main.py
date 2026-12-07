@@ -1557,7 +1557,7 @@ def unknown_series_for_review(limit=100):
 
 
 def incomplete_series_uploads(limit=50):
-    """Return ongoing/planned series with remaining episode uploads, including queued files."""
+    """Return planned series with remaining received episode uploads, including queued files."""
     return db.execute("""SELECT * FROM (
         SELECT s.id,s.name,s.planned_episode_count AS planned_count,
             COALESCE((
@@ -1582,6 +1582,24 @@ def incomplete_series_uploads(limit=50):
           AND NOT EXISTS (SELECT 1 FROM series_completion c WHERE c.series_id=s.id)
     ) progress
     WHERE received_count < planned_count
+    ORDER BY id DESC LIMIT ?""", (int(limit),)).fetchall()
+
+
+def series_ready_to_complete(limit=50):
+    """Return planned series whose full episode count is active and uploaded but not declared complete."""
+    return db.execute("""SELECT * FROM (
+        SELECT s.id,s.name,s.planned_episode_count AS planned_count,
+            (SELECT COUNT(*) FROM products e
+             WHERE e.parent_id=s.id AND e.category='episode'
+               AND e.active=1 AND e.deleted_at IS NULL AND e.file_id IS NOT NULL) AS received_count
+        FROM products s
+        WHERE s.category='series' AND s.active=1 AND s.deleted_at IS NULL
+          AND COALESCE(s.planned_episode_count,0)>0
+          AND NOT EXISTS (SELECT 1 FROM series_completion c WHERE c.series_id=s.id)
+          AND NOT EXISTS (SELECT 1 FROM episode_batch_sessions b
+                          WHERE b.parent_id=s.id AND b.status='collecting')
+    ) progress
+    WHERE received_count >= planned_count
     ORDER BY id DESC LIMIT ?""", (int(limit),)).fetchall()
 
 
@@ -4379,6 +4397,11 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # The actual archive page is opened through action="archive_series".
         # Keep teaser creation here as an inline action as well; the older
         # archive_admin reply-keyboard screen is not the normal entry route.
+        unfinished_count = len(incomplete_series_uploads(1000))
+        ready_count = len(series_ready_to_complete(1000))
+        archive_buttons.append([InlineKeyboardButton(
+            f"📋 پیگیری آپلود و پایان سریال‌ها ({unfinished_count + ready_count})",
+            callback_data="series_upload_review")])
         unknown_count = len(unknown_series_for_review(1000))
         archive_buttons.append([InlineKeyboardButton(f"⚠️ بررسی سریال‌های قدیمیِ نامشخص ({unknown_count})", callback_data="series_status_review")])
         archive_buttons.append([InlineKeyboardButton("🎬 ساخت تیزر تبلیغاتی", callback_data="teaser_series")])
@@ -4495,6 +4518,39 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         buttons = [[InlineKeyboardButton("⚠️ تأیید حذف دائمی موارد تکراری", callback_data=f"archive_dups_confirm_{series_id}")],
                    [InlineKeyboardButton("لغو", callback_data=f"archive_open_{series_id}")]]
         await q.message.reply_text("\n".join(lines) + f"\n\nتعداد رکوردهای حذف دائمی: {len(plan)}", reply_markup=InlineKeyboardMarkup(buttons))
+        return
+
+    if action == "series_upload_review":
+        if not is_admin(uid):
+            await q.answer("فقط مدیر مجاز است.", show_alert=True)
+            return
+        unfinished = incomplete_series_uploads(100)
+        ready = series_ready_to_complete(100)
+        buttons = []
+        lines = ["📋 پیگیری وضعیت آپلود سریال‌ها", ""]
+        if unfinished:
+            lines.append("⏳ سریال‌های نیمه‌تمام:")
+            for item in unfinished:
+                planned = int(item["planned_count"] or 0)
+                received = int(item["received_count"] or 0)
+                remaining = max(0, planned - received)
+                lines.append(f"• {item['name']}: دریافت {received} از {planned} قسمت؛ باقی‌مانده {remaining}")
+                buttons.append([InlineKeyboardButton(
+                    f"▶️ ادامه «{str(item['name'])[:30]}» ({remaining} باقی‌مانده)",
+                    callback_data=f"choose_series_{int(item['id'])}")])
+        if ready:
+            lines.extend(["", "🏁 همه قسمت‌های برنامه‌ریزی‌شده آپلود شده‌اند، اما پایان سریال اعلام نشده است:"])
+            for item in ready:
+                received = int(item["received_count"] or 0)
+                buttons.append([InlineKeyboardButton(
+                    f"✅ اعلام پایان «{str(item['name'])[:30]}»",
+                    callback_data=f"series_finish_{int(item['id'])}")])
+                lines.append(f"• {item['name']}: {received} از {int(item['planned_count'])} قسمت؛ آماده اعلام پایان")
+        if not unfinished and not ready:
+            lines.append("✅ سریال نیمه‌تمام یا آماده اعلام پایان وجود ندارد.")
+        buttons.append([InlineKeyboardButton("➕ ثبت سریال جدید", callback_data="add_series")])
+        buttons.append([InlineKeyboardButton("🔙 بازگشت به آرشیو", callback_data="archive_series")])
+        await q.edit_message_text("\\n".join(lines), reply_markup=TelegramInlineKeyboardMarkup(buttons))
         return
 
     if action == "series_status_review":
@@ -4880,21 +4936,31 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         if action == "add_series":
             unfinished = incomplete_series_uploads()
-            if unfinished:
+            ready = series_ready_to_complete()
+            if unfinished or ready:
                 buttons = []
-                for item in unfinished:
-                    planned = int(item["planned_count"] or 0)
-                    received = int(item["received_count"] or 0)
-                    remaining = max(0, planned - received)
-                    buttons.append([InlineKeyboardButton(
-                        f"▶️ ادامه «{item['name']}» | باقی‌مانده {remaining} قسمت",
-                        callback_data=f"choose_series_{item['id']}")])
-                buttons.append([InlineKeyboardButton("➕ ثبت سریال جدید با وجود موارد نیمه‌تمام",
+                lines = ["⚠️ قبل از ثبت سریال جدید، وضعیت سریال‌های قبلی را بررسی کنید:", ""]
+                if unfinished:
+                    lines.append("⏳ سریال‌های نیمه‌تمام:")
+                    for item in unfinished:
+                        planned = int(item["planned_count"] or 0)
+                        received = int(item["received_count"] or 0)
+                        remaining = max(0, planned - received)
+                        lines.append(f"• {item['name']}: {received} از {planned}؛ {remaining} قسمت باقی‌مانده")
+                        buttons.append([InlineKeyboardButton(
+                            f"▶️ ادامه «{str(item['name'])[:30]}» | {remaining} باقی‌مانده",
+                            callback_data=f"choose_series_{int(item['id'])}")])
+                if ready:
+                    lines.extend(["", "🏁 همه قسمت‌های برنامه‌ریزی‌شده آپلود شده‌اند، اما پایان سریال اعلام نشده است:"])
+                    for item in ready:
+                        buttons.append([InlineKeyboardButton(
+                            f"✅ اعلام پایان «{str(item['name'])[:30]}»",
+                            callback_data=f"series_finish_{int(item['id'])}")])
+                buttons.append([InlineKeyboardButton("➕ ثبت سریال جدید با وجود این موارد",
                                                      callback_data="add_series_new")])
+                buttons.append([InlineKeyboardButton("📋 مشاهده فهرست پیگیری", callback_data="series_upload_review")])
                 buttons.append([InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")])
-                await q.message.reply_text(
-                    "⚠️ چند سریال هنوز به تعداد قسمت برنامه‌ریزی‌شده نرسیده‌اند.\n"
-                    "می‌توانید یکی را برای ادامه آپلود انتخاب کنید یا با وجود این موارد، سریال جدید بسازید:",
+                await q.message.reply_text("\\n".join(lines),
                     reply_markup=TelegramInlineKeyboardMarkup(buttons))
                 return
         if action == "add_episode":

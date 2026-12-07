@@ -6615,6 +6615,9 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await msg.reply_text("این فایل به‌عنوان ویدئو شناسایی نشد. ویدئو را با گزینه ارسال به‌صورت فایل/سند بفرستید.")
             return
         episode_number = _episode_filename_number(file_name)
+        items = collecting.setdefault("items", [])
+        if any(int(item["message_id"]) == int(msg.message_id) for item in items):
+            return
         duplicate = _find_episode_duplicate(
             int(collecting.get("parent_id")), file_id, file_unique_id, file_name)
         if duplicate:
@@ -6626,9 +6629,6 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await context.bot.delete_message(chat_id=msg.chat_id, message_id=msg.message_id)
             except Exception as exc:
                 log.warning("Could not delete duplicate incoming batch upload message: %s", exc)
-            return
-        items = collecting.setdefault("items", [])
-        if any(int(item["message_id"]) == int(msg.message_id) for item in items):
             return
         expected_count = int(collecting.get("expected_count", 1))
         if len(items) >= expected_count:

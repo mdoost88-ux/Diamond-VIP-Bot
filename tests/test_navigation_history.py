@@ -31,6 +31,7 @@ class NavigationHistoryTests(unittest.TestCase):
         routes = navigation_assignments()
         self.assertTrue({"series", "my_subscription", "history", "vip_catalog"} <= routes["nav_actions"])
         self.assertEqual(routes["root_menu_actions"], set())
+        self.assertNotIn("vip_pick_", routes["nav_prefixes"])
 
     def test_nested_admin_pages_participate_in_back_history(self):
         routes = navigation_assignments()

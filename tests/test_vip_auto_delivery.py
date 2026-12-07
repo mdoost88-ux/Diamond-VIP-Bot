@@ -116,6 +116,7 @@ class VipInitialEpisodeDeliveryTests(unittest.TestCase):
             "now": lambda: "2026-12-01T00:00:00+00:00",
             "is_subscription_suspended": lambda user_id: False,
             "subscription_is_valid": lambda user_id, at_time=None: True,
+            "vip_migration_access_blocked": lambda user_id: False,
             "vip_series_is_selected": lambda user_id, series_id, at_time=None: True,
             "has_vip_series_grace": lambda user_id, series_id: False,
             "send_secure_access_link": send_link,

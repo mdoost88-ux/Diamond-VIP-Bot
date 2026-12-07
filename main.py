@@ -1596,8 +1596,6 @@ def series_ready_to_complete(limit=50):
         WHERE s.category='series' AND s.active=1 AND s.deleted_at IS NULL
           AND COALESCE(s.planned_episode_count,0)>0
           AND NOT EXISTS (SELECT 1 FROM series_completion c WHERE c.series_id=s.id)
-          AND NOT EXISTS (SELECT 1 FROM episode_batch_sessions b
-                          WHERE b.parent_id=s.id AND b.status='collecting')
     ) progress
     WHERE received_count >= planned_count
     ORDER BY id DESC LIMIT ?""", (int(limit),)).fetchall()

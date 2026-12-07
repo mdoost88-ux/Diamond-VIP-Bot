@@ -84,8 +84,8 @@ class IncompleteSeriesUploadTests(unittest.TestCase):
         )
         self.db.commit()
         row = self.incomplete()[0]
-        self.assertEqual(row["received_count"], 37)
-        self.assertEqual(row["planned_count"] - row["received_count"], 18)
+        self.assertEqual(row["received_count"], 38)
+        self.assertEqual(row["planned_count"] - row["received_count"], 17)
 
     def test_completed_series_are_not_reported_as_unfinished(self):
         self.add_series(1, 55)

@@ -83,6 +83,15 @@ class ReceiptDeletionTests(unittest.TestCase):
                 details TEXT NOT NULL,
                 created TEXT NOT NULL
             );
+            CREATE TABLE vip_migration_review (
+                user_id INTEGER PRIMARY KEY,
+                reason TEXT NOT NULL,
+                detected_at TEXT NOT NULL,
+                blocks_access INTEGER NOT NULL DEFAULT 1,
+                resolved_at TEXT,
+                resolved_by INTEGER,
+                resolution_note TEXT
+            );
         """)
         self.delete = load_delete_helper(self.db)
 
@@ -217,6 +226,32 @@ class ReceiptDeletionTests(unittest.TestCase):
         self.assertIsNone(self.db.execute("SELECT 1 FROM vip_subscription_periods WHERE id=?", (period_id,)).fetchone())
         self.assertIsNone(self.db.execute("SELECT 1 FROM vip_series_period_progress WHERE period_id=?", (period_id,)).fetchone())
         self.assertIsNone(self.db.execute("SELECT 1 FROM subscriptions WHERE user_id=7").fetchone())
+
+    def test_remaining_legacy_vip_order_without_period_is_blocked_for_review(self):
+        start = "2026-11-26T00:00:00+00:00"
+        end = "2026-12-26T00:00:00+00:00"
+        self.add_vip_order(1001, start, end, 3000)
+        # A second approved legacy order exists but has no corresponding period row.
+        self.db.execute(
+            "INSERT INTO orders VALUES(1002,7,-2,6000,'approved',?)", (start,))
+        self.db.execute(
+            "INSERT INTO payment_receipts VALUES(1002,7,6000,-2,'approved',?)", (start,))
+        self.db.execute(
+            "INSERT INTO subscriptions VALUES(7,?,?, 'active')", (start, end))
+        self.db.commit()
+
+        result = self.delete(1001, 9286109408)
+        self.assertEqual(result["sales_deduction"], 3000)
+        self.assertIsNotNone(self.db.execute("SELECT 1 FROM orders WHERE id=1002").fetchone())
+        subscription = self.db.execute(
+            "SELECT status FROM subscriptions WHERE user_id=7").fetchone()
+        self.assertEqual(subscription["status"], "expired")
+        review = self.db.execute(
+            "SELECT reason,blocks_access,resolved_at FROM vip_migration_review WHERE user_id=7"
+        ).fetchone()
+        self.assertEqual(review["reason"], "missing_vip_period_after_receipt_deletion")
+        self.assertEqual(review["blocks_access"], 1)
+        self.assertIsNone(review["resolved_at"])
 
     def test_failed_audit_insert_rolls_back_financial_and_vip_changes(self):
         period_id = self.add_vip_order(

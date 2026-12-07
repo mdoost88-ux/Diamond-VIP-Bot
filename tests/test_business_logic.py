@@ -157,6 +157,10 @@ class VipPeriodTests(unittest.TestCase):
             "INSERT INTO products(id,name,category,parent_id,file_id,active) VALUES(?,?,?,?,?,1)",
             [(i, f"قسمت {i}", "episode", 100, f"file-{i}") for i in range(1, 36)],
         )
+        self.db.commit()
+        rows = self.ns["incomplete_series_uploads"]()
+        self.assertEqual(rows[0]["received_count"], 35)
+        self.assertEqual(rows[0]["planned_count"] - rows[0]["received_count"], 20)
         self.db.execute("INSERT INTO episode_batch_sessions VALUES(1,100,'collecting')")
         self.db.executemany(
             "INSERT INTO episode_batch_items(id,session_id,source_chat_id,source_message_id) VALUES(?,?,?,?)",

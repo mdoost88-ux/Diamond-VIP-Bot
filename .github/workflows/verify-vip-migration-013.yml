@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - fix/013-legacy-vip-migration-safety
+      - fix/014-receipt-delete-batch-status
   pull_request:
     branches:
       - main

@@ -357,6 +357,12 @@ CREATE TABLE IF NOT EXISTS series_completion (
     completed_at TEXT NOT NULL,
     completed_by INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS series_status (
+    series_id INTEGER PRIMARY KEY,
+    status TEXT NOT NULL CHECK(status IN ('ongoing','completed')),
+    updated_at TEXT NOT NULL,
+    updated_by INTEGER
+);
 """)
 
 # Durable receipt ledger: receipts survive deletion of operational order rows.
@@ -1497,6 +1503,29 @@ def has_vip_series_grace(user_id, series_id):
     ).fetchone())
 
 
+def get_series_status(series_id):
+    """Return explicit status; None means a legacy title needs admin review."""
+    if series_is_completed(series_id):
+        return "completed"
+    row = db.execute("SELECT status FROM series_status WHERE series_id=?", (int(series_id),)).fetchone()
+    return str(row["status"]) if row else None
+
+
+def set_series_ongoing(series_id, admin_id):
+    db.execute("DELETE FROM series_completion WHERE series_id=?", (int(series_id),))
+    db.execute("INSERT OR REPLACE INTO series_status(series_id,status,updated_at,updated_by) VALUES(?,'ongoing',?,?)",
+               (int(series_id), stamp(), int(admin_id)))
+    db.commit()
+
+
+def unknown_series_for_review(limit=100):
+    return db.execute("""SELECT s.id,s.name FROM products s
+        WHERE s.category='series' AND s.deleted_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM series_completion c WHERE c.series_id=s.id)
+          AND NOT EXISTS (SELECT 1 FROM series_status st WHERE st.series_id=s.id)
+        ORDER BY s.id LIMIT ?""", (int(limit),)).fetchall()
+
+
 def mark_series_completed(series_id, admin_id):
     actual_count = db.execute(
         "SELECT COUNT(*) FROM products WHERE parent_id=? AND category='episode' "
@@ -1508,12 +1537,16 @@ def mark_series_completed(series_id, admin_id):
         "VALUES(?,?,?,?)",
         (int(series_id), stamp(), int(admin_id), int(actual_count))
     )
+    db.execute("INSERT OR REPLACE INTO series_status(series_id,status,updated_at,updated_by) VALUES(?,'completed',?,?)",
+               (int(series_id), stamp(), int(admin_id)))
     db.commit()
     return int(actual_count)
 
 
-def reopen_series(series_id):
+def reopen_series(series_id, admin_id=None):
     db.execute("DELETE FROM series_completion WHERE series_id=?", (int(series_id),))
+    db.execute("INSERT OR REPLACE INTO series_status(series_id,status,updated_at,updated_by) VALUES(?,'ongoing',?,?)",
+               (int(series_id), stamp(), int(admin_id) if admin_id is not None else None))
     db.commit()
 
 
@@ -1816,6 +1849,7 @@ async def deliver_catalog_to_vip(context, user_id):
         return 0, 0
     await show_vip_series_choices(context.bot, user_id)
     ongoing = db.execute("""SELECT s.* FROM products s
+        JOIN series_status st ON st.series_id=s.id AND st.status='ongoing'
         WHERE s.category='series' AND s.active=1 AND s.deleted_at IS NULL
           AND NOT EXISTS (SELECT 1 FROM series_completion c WHERE c.series_id=s.id)
           AND EXISTS (SELECT 1 FROM products e WHERE e.parent_id=s.id
@@ -1846,6 +1880,10 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
     ).fetchone()
     if not published:
         return
+    # Legacy series with no explicit status are never auto-entitled by inference.
+    parent_for_status = (db.execute("SELECT id FROM products WHERE id=? AND category='series'", (published["parent_id"],)).fetchone()
+                         if published["category"] == "episode" else published)
+    explicit_ongoing = bool(parent_for_status and get_series_status(int(parent_for_status["id"])) == "ongoing")
     published_at = parse_date(published["published_at"]) if published["published_at"] else now()
     if published["category"] == "episode":
         product = db.execute(
@@ -1901,7 +1939,9 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
             user_id, product["id"], published_at
         )
         selected_now = currently_vip and vip_series_is_selected(user_id, product["id"], now())
-        auto_new_series = published["category"] == "series" and eligible_at_publish
+        auto_new_series = published["category"] == "series" and eligible_at_publish and explicit_ongoing
+        if published["category"] == "episode" and not explicit_ongoing:
+            earned_in_period = False
         if not auto_new_series and not selected_now and not grace_entitled and not earned_in_period:
             continue
         if is_subscription_suspended(user_id):
@@ -4055,6 +4095,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # The actual archive page is opened through action="archive_series".
         # Keep teaser creation here as an inline action as well; the older
         # archive_admin reply-keyboard screen is not the normal entry route.
+        unknown_count = len(unknown_series_for_review(1000))
+        archive_buttons.append([InlineKeyboardButton(f"⚠️ بررسی سریال‌های قدیمیِ نامشخص ({unknown_count})", callback_data="series_status_review")])
         archive_buttons.append([InlineKeyboardButton("🎬 ساخت تیزر تبلیغاتی", callback_data="teaser_series")])
         archive_buttons.append([InlineKeyboardButton("🔎 جست‌وجوی آرشیو", callback_data="archive_search")])
         archive_buttons.append([InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin"),
@@ -4171,6 +4213,42 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.message.reply_text("\n".join(lines) + f"\n\nتعداد رکوردهای حذف دائمی: {len(plan)}", reply_markup=InlineKeyboardMarkup(buttons))
         return
 
+    if action == "series_status_review":
+        if not is_admin(uid):
+            await q.answer("فقط مدیر مجاز است.", show_alert=True)
+            return
+        unknown = unknown_series_for_review(100)
+        buttons = [[InlineKeyboardButton(f"📺 {str(item['name'])[:35]}", callback_data=f"archive_open_{int(item['id'])}")] for item in unknown]
+        buttons.append([InlineKeyboardButton("🔙 بازگشت به آرشیو", callback_data="archive_series")])
+        title = f"⚠️ بررسی وضعیت سریال‌های قدیمی\nتعداد نیازمند تعیین وضعیت: {len(unknown)}\n\nهر عنوان را باز کنید و وضعیت واقعی آن را مشخص کنید. تا آن زمان تحویل خودکار VIP انجام نمی‌شود."
+        if not unknown:
+            title = "✅ همه سریال‌های آرشیو وضعیت مشخص دارند."
+        await q.edit_message_text(title, reply_markup=TelegramInlineKeyboardMarkup(buttons))
+        return
+
+    if action.startswith("series_set_ongoing_") or action.startswith("series_set_completed_"):
+        if not is_admin(uid):
+            await q.answer("فقط مدیر مجاز است.", show_alert=True)
+            return
+        try:
+            series_id = int(action.rsplit("_", 1)[1])
+        except ValueError:
+            await q.answer("شناسه سریال نامعتبر است.", show_alert=True)
+            return
+        series = db.execute("SELECT id,name FROM products WHERE id=? AND category='series' AND deleted_at IS NULL", (series_id,)).fetchone()
+        if not series:
+            await q.answer("سریال پیدا نشد.", show_alert=True)
+            return
+        if action.startswith("series_set_ongoing_"):
+            set_series_ongoing(series_id, uid)
+            await q.answer("وضعیت در حال پخش ثبت شد.", show_alert=True)
+            await q.edit_message_text(f"⏳ سریال «{series['name']}» در حال پخش ثبت شد. از این پس در اشتراک‌های واجد شرایط، تحویل خودکار و ادامه قسمت‌ها فعال است.", reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت به سریال", callback_data=f"archive_open_{series_id}")],[InlineKeyboardButton("📋 بررسی موارد بعدی", callback_data="series_status_review")]]))
+        else:
+            count = mark_series_completed(series_id, uid)
+            await q.answer("پایان‌یافته ثبت شد.", show_alert=True)
+            await q.edit_message_text(f"🏁 سریال «{series['name']}» پایان‌یافته ثبت شد. تعداد قسمت‌های موجود: {count}.", reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت به سریال", callback_data=f"archive_open_{series_id}")],[InlineKeyboardButton("📋 بررسی موارد بعدی", callback_data="series_status_review")]]))
+        return
+
     if action.startswith("series_finish_"):
         if not is_admin(uid):
             await q.answer("فقط مدیر مجاز است.", show_alert=True)
@@ -4213,7 +4291,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not series:
             await q.answer("سریال پیدا نشد.", show_alert=True)
             return
-        reopen_series(series_id)
+        reopen_series(series_id, uid)
         await q.answer("وضعیت سریال به در حال انتشار برگشت.", show_alert=True)
         await q.message.reply_text(f"⏳ سریال «{series['name']}» دوباره در وضعیت در حال انتشار قرار گرفت.")
         return
@@ -4237,10 +4315,14 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         inline_rows = []
 
         if product["category"] == "series":
-            completed = series_is_completed(pid)
-            state_text = ("✅ وضعیت انتشار: پایان‌یافته" if completed else "⏳ وضعیت انتشار: در حال انتشار")
-            lines.extend(["", state_text])
-            if completed:
+            series_state = get_series_status(pid)
+            completed = series_state == "completed"
+            if series_state is None:
+                lines.extend(["", "⚠️ وضعیت انتشار: نامشخص (سریال قدیمی؛ نیازمند بررسی مدیر)",
+                              "تا تعیین وضعیت، تحویل خودکار VIP برای این سریال انجام نمی‌شود."])
+                inline_rows.append([InlineKeyboardButton("⏳ تعیین وضعیت: در حال پخش", callback_data=f"series_set_ongoing_{pid}")])
+                inline_rows.append([InlineKeyboardButton("🏁 تعیین وضعیت: پایان‌یافته", callback_data=f"series_set_completed_{pid}")])
+            elif completed:
                 completion = db.execute(
                     "SELECT actual_episode_count,completed_at FROM series_completion WHERE series_id=?",
                     (pid,)
@@ -4250,7 +4332,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     lines.append(f"تاریخ ثبت پایان: {format_jalali_datetime(completion['completed_at'])}")
                 lines.append("دسترسی تکمیل VIP برای این سریال متوقف شده است.")
                 inline_rows.append([InlineKeyboardButton("↩️ بازگرداندن به در حال انتشار", callback_data=f"series_reopen_{pid}")])
-            else:
+            elif series_state == "ongoing":
                 lines.append("پس از انتشار آخرین قسمت، گزینه اعلام پایان را انتخاب کنید.")
                 inline_rows.append([InlineKeyboardButton("✅ اعلام پایان سریال", callback_data=f"series_finish_{pid}")])
             inline_rows.append([InlineKeyboardButton("🔄 تازه‌سازی همین صفحه", callback_data=f"archive_open_{pid}_p{episode_page}")])
@@ -4518,6 +4600,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         price = count * 1500
         cur = db.execute("INSERT INTO products(name,category,price,planned_episode_count,published_at) VALUES(?,?,?,?,?)", (name, "series", price, count, stamp()))
+        set_series_ongoing(int(cur.lastrowid), uid)
         db.commit()
         await deliver_new_content_to_active_vips(context, int(cur.lastrowid))
         await update_series_flow_prompt(q, context, f"✅ سریال ثبت شد.\nتعداد قسمت برنامه‌ریزی‌شده: {count}\nقیمت ثبت‌شده: {money(price)} تومان (هر قسمت ۱٬۵۰۰ تومان).",
@@ -6246,6 +6329,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         price = int(raw_price)
         cur = db.execute("INSERT INTO products(name,category,price,planned_episode_count,published_at) VALUES(?,?,?,?,?)", (name, "series", price, count, stamp()))
+        set_series_ongoing(int(cur.lastrowid), update.effective_user.id)
         db.commit()
         await deliver_new_content_to_active_vips(context, int(cur.lastrowid))
         await update_series_flow_prompt(update, context, f"✅ سریال ثبت شد.\nتعداد قسمت برنامه‌ریزی‌شده: {count}\nقیمت دستی ثبت‌شده: {money(price)} تومان.",
@@ -6276,6 +6360,8 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "INSERT INTO products(name,category,price,parent_id) VALUES(?,?,?,?)",
             (context.user_data["new_product_name"], category, price, parent)
         )
+        if category == "series":
+            set_series_ongoing(int(cur.lastrowid), uid)
         db.commit()
         # No external metadata, poster, or synopsis lookup is performed.
         context.user_data["pending_file_product"] = cur.lastrowid

@@ -1,0 +1,30 @@
+name: Python validation
+# Includes regression coverage for explicit legacy series classification.
+
+on:
+  push:
+    branches: [fix/012-vip-delivery-entitlement, fix/014-receipt-delete-ui-reliability, fix/015-vip-auto-series-backfill, fix/016-explicit-series-status-review, fix/017-vip-completion-timing]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install runtime dependency
+        run: python -m pip install "python-telegram-bot[job-queue]==21.6"
+      - name: Compile Python source
+        run: python -m compileall -q main.py tests
+      - name: Run regression tests
+        run: python -m unittest discover -s tests -v
+      - name: Upload corrected main.py
+        uses: actions/upload-artifact@v4
+        with:
+          name: diamond-vip-main-py
+          path: main.py
+          retention-days: 7

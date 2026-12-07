@@ -1585,8 +1585,27 @@ async def deliver_completed_series_to_active_vips(context, series_id):
     if not product or not completed_row or not completed_row["completed_at"]:
         return 0, 0
     completed_at = parse_date(completed_row["completed_at"])
+    completed_stamp = stamp(completed_at)
+    eligible_rows = db.execute(
+        """SELECT DISTINCT p.user_id FROM vip_subscription_periods p
+           WHERE p.start_date<=? AND p.end_date>?
+             AND NOT EXISTS (
+                 SELECT 1 FROM vip_migration_review mr
+                 WHERE mr.user_id=p.user_id AND mr.blocks_access=1 AND mr.resolved_at IS NULL
+             )
+           UNION
+           SELECT s.user_id FROM subscriptions s
+           WHERE s.status='active' AND s.start_date<=? AND s.end_date>?
+             AND NOT EXISTS (SELECT 1 FROM vip_subscription_periods p WHERE p.user_id=s.user_id)
+             AND NOT EXISTS (
+                 SELECT 1 FROM vip_migration_review mr
+                 WHERE mr.user_id=s.user_id AND mr.blocks_access=1 AND mr.resolved_at IS NULL
+             )""",
+        (completed_stamp, completed_stamp, completed_stamp, completed_stamp)
+    ).fetchall()
     sent = failed = 0
-    for user_id in current_vip_user_ids(completed_at):
+    for eligible_row in eligible_rows:
+        user_id = int(eligible_row["user_id"])
         if has_purchase_access(user_id, product) or is_subscription_suspended(user_id):
             continue
         if not vip_series_auto_eligible(user_id, int(series_id), completed_at):

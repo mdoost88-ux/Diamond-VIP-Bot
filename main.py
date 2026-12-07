@@ -2294,9 +2294,19 @@ def _persian_digits(value):
     return str(value).translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
 
 
-def format_jalali_date(value):
-    """Format a datetime/ISO timestamp as a Persian-digit Jalali date."""
+def _iran_display_datetime(value):
+    """Convert stored UTC timestamps to Iran local time for user-facing dates."""
     dt = _as_datetime(value)
+    if dt is None:
+        return None
+    # Iran has observed UTC+03:30 year-round since 2023; using an explicit
+    # fixed offset avoids host-server timezone dependence.
+    return dt.astimezone(timezone(timedelta(hours=3, minutes=30)))
+
+
+def format_jalali_date(value):
+    """Format an Iran-local datetime/ISO timestamp as a Persian-digit Jalali date."""
+    dt = _iran_display_datetime(value)
     if dt is None:
         return "—"
     jy, jm, jd = _gregorian_to_jalali(dt.year, dt.month, dt.day)
@@ -2304,8 +2314,8 @@ def format_jalali_date(value):
 
 
 def format_jalali_datetime(value):
-    """Format a datetime/ISO timestamp as Jalali date and 24-hour time."""
-    dt = _as_datetime(value)
+    """Format an Iran-local datetime/ISO timestamp as Jalali date and 24-hour time."""
+    dt = _iran_display_datetime(value)
     if dt is None:
         return "—"
     jy, jm, jd = _gregorian_to_jalali(dt.year, dt.month, dt.day)

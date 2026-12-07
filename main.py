@@ -2485,6 +2485,22 @@ def delete_archived_order_and_receipt(order_id, admin_id):
                         "UPDATE subscriptions SET start_date=?,end_date=?,status=? WHERE user_id=?",
                         (remaining_bounds["first_start"], remaining_bounds["last_end"], new_status, deleted_user)
                     )
+                elif not manual_active:
+                    # Approved legacy VIP orders without a period ledger cannot
+                    # safely inherit the deleted aggregate subscription dates.
+                    # Block fallback access until an administrator reviews history.
+                    db.execute(
+                        "UPDATE subscriptions SET status='expired' WHERE user_id=?",
+                        (deleted_user,)
+                    )
+                    db.execute(
+                        """INSERT INTO vip_migration_review(user_id,reason,detected_at,blocks_access)
+                           VALUES(?,?,?,1)
+                           ON CONFLICT(user_id) DO UPDATE SET
+                             reason=excluded.reason, detected_at=excluded.detected_at,
+                             blocks_access=1, resolved_at=NULL, resolved_by=NULL, resolution_note=NULL""",
+                        (deleted_user, "missing_vip_period_after_receipt_deletion", stamp())
+                    )
             elif manual_active:
                 manual_periods = db.execute(
                     "SELECT start_date,end_date FROM vip_subscription_periods "

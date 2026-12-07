@@ -72,6 +72,21 @@ class NavigationHistoryTests(unittest.TestCase):
             prefix == "receipt_filter_" for prefix in routes["nav_prefixes"]
         ))
 
+
+    def test_series_price_and_multi_select_steps_have_real_back_destinations(self):
+        routes = navigation_assignments()
+        self.assertTrue({"seriesprice_", "pickprice_", "bulkprice_"} <= set(routes["nav_prefixes"]))
+        self.assertIn("finish_price_selection", routes["nav_actions"])
+        # Selecting multiple rows is an in-place operation, not a new page.
+        self.assertNotIn("selectprice_", routes["nav_prefixes"])
+
+    def test_back_from_price_prompt_preserves_multi_select_choices(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn('def clear_transient_flow_state(context, preserve_keys=()):', source)
+        self.assertIn('context.user_data.get("current_page") == "finish_price_selection"', source)
+        self.assertIn('preserve = ("price_selection", "price_category")', source)
+        self.assertIn('clear_transient_flow_state(context, preserve_keys=preserve)', source)
+
     def test_successful_filter_submission_collapses_the_temporary_prompt(self):
         source = SOURCE.read_text(encoding="utf-8")
         self.assertIn('history_stack[-1] == "receipt_archive"', source)

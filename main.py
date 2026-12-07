@@ -4550,7 +4550,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             lines.append("✅ سریال نیمه‌تمام یا آماده اعلام پایان وجود ندارد.")
         buttons.append([InlineKeyboardButton("➕ ثبت سریال جدید", callback_data="add_series")])
         buttons.append([InlineKeyboardButton("🔙 بازگشت به آرشیو", callback_data="archive_series")])
-        await q.edit_message_text("\\n".join(lines), reply_markup=TelegramInlineKeyboardMarkup(buttons))
+        await q.edit_message_text("\n".join(lines), reply_markup=TelegramInlineKeyboardMarkup(buttons))
         return
 
     if action == "series_status_review":
@@ -4960,7 +4960,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                                                      callback_data="add_series_new")])
                 buttons.append([InlineKeyboardButton("📋 مشاهده فهرست پیگیری", callback_data="series_upload_review")])
                 buttons.append([InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")])
-                await q.message.reply_text("\\n".join(lines),
+                await q.message.reply_text("\n".join(lines),
                     reply_markup=TelegramInlineKeyboardMarkup(buttons))
                 return
         if action == "add_episode":

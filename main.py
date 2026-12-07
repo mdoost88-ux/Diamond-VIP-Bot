@@ -3950,26 +3950,45 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if action == "movies":
         await q.message.reply_text("بخش فیلم از ربات حذف شده است. محتوای قابل ارائه فقط از بخش سریال‌ها در دسترس است.")
         return
-    if action == "vip_catalog":
-        await show_vip_series_choices(context.bot, uid, message=q.message)
+    if action == "vip_catalog" or action.startswith("vip_page_"):
+        page = 0
+        if action.startswith("vip_page_"):
+            try:
+                page = max(0, int(action.rsplit("_", 1)[1]))
+            except ValueError:
+                page = 0
+        await show_vip_series_choices(
+            context.bot, uid, message=q.message, user_data=context.user_data, page=page
+        )
         return
 
-    if action.startswith("vip_pick_"):
+    if action == "vip_cancel":
+        context.user_data.pop("_vip_series_staging", None)
+        await show_vip_series_choices(
+            context.bot, uid, message=q.message, user_data=context.user_data,
+            notice="انتخاب‌های تأییدنشده لغو شدند."
+        )
+        return
+
+    if action.startswith("vip_toggle_") or action.startswith("vip_pick_"):
         if not subscription_is_valid(uid, now()):
             await q.message.reply_text("اشتراک VIP شما منقضی شده است.")
             return
         try:
             series_id = int(action.rsplit("_", 1)[1])
         except ValueError:
-            await q.message.reply_text("درخواست نامعتبر است.")
+            await q.answer("شناسه سریال نامعتبر است.", show_alert=True)
             return
-        series = db.execute("SELECT * FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL", (series_id,)).fetchone()
+        series = db.execute(
+            "SELECT * FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
+            (series_id,)
+        ).fetchone()
         if not series:
-            await q.message.reply_text("این سریال در آرشیو موجود نیست.")
+            await q.answer("این سریال دیگر در آرشیو فعال نیست.", show_alert=True)
             return
         period = current_vip_period(uid, now())
         if not period:
-            await q.message.reply_text("برای این اشتراک سهمیه فعالی ثبت نشده است. لطفاً با پشتیبانی تماس بگیرید.")
+            await q.answer("برای این اشتراک سهمیه فعالی ثبت نشده است.", show_alert=True)
             return
         if has_purchase_access(uid, series):
             try:
@@ -3978,65 +3997,143 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     f"✅ این سریال قبلاً به‌صورت دائمی خریداری شده است: {series['name']}",
                     "purchase"
                 )
-                await show_vip_series_choices(
-                    context.bot, uid, message=q.message,
-                    notice=f"سریال «{series['name']}» قبلاً خریداری شده است؛ لینک دائمی ارسال شد و سهمیه VIP مصرف نشد."
-                )
+                notice = f"سریال «{series['name']}» قبلاً خریداری شده است؛ لینک دائمی ارسال شد و سهمیه VIP مصرف نشد."
             except Exception:
                 log.exception("Purchased series link recovery from VIP catalog failed user=%s series=%s", uid, series_id)
-                await show_vip_series_choices(
-                    context.bot, uid, message=q.message,
-                    notice="این سریال قبلاً خریداری شده است؛ سهمیه VIP مصرف نشد، اما ارسال لینک دائمی ناموفق بود."
-                )
+                notice = "این سریال قبلاً خریداری شده است؛ سهمیه VIP مصرف نشد، اما ارسال لینک دائمی ناموفق بود."
+            await show_vip_series_choices(
+                context.bot, uid, message=q.message, user_data=context.user_data, notice=notice
+            )
             return
-        chosen = vip_selected_series(uid, now())
-        if series_id in chosen:
-            # A previous notification/link may have failed or been overlooked.
-            # Re-selecting an already-owned title must recover access, not dead-end.
-            try:
-                await send_secure_access_link(
-                    context.bot, uid, series,
-                    f"🔄 دسترسی مجدد به سریال انتخاب‌شده VIP\n{series['name']}", "vip"
-                )
-                await show_vip_series_choices(
-                    context.bot, uid, message=q.message,
-                    notice=f"✅ سریال «{series['name']}» قبلاً انتخاب شده بود؛ سهمیه جدیدی مصرف نشد و لینک دسترسی دوباره ارسال شد."
-                )
-            except Exception:
-                log.exception("VIP selected-series link recovery failed user=%s series=%s", uid, series_id)
-                await show_vip_series_choices(
-                    context.bot, uid, message=q.message,
-                    notice="ارسال لینک مجدد ناموفق بود؛ این سریال همچنان در انتخاب‌های قبلی شما ثبت است و سهمیه دیگری مصرف نشده است."
-                )
+
+        persisted = vip_selected_series(uid, now())
+        if series_id in persisted:
+            await show_vip_series_choices(
+                context.bot, uid, message=q.message, user_data=context.user_data,
+                notice=f"سریال «{series['name']}» قبلاً با شماره ثابت انتخاب شده است؛ سهمیه دیگری مصرف نمی‌شود."
+            )
             return
-        quota = vip_selection_quota(uid, now())
-        if quota <= 0:
-            used = int(period["quota_total"]) - quota
-            await q.message.reply_text(f"سهمیه انتخاب این اشتراک تکمیل شده است ({used} از {period['quota_total']}).")
+
+        staging = context.user_data.get("_vip_series_staging") or {}
+        if int(staging.get("period_id", -1)) != int(period["id"]):
+            staging = {"period_id": int(period["id"]), "series_ids": []}
+        staged_ids = [int(x) for x in staging.get("series_ids", []) if str(x).isdigit()]
+        if series_id in staged_ids:
+            staged_ids.remove(series_id)
+            notice = f"انتخاب موقت «{series['name']}» برداشته شد."
+        else:
+            remaining = vip_selection_quota(uid, now())
+            if len(staged_ids) >= remaining:
+                await q.answer(f"سهمیه باقی‌مانده شما {remaining} انتخاب است.", show_alert=True)
+                return
+            staged_ids.append(series_id)
+            notice = f"«{series['name']}» به فهرست انتخاب‌های در انتظار تأیید اضافه شد."
+        context.user_data["_vip_series_staging"] = {
+            "period_id": int(period["id"]), "series_ids": staged_ids
+        }
+        await show_vip_series_choices(
+            context.bot, uid, message=q.message, user_data=context.user_data, notice=notice
+        )
+        return
+
+    if action == "vip_confirm":
+        if not subscription_is_valid(uid, now()):
+            context.user_data.pop("_vip_series_staging", None)
+            await q.message.reply_text("اشتراک VIP شما منقضی شده است؛ انتخاب‌ها ثبت نشدند.")
             return
+        period = current_vip_period(uid, now())
+        staging = context.user_data.get("_vip_series_staging") or {}
+        staged_ids = []
+        if period and int(staging.get("period_id", -1)) == int(period["id"]):
+            for value in staging.get("series_ids", []):
+                try:
+                    sid = int(value)
+                except (TypeError, ValueError):
+                    continue
+                if sid not in staged_ids:
+                    staged_ids.append(sid)
+        if not period or not staged_ids:
+            await show_vip_series_choices(
+                context.bot, uid, message=q.message, user_data=context.user_data,
+                notice="انتخاب تازه‌ای برای تأیید وجود ندارد."
+            )
+            return
+        confirmed_ids = []
         try:
             db.execute("BEGIN IMMEDIATE")
-            _used_now = db.execute("SELECT COUNT(*) FROM vip_period_selections WHERE period_id=?",
-                                   (int(period["id"]),)).fetchone()[0]
-            if int(_used_now) >= int(period["quota_total"]):
+            fresh_period = current_vip_period(uid, now())
+            if not fresh_period or int(fresh_period["id"]) != int(period["id"]):
                 db.rollback()
-                await q.message.reply_text("سهمیه این اشتراک در همین لحظه تکمیل شده است؛ انتخاب جدید ثبت نشد.")
+                context.user_data.pop("_vip_series_staging", None)
+                await q.message.reply_text("اشتراک یا دوره سهمیه تغییر کرده است؛ فهرست را دوباره باز کنید.")
                 return
-            db.execute("INSERT INTO vip_period_selections(period_id,user_id,series_id,selected_at) VALUES(?,?,?,?)",
-                       (int(period["id"]), uid, series_id, stamp()))
+            already = {
+                int(row["series_id"]) for row in db.execute(
+                    "SELECT series_id FROM vip_period_selections WHERE period_id=?",
+                    (int(period["id"]),)
+                ).fetchall()
+            }
+            used_now = len(already)
+            available_now = max(0, int(period["quota_total"]) - used_now)
+            for sid in staged_ids:
+                if sid in already:
+                    continue
+                if len(confirmed_ids) >= available_now:
+                    break
+                valid = db.execute(
+                    "SELECT id FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
+                    (sid,)
+                ).fetchone()
+                if not valid:
+                    continue
+                db.execute(
+                    "INSERT INTO vip_period_selections(period_id,user_id,series_id,selected_at) VALUES(?,?,?,?)",
+                    (int(period["id"]), uid, sid, stamp())
+                )
+                confirmed_ids.append(sid)
             db.commit()
         except sqlite3.IntegrityError:
             db.rollback()
-            await q.message.reply_text("این سریال قبلاً در سهمیه همین اشتراک ثبت شده است و قابل جایگزینی نیست.")
+            await show_vip_series_choices(
+                context.bot, uid, message=q.message, user_data=context.user_data,
+                notice="یکی از انتخاب‌ها قبلاً ثبت شده بود؛ فهرست به‌روز شد. لطفاً دوباره تأیید کنید."
+            )
             return
-        record_vip_series_start(uid, series_id, at_time=now())
-        # Deliver the selected title's secure series entry once, then refresh
-        # the same catalog message so selection does not create a stack of menus.
-        queue_vip_series_entry(uid, series_id)
-        await process_vip_delivery(context, uid, series_id)
+        except Exception:
+            db.rollback()
+            log.exception("VIP multi-series confirmation failed user=%s", uid)
+            await q.message.reply_text("ثبت انتخاب‌ها انجام نشد؛ اطلاعات قبلی محفوظ است. دوباره تلاش کنید.")
+            return
+
+        context.user_data.pop("_vip_series_staging", None)
+        for sid in confirmed_ids:
+            record_vip_series_start(uid, sid, at_time=now())
+            queue_vip_series_entry(uid, sid)
+            await process_vip_delivery(context, uid, sid)
+        current_period = current_vip_period(uid, now())
+        total_quota = int(current_period["quota_total"]) if current_period else int(period["quota_total"])
+        total_used = db.execute(
+            "SELECT COUNT(*) FROM vip_period_selections WHERE period_id=?",
+            (int(period["id"]),)
+        ).fetchone()[0]
+        left = max(0, total_quota - int(total_used))
+        names = []
+        if confirmed_ids:
+            placeholders = ",".join("?" for _ in confirmed_ids)
+            names = [row["name"] for row in db.execute(
+                f"SELECT name FROM products WHERE id IN ({placeholders}) ORDER BY name COLLATE NOCASE",
+                tuple(confirmed_ids)
+            ).fetchall()]
+        report = (
+            f"✅ انتخاب‌های شما ثبت نهایی شد.\n"
+            f"این مرحله: {len(confirmed_ids)} سریال\n"
+            f"مجموع انتخاب‌های این اشتراک: {total_used} از {total_quota}\n"
+            f"انتخاب باقی‌مانده: {left}"
+        )
+        if names:
+            report += "\nسریال‌های ثبت‌شده: " + "، ".join(names)
         await show_vip_series_choices(
-            context.bot, uid, message=q.message,
-            notice=f"✅ سریال «{series['name']}» به‌صورت قطعی انتخاب شد و یک سهمیه از این اشتراک مصرف شد."
+            context.bot, uid, message=q.message, user_data=context.user_data, notice=report
         )
         return
 

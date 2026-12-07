@@ -195,5 +195,27 @@ class VipAccessTimingGateTests(unittest.TestCase):
         self.assertEqual(recorded, [7])
 
 
+
+class PostExpiryPurchaseUiTests(unittest.TestCase):
+    def test_grace_access_is_explained_and_permanent_purchase_remains_available(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn(
+            'if has_vip_access(uid, p) and subscription_is_valid(uid, now()):',
+            source
+        )
+        self.assertIn(
+            'حق دسترسی این سریال در زمان اشتراک VIP برای شما ثبت شده است.',
+            source
+        )
+        self.assertIn(
+            'InlineKeyboardButton("💳 خرید دائمی سریال", callback_data=f"buy_{pid}")',
+            source
+        )
+        self.assertIn(
+            'InlineKeyboardButton("📥 ادامه دریافت قسمت‌ها", callback_data=f"download_all_{pid}")',
+            source
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

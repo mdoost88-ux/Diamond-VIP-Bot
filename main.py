@@ -5066,6 +5066,66 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
+    if action == "series_name_prompt":
+        if not is_admin(uid):
+            return
+        context.user_data.pop("new_series_episode_count", None)
+        context.user_data["admin_state"] = "new_name"
+        context.user_data["new_kind"] = "series"
+        await update_series_flow_prompt(
+            q, context, "نام سریال را بفرستید.",
+            reply_markup=TelegramInlineKeyboardMarkup([
+                [InlineKeyboardButton("🔙 بازگشت", callback_data="back")],
+                [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
+                [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")],
+            ])
+        )
+        return
+
+    if action == "series_episode_count_prompt":
+        if not is_admin(uid):
+            return
+        context.user_data["admin_state"] = "new_series_episode_count"
+        await update_series_flow_prompt(
+            q, context,
+            "تعداد کل قسمت‌های این سریال را وارد کنید. قیمت پیشنهادی بر اساس ۱٬۵۰۰ تومان برای هر قسمت محاسبه می‌شود.",
+            reply_markup=TelegramInlineKeyboardMarkup([
+                [InlineKeyboardButton("🔙 بازگشت به نام سریال", callback_data="series_name_prompt")],
+                [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
+                [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")],
+            ])
+        )
+        return
+
+    if action == "series_price_choice":
+        if not is_admin(uid):
+            return
+        name = context.user_data.get("new_product_name")
+        count = int(context.user_data.get("new_series_episode_count") or 0)
+        if not name or count < 1:
+            await update_series_flow_prompt(
+                q, context, "اطلاعات سریال ناقص است؛ تعداد قسمت را دوباره وارد کنید.",
+                reply_markup=TelegramInlineKeyboardMarkup([
+                    [InlineKeyboardButton("🔙 بازگشت به نام سریال", callback_data="series_name_prompt")],
+                    [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
+                ])
+            )
+            context.user_data["admin_state"] = "new_series_episode_count"
+            return
+        context.user_data["admin_state"] = None
+        await update_series_flow_prompt(
+            q, context,
+            f"تعداد قسمت‌ها: {count}\nقیمت پیشنهادی خودکار: {money(count * 1500)} تومان\n\nقیمت خودکار تأیید می‌شود یا قیمت دستی وارد می‌کنید؟",
+            reply_markup=TelegramInlineKeyboardMarkup([
+                [InlineKeyboardButton("✅ تأیید قیمت خودکار", callback_data="series_price_auto")],
+                [InlineKeyboardButton("✏️ تعیین قیمت دستی", callback_data="series_price_manual")],
+                [InlineKeyboardButton("🔙 بازگشت به تعداد قسمت‌ها", callback_data="series_episode_count_prompt")],
+                [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
+                [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")],
+            ])
+        )
+        return
+
     if action == "series_price_auto":
         if not is_admin(uid): return
         name = context.user_data.get("new_product_name")
@@ -5090,8 +5150,12 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not is_admin(uid): return
         context.user_data["admin_state"] = "new_series_manual_price"
         try:
-            await q.message.edit_text("قیمت کل سریال را به تومان و فقط با عدد مثبت وارد کنید.",
-                                      reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت", callback_data="admin")]]))
+            await update_series_flow_prompt(q, context, "قیمت کل سریال را به تومان و فقط با عدد مثبت وارد کنید.",
+                reply_markup=TelegramInlineKeyboardMarkup([
+                    [InlineKeyboardButton("🔙 بازگشت به انتخاب قیمت", callback_data="series_price_choice")],
+                    [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
+                    [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")],
+                ]))
             context.user_data["series_flow_chat_id"] = q.message.chat_id
             context.user_data["series_flow_message_id"] = q.message.message_id
         except Exception:
@@ -6798,7 +6862,9 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             reply_markup=TelegramInlineKeyboardMarkup([
                 [InlineKeyboardButton("✅ تأیید قیمت خودکار", callback_data="series_price_auto")],
                 [InlineKeyboardButton("✏️ تعیین قیمت دستی", callback_data="series_price_manual")],
-                [InlineKeyboardButton("🔙 بازگشت به پنل مدیریت", callback_data="admin")],
+                [InlineKeyboardButton("🔙 بازگشت به تعداد قسمت‌ها", callback_data="series_episode_count_prompt")],
+                [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
+                [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")],
             ]))
         return
 

@@ -1760,7 +1760,7 @@ def has_vip_access(user_id, product, at_time=None):
     if is_admin(int(user_id)):
         return True
     # Suspension blocks both current VIP access and post-expiry series grace.
-    if is_subscription_suspended(user_id):
+    if is_subscription_suspended(user_id) or vip_migration_access_blocked(user_id):
         return False
     at_time = at_time or now()
     series_id = int(product["parent_id"]) if product["category"] == "episode" and product["parent_id"] else int(product["id"])
@@ -1874,7 +1874,7 @@ async def process_vip_delivery(context, user_id, product_id, allow_retry=True):
     if not product or not delivery or delivery["status"] == "sent":
         return "skipped"
     # Keep pending/failed entries retryable, but never send while an admin suspension is active.
-    if is_subscription_suspended(user_id):
+    if is_subscription_suspended(user_id) or vip_migration_access_blocked(user_id):
         return "skipped"
 
     # Existing catalog items are also included when a VIP subscription is activated.
@@ -2181,7 +2181,7 @@ async def resend_vip_content(update: Update, context: ContextTypes.DEFAULT_TYPE,
     """Recover a VIP link for an active series while the subscription is valid."""
     product = db.execute("SELECT * FROM products WHERE id=? AND active=1 AND deleted_at IS NULL AND category='series'",
                          (product_id,)).fetchone()
-    if is_subscription_suspended(user_id) or not product or not ((subscription_is_valid(user_id, now()) and vip_series_is_selected(user_id, product_id, now())) or has_vip_series_grace(user_id, product_id)):
+    if is_subscription_suspended(user_id) or vip_migration_access_blocked(user_id) or not product or not ((subscription_is_valid(user_id, now()) and vip_series_is_selected(user_id, product_id, now())) or has_vip_series_grace(user_id, product_id)):
         await update.callback_query.message.reply_text("برای دریافت این محتوا، اشتراک VIP معتبر یا حق ادامه سریالِ واجد شرایط لازم است.")
         return
     if product["category"] == "series":

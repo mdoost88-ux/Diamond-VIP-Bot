@@ -4492,7 +4492,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             occupied_for_pending = set(numbered.keys())
             for pending in pending_rows:
                 suggested = _episode_filename_number(pending["file_name"])
-                if suggested < 1 or suggested in occupied_for_pending or suggested in pending_by_number:
+                if not suggested or suggested < 1 or suggested in occupied_for_pending or suggested in pending_by_number:
                     suggested = max(occupied_for_pending | set(pending_by_number.keys()), default=0) + 1
                     while suggested in occupied_for_pending or suggested in pending_by_number:
                         suggested += 1

@@ -144,5 +144,95 @@ class VipInitialEpisodeDeliveryTests(unittest.TestCase):
         self.assertTrue(all(kwargs["notify_admin"] is False for _, kwargs in delivered_episodes))
 
 
+class PermanentPurchaseEpisodeNotificationTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        import sqlite3
+        self.db = sqlite3.connect(":memory:")
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("""
+            CREATE TABLE vip_episode_deliveries (
+                user_id INTEGER NOT NULL,
+                episode_id INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                sent_at TEXT,
+                error TEXT,
+                created_at TEXT NOT NULL,
+                last_attempt_at TEXT,
+                PRIMARY KEY(user_id,episode_id)
+            )
+        """)
+        self.db.commit()
+
+    def tearDown(self):
+        self.db.close()
+
+    def load_notifier(self, sender):
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        node = next(
+            item for item in tree.body
+            if isinstance(item, ast.AsyncFunctionDef)
+            and item.name == "notify_purchased_series_episode"
+        )
+        namespace = {
+            "db": self.db,
+            "stamp": lambda: "2026-12-08T12:00:00+00:00",
+            "send_secure_access_link": sender,
+            "log_content_delivery": lambda *args: None,
+            "log": type("Logger", (), {"exception": staticmethod(lambda *a, **k: None)})(),
+            "_episode_display_number": lambda episode: episode["episode_number"],
+        }
+        exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), namespace)
+        return namespace["notify_purchased_series_episode"]
+
+    async def test_sends_fresh_purchase_link_and_deduplicates_success(self):
+        sent = []
+
+        async def sender(bot, user_id, series, caption, access_type):
+            sent.append((user_id, series["id"], caption, access_type))
+
+        notify = self.load_notifier(sender)
+        context = type("Context", (), {"bot": object()})()
+        series = {"id": 50, "name": "Test Series"}
+        episode = {"id": 501, "episode_number": 7, "name": "Episode 7"}
+
+        first = await notify(context, 7, series, episode)
+        second = await notify(context, 7, series, episode)
+
+        self.assertEqual(first, "sent")
+        self.assertEqual(second, "skipped")
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0][0:2], (7, 50))
+        self.assertEqual(sent[0][3], "purchase")
+        self.assertIn("Episode 7", sent[0][2])
+        status = self.db.execute(
+            "SELECT status FROM vip_episode_deliveries WHERE user_id=7 AND episode_id=501"
+        ).fetchone()["status"]
+        self.assertEqual(status, "sent")
+
+    async def test_failed_notification_can_be_retried(self):
+        attempts = []
+
+        async def sender(bot, user_id, series, caption, access_type):
+            attempts.append(access_type)
+            if len(attempts) == 1:
+                raise RuntimeError("temporary Telegram failure")
+
+        notify = self.load_notifier(sender)
+        context = type("Context", (), {"bot": object()})()
+        series = {"id": 50, "name": "Test Series"}
+        episode = {"id": 502, "episode_number": 8, "name": "Episode 8"}
+
+        first = await notify(context, 7, series, episode)
+        failed_status = self.db.execute(
+            "SELECT status FROM vip_episode_deliveries WHERE user_id=7 AND episode_id=502"
+        ).fetchone()["status"]
+        second = await notify(context, 7, series, episode)
+
+        self.assertEqual(first, "failed")
+        self.assertEqual(failed_status, "failed")
+        self.assertEqual(second, "sent")
+        self.assertEqual(attempts, ["purchase", "purchase"])
+
+
 if __name__ == "__main__":
     unittest.main()

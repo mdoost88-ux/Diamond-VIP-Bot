@@ -217,5 +217,28 @@ class PostExpiryPurchaseUiTests(unittest.TestCase):
         )
 
 
+
+class EpisodeBatchArchiveRegressionTests(unittest.TestCase):
+    def test_archive_lists_temporary_received_files_as_pending_episode_slots(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn("FROM episode_batch_sessions s", source)
+        self.assertIn("JOIN episode_batch_items i ON i.session_id=s.id", source)
+        self.assertIn("s.parent_id=? AND s.status='collecting'", source)
+        self.assertIn("pending_by_number.setdefault(suggested, []).append(pending)", source)
+        self.assertIn("دریافت‌شده، در انتظار تأیید نهایی", source)
+        # Temporary rows are not made public products before admin confirmation.
+        self.assertIn("تا زمان پایان دریافت", source) if "تا زمان پایان دریافت" in source else self.assertIn(
+            "not inserted into products until the admin confirms the preview", source
+        )
+
+    def test_cancelling_empty_waiting_slots_marks_session_cancelled(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn(
+            "UPDATE episode_batch_sessions SET status='cancelled',updated_at=? WHERE id=? AND status='collecting'",
+            source
+        )
+        self.assertIn("صف خالی لغو شد", source)
+
+
 if __name__ == "__main__":
     unittest.main()

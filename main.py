@@ -4241,6 +4241,19 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         if action.startswith("series_set_ongoing_"):
             set_series_ongoing(series_id, uid)
+            # Classification may happen after a VIP period has already started.
+            # Backfill this newly-confirmed ongoing title for every currently active subscriber.
+            for subscriber_id in current_vip_user_ids():
+                if is_subscription_suspended(subscriber_id):
+                    continue
+                record_vip_series_start(subscriber_id, series_id, at_time=now())
+                db.execute("INSERT OR IGNORE INTO vip_deliveries(user_id,product_id,status,created_at) VALUES(?,?,'pending',?)",
+                           (int(subscriber_id), series_id, stamp()))
+                db.commit()
+                try:
+                    await process_vip_delivery(context, int(subscriber_id), series_id)
+                except Exception:
+                    log.exception("Legacy series review backfill failed user=%s series=%s", subscriber_id, series_id)
             await q.answer("وضعیت در حال پخش ثبت شد.", show_alert=True)
             await q.edit_message_text(f"⏳ سریال «{series['name']}» در حال پخش ثبت شد. از این پس در اشتراک‌های واجد شرایط، تحویل خودکار و ادامه قسمت‌ها فعال است.", reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت به سریال", callback_data=f"archive_open_{series_id}")],[InlineKeyboardButton("📋 بررسی موارد بعدی", callback_data="series_status_review")]]))
         else:

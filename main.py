@@ -1580,10 +1580,11 @@ async def show_vip_series_choices(bot, user_id, message=None, notice=None):
         return
     rows = db.execute("SELECT id,name FROM products WHERE category='series' AND active=1 AND deleted_at IS NULL ORDER BY name COLLATE NOCASE").fetchall()
     quota = vip_selection_quota(user_id)
-    selected_rows = db.execute(
+    period = current_vip_period(user_id)
+    selected_rows = (db.execute(
         "SELECT series_id FROM vip_period_selections WHERE period_id=? ORDER BY selected_at,rowid",
-        (int(current_vip_period(user_id)["id"]),)
-    ).fetchall()
+        (int(period["id"]),)
+    ).fetchall() if period else [])
     selected_order = {int(item["series_id"]): index + 1 for index, item in enumerate(selected_rows)}
     selected = set(selected_order)
     buttons = []

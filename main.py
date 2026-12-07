@@ -6839,8 +6839,9 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 update, context,
                 "تعداد کل قسمت‌های این سریال را وارد کنید. قیمت پیشنهادی بر اساس ۱٬۵۰۰ تومان برای هر قسمت محاسبه می‌شود.",
                 reply_markup=TelegramInlineKeyboardMarkup([
-                    [InlineKeyboardButton("🔙 بازگشت", callback_data="back")],
+                    [InlineKeyboardButton("🔙 بازگشت به نام سریال", callback_data="series_name_prompt")],
                     [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
+                    [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")],
                 ]))
             return
         context.user_data["admin_state"] = "new_price"

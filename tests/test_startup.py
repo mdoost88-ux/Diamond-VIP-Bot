@@ -48,6 +48,44 @@ class StartupSmokeTests(unittest.TestCase):
             result = import_bot_with_database(Path(tmp) / "fresh.db")
             self.assertEqual(result.returncode, 0, result.stdout + "\n" + result.stderr)
 
+    def test_legacy_vip_series_selections_gain_id_without_data_loss(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "legacy-vip.db"
+            legacy = sqlite3.connect(path)
+            legacy.executescript("""
+                CREATE TABLE vip_series_selections (
+                    user_id INTEGER NOT NULL,
+                    series_id INTEGER NOT NULL,
+                    selected_at TEXT NOT NULL,
+                    subscription_end TEXT NOT NULL
+                );
+                INSERT INTO vip_series_selections(user_id,series_id,selected_at,subscription_end)
+                    VALUES(17,29,'2026-11-01T10:00:00+00:00','2026-12-01T10:00:00+00:00');
+            """)
+            legacy.commit()
+            legacy.close()
+
+            first = import_bot_with_database(path)
+            self.assertEqual(first.returncode, 0, first.stdout + "\\n" + first.stderr)
+
+            # A second startup must leave the migrated row and generated ID intact.
+            second = import_bot_with_database(path)
+            self.assertEqual(second.returncode, 0, second.stdout + "\\n" + second.stderr)
+
+            db = sqlite3.connect(path)
+            columns = {row[1] for row in db.execute("PRAGMA table_info(vip_series_selections)")}
+            self.assertIn("id", columns)
+            row = db.execute(
+                "SELECT id,user_id,series_id,period_id,selected_at,subscription_end "
+                "FROM vip_series_selections"
+            ).fetchone()
+            self.assertIsNotNone(row)
+            self.assertGreater(row[0], 0)
+            self.assertEqual(row[1:], (
+                17, 29, 0, "2026-11-01T10:00:00+00:00", "2026-12-01T10:00:00+00:00"
+            ))
+            db.close()
+
     def test_legacy_receipt_and_completion_schemas_upgrade_without_data_loss(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "legacy.db"

@@ -4305,7 +4305,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         teaser_buttons = [[InlineKeyboardButton(
             f"📺 {str(row['name'])[:48]}", callback_data=f"teaser_build_{int(row['id'])}"
         )] for row in teaser_rows]
-        teaser_buttons.append([InlineKeyboardButton("🔙 بازگشت به آرشیو", callback_data="archive_admin")])
+        teaser_buttons.append([InlineKeyboardButton("🔙 بازگشت به آرشیو سریال‌ها", callback_data="archive_series")])
         await q.message.reply_text(
             "🎬 سریال موردنظر را انتخاب کنید. این ابزار فقط برای مدیر فعال است و دیتابیس را تغییر نمی‌دهد.",
             reply_markup=TelegramInlineKeyboardMarkup(teaser_buttons)

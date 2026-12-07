@@ -100,7 +100,7 @@ class IncompleteSeriesUploadTests(unittest.TestCase):
         self.db.commit()
         self.assertEqual(self.incomplete(), [])
 
-    def test_only_active_uploaded_episode_files_count(self):
+    def test_all_received_file_backed_episode_rows_count_including_pending(self):
         self.add_series(1, 3)
         self.db.executemany(
             "INSERT INTO products(name,category,parent_id,active,file_id) VALUES(?,'episode',1,?,?)",
@@ -108,8 +108,8 @@ class IncompleteSeriesUploadTests(unittest.TestCase):
         )
         self.db.commit()
         row = self.incomplete()[0]
-        self.assertEqual(row["received_count"], 1)
-        self.assertEqual(row["planned_count"] - row["received_count"], 2)
+        self.assertEqual(row["received_count"], 2)
+        self.assertEqual(row["planned_count"] - row["received_count"], 1)
 
 
 if __name__ == "__main__":

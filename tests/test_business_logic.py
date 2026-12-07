@@ -25,6 +25,7 @@ FUNCTIONS = {
     "format_jalali_date",
     "format_jalali_datetime",
     "current_vip_period",
+    "vip_migration_access_blocked",
     "subscription_is_valid",
     "current_vip_user_ids",
     "vip_selection_quota",
@@ -186,6 +187,22 @@ class VipPeriodTests(unittest.TestCase):
         active = datetime(2026, 3, 15, tzinfo=timezone.utc)
         self.assertEqual(self.ns["current_vip_user_ids"](gap), [])
         self.assertEqual(self.ns["current_vip_user_ids"](active), [7])
+
+    def test_unresolved_legacy_review_blocks_raw_period_lookup(self):
+        self.add_period("2026-01-01T00:00:00+00:00", "2026-04-01T00:00:00+00:00")
+        self.db.execute(
+            "INSERT INTO subscriptions VALUES(7,?,?, 'active')",
+            ("2026-01-01T00:00:00+00:00", "2026-04-01T00:00:00+00:00"),
+        )
+        self.db.execute(
+            "INSERT INTO vip_migration_review(user_id,reason,detected_at,blocks_access) VALUES(7,?,?,1)",
+            ("ambiguous_legacy_subscription_history", "2026-01-01T00:00:00+00:00"),
+        )
+        self.db.commit()
+        at_time = datetime(2026, 2, 1, tzinfo=timezone.utc)
+        self.assertTrue(self.ns["vip_migration_access_blocked"](7))
+        self.assertIsNone(self.ns["current_vip_period"](7, at_time))
+        self.assertFalse(self.ns["subscription_is_valid"](7, at_time))
 
     def test_expired_status_does_not_erase_historical_period_record(self):
         period_id = self.add_period(

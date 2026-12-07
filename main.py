@@ -1739,7 +1739,11 @@ def has_vip_access(user_id, product, at_time=None):
     active_selected = active_subscription and vip_series_is_selected(user_id, series_id, at_time)
     # Backfill a missed notification/selection path when the series or one of its
     # episodes was published during the currently active subscription.
-    earned_now = active_subscription and vip_series_earned_in_active_period(user_id, series_id, at_time)
+    earned_now = (
+        active_subscription
+        and vip_series_earned_in_active_period(user_id, series_id, at_time)
+        and vip_series_auto_eligible(user_id, series_id, at_time)
+    )
     if earned_now:
         record_vip_series_start(user_id, series_id, at_time=at_time)
     return active_selected or earned_now or has_vip_series_grace(user_id, series_id)

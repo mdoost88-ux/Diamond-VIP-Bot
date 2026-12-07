@@ -35,7 +35,8 @@ class NavigationHistoryTests(unittest.TestCase):
     def test_nested_admin_pages_participate_in_back_history(self):
         routes = navigation_assignments()
         self.assertTrue({
-            "episode_renumber_menu", "series_status_review", "teaser_series", "add_series_new"
+            "episode_renumber_menu", "series_status_review", "teaser_series", "add_series_new",
+            "archive_search_results"
         } <= routes["nav_actions"])
         self.assertTrue({
             "episode_renumber_series_", "episode_renumber_pick_", "teaser_build_", "choose_series_",
@@ -59,6 +60,9 @@ class NavigationHistoryTests(unittest.TestCase):
         self.assertIn('teaser_buttons.append([InlineKeyboardButton("🔙 بازگشت به آرشیو سریال‌ها", callback_data="archive_series")])', source)
         self.assertIn('if not history_stack or history_stack[-1] != expected_parent:', source)
         self.assertIn('leave action="back" so the common', source)
+        self.assertIn('context.user_data["current_page"] = "archive_search_results"', source)
+        self.assertIn('target_page = f"archive_open_{return_series_id}"', source)
+        self.assertIn('history_stack[-1] == target_page', source)
 
 
 if __name__ == "__main__":

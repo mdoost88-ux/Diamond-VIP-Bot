@@ -56,6 +56,12 @@ class NavigationHistoryTests(unittest.TestCase):
             "episode_page_", "orders_page_", "receipt_page_"
         } <= set(routes["nav_prefixes"]))
 
+    def test_renumber_choose_another_series_does_not_reopen_the_child_list(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn('elif action == "episode_renumber_menu" and is_admin(uid):', source)
+        self.assertIn('str(current_page).startswith(("episode_renumber_series_", "episode_renumber_pick_"))', source)
+        self.assertIn('context.user_data["current_page"] = "episode_renumber_menu"', source)
+
     def test_receipt_filter_prompts_are_history_pages_but_clear_is_not(self):
         routes = navigation_assignments()
         self.assertTrue({

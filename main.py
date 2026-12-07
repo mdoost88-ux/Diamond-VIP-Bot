@@ -1572,6 +1572,40 @@ def mark_series_completed(series_id, admin_id):
     db.commit()
     return int(actual_count)
 
+async def deliver_completed_series_to_active_vips(context, series_id):
+    """Backfill a series completed during an active VIP period to its eligible subscribers."""
+    product = db.execute(
+        "SELECT * FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
+        (int(series_id),)
+    ).fetchone()
+    completed_row = db.execute(
+        "SELECT completed_at FROM series_completion WHERE series_id=?",
+        (int(series_id),)
+    ).fetchone()
+    if not product or not completed_row or not completed_row["completed_at"]:
+        return 0, 0
+    completed_at = parse_date(completed_row["completed_at"])
+    sent = failed = 0
+    for user_id in current_vip_user_ids(completed_at):
+        if has_purchase_access(user_id, product) or is_subscription_suspended(user_id):
+            continue
+        if not vip_series_auto_eligible(user_id, int(series_id), completed_at):
+            continue
+        # Persist the entitlement at the completion instant before attempting Telegram
+        # delivery, so a retry remains valid even if the subscription expires meanwhile.
+        if not record_vip_series_start(user_id, int(series_id), at_time=completed_at):
+            continue
+        db.execute(
+            "INSERT OR IGNORE INTO vip_deliveries(user_id,product_id,status,created_at) "
+            "VALUES(?,?,'pending',?)",
+            (int(user_id), int(series_id), stamp(completed_at))
+        )
+        db.commit()
+        result = await process_vip_delivery(context, int(user_id), int(series_id))
+        sent += result == "sent"
+        failed += result == "failed"
+    return sent, failed
+
 
 def reopen_series(series_id, admin_id=None):
     db.execute("DELETE FROM series_completion WHERE series_id=?", (int(series_id),))
@@ -4292,8 +4326,9 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.edit_message_text(f"⏳ سریال «{series['name']}» در حال پخش ثبت شد. از این پس در اشتراک‌های واجد شرایط، تحویل خودکار و ادامه قسمت‌ها فعال است.", reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت به سریال", callback_data=f"archive_open_{series_id}")],[InlineKeyboardButton("📋 بررسی موارد بعدی", callback_data="series_status_review")]]))
         else:
             count = mark_series_completed(series_id, uid)
+            auto_sent, auto_failed = await deliver_completed_series_to_active_vips(context, series_id)
             await q.answer("پایان‌یافته ثبت شد.", show_alert=True)
-            await q.edit_message_text(f"🏁 سریال «{series['name']}» پایان‌یافته ثبت شد. تعداد قسمت‌های موجود: {count}.", reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت به سریال", callback_data=f"archive_open_{series_id}")],[InlineKeyboardButton("📋 بررسی موارد بعدی", callback_data="series_status_review")]]))
+            await q.edit_message_text(f"🏁 سریال «{series['name']}» پایان‌یافته ثبت شد. تعداد قسمت‌های موجود: {count}.\nتحویل خودکار برای مشترکان واجد شرایط: {auto_sent} موفق، {auto_failed} ناموفق.", reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت به سریال", callback_data=f"archive_open_{series_id}")],[InlineKeyboardButton("📋 بررسی موارد بعدی", callback_data="series_status_review")]]))
         return
 
     if action.startswith("series_finish_"):
@@ -4313,6 +4348,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.answer("این سریال قبلاً پایان‌یافته ثبت شده است.", show_alert=True)
             return
         actual_count = mark_series_completed(series_id, uid)
+        auto_sent, auto_failed = await deliver_completed_series_to_active_vips(context, series_id)
         sent, failed = await notify_series_completion(context.bot, series_id, series["name"])
         planned_count = int(series["planned_episode_count"] or 0)
         planned_text = str(planned_count) if planned_count else "ثبت نشده"

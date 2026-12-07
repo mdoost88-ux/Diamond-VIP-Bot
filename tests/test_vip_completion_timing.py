@@ -124,5 +124,43 @@ class CompletedSeriesBackfillTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(db.inserts), 1)
 
 
+
+class VipAccessTimingGateTests(unittest.TestCase):
+    def access(self, auto_eligible):
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        node = next(
+            item for item in tree.body
+            if isinstance(item, ast.FunctionDef) and item.name == "has_vip_access"
+        )
+        recorded = []
+        namespace = {
+            "is_admin": lambda user_id: False,
+            "is_subscription_suspended": lambda user_id: False,
+            "now": lambda: datetime.fromisoformat("2026-12-08T12:00:00+00:00"),
+            "subscription_is_valid": lambda user_id, at_time=None: True,
+            "vip_series_is_selected": lambda user_id, series_id, at_time=None: False,
+            "vip_series_earned_in_active_period": lambda user_id, series_id, at_time=None: True,
+            "vip_series_auto_eligible": lambda user_id, series_id, at_time=None: auto_eligible,
+            "record_vip_series_start": lambda user_id, series_id, at_time=None: recorded.append(series_id),
+            "has_vip_series_grace": lambda user_id, series_id: False,
+        }
+        exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), namespace)
+        product = {"category": "series", "id": 7, "active": 1, "deleted_at": None}
+        result = namespace["has_vip_access"](
+            42, product, datetime.fromisoformat("2026-12-08T12:00:00+00:00")
+        )
+        return result, recorded
+
+    def test_completed_before_start_cannot_bypass_timing_rule_via_access_check(self):
+        result, recorded = self.access(auto_eligible=False)
+        self.assertFalse(result)
+        self.assertEqual(recorded, [])
+
+    def test_eligible_ongoing_or_later_completed_series_can_be_earned(self):
+        result, recorded = self.access(auto_eligible=True)
+        self.assertTrue(result)
+        self.assertEqual(recorded, [7])
+
+
 if __name__ == "__main__":
     unittest.main()

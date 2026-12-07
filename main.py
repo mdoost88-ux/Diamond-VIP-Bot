@@ -1494,6 +1494,36 @@ def vip_series_earned_in_active_period(user_id, series_id, at_time=None):
     return bool(row)
 
 
+def vip_series_auto_eligible(user_id, series_id, at_time=None):
+    """Auto-deliver only while ongoing, or if completion happened after this VIP period began.
+
+    Completed-before-start titles remain visible in the selectable catalog but are
+    never auto-delivered, including when completion and purchase share a calendar day.
+    """
+    at_time = at_time or now()
+    period = current_vip_period(user_id, at_time)
+    if period:
+        start = parse_date(period["start_date"])
+    else:
+        sub = db.execute(
+            "SELECT start_date FROM subscriptions WHERE user_id=? AND status='active'",
+            (int(user_id),)
+        ).fetchone()
+        if not sub:
+            return False
+        start = parse_date(sub["start_date"])
+    if get_series_status(series_id) == "ongoing":
+        return True
+    completed = db.execute(
+        "SELECT completed_at FROM series_completion WHERE series_id=?",
+        (int(series_id),)
+    ).fetchone()
+    if not completed or not completed["completed_at"]:
+        return False
+    # Strict comparison: completion at or before the subscription start is old content.
+    return parse_date(completed["completed_at"]) > start
+
+
 def has_vip_series_grace(user_id, series_id):
     """A series earned during a VIP period remains accessible through completion."""
     return bool(db.execute(
@@ -1939,8 +1969,12 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
             user_id, product["id"], published_at
         )
         selected_now = currently_vip and vip_series_is_selected(user_id, product["id"], now())
-        auto_new_series = published["category"] == "series" and eligible_at_publish and explicit_ongoing
-        if published["category"] == "episode" and not explicit_ongoing:
+        auto_eligible_at_publish = bool(
+            eligible_at_publish and parent_for_status
+            and vip_series_auto_eligible(user_id, int(parent_for_status["id"]), published_at)
+        )
+        auto_new_series = published["category"] == "series" and auto_eligible_at_publish
+        if published["category"] == "episode" and not auto_eligible_at_publish:
             earned_in_period = False
         if not auto_new_series and not selected_now and not grace_entitled and not earned_in_period:
             continue

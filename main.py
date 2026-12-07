@@ -1558,29 +1558,31 @@ def unknown_series_for_review(limit=100):
 
 def incomplete_series_uploads(limit=50):
     """Return ongoing/planned series with remaining episode uploads, including queued files."""
-    return db.execute("""SELECT s.id,s.name,s.planned_episode_count AS planned_count,
-        COALESCE((
-            SELECT COUNT(*) FROM products e
-            WHERE e.parent_id=s.id AND e.category='episode'
-              AND e.active=1 AND e.deleted_at IS NULL AND e.file_id IS NOT NULL
-        ),0) + COALESCE((
-            SELECT COUNT(*) FROM episode_batch_items i
-            JOIN episode_batch_sessions b ON b.id=i.session_id
-            WHERE b.parent_id=s.id AND b.status='collecting'
-              AND NOT EXISTS (
-                  SELECT 1 FROM products p
-                  WHERE p.parent_id=s.id AND p.category='episode'
-                    AND p.deleted_at IS NULL
-                    AND p.source_chat_id=i.source_chat_id
-                    AND p.source_message_id=i.source_message_id
-              )
-        ),0) AS received_count
+    return db.execute("""SELECT * FROM (
+        SELECT s.id,s.name,s.planned_episode_count AS planned_count,
+            COALESCE((
+                SELECT COUNT(*) FROM products e
+                WHERE e.parent_id=s.id AND e.category='episode'
+                  AND e.active=1 AND e.deleted_at IS NULL AND e.file_id IS NOT NULL
+            ),0) + COALESCE((
+                SELECT COUNT(*) FROM episode_batch_items i
+                JOIN episode_batch_sessions b ON b.id=i.session_id
+                WHERE b.parent_id=s.id AND b.status='collecting'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM products p
+                      WHERE p.parent_id=s.id AND p.category='episode'
+                        AND p.deleted_at IS NULL
+                        AND p.source_chat_id=i.source_chat_id
+                        AND p.source_message_id=i.source_message_id
+                  )
+            ),0) AS received_count
         FROM products s
         WHERE s.category='series' AND s.active=1 AND s.deleted_at IS NULL
           AND COALESCE(s.planned_episode_count,0)>0
           AND NOT EXISTS (SELECT 1 FROM series_completion c WHERE c.series_id=s.id)
-        HAVING received_count < s.planned_episode_count
-        ORDER BY s.id DESC LIMIT ?""", (int(limit),)).fetchall()
+    ) progress
+    WHERE received_count < planned_count
+    ORDER BY id DESC LIMIT ?""", (int(limit),)).fetchall()
 
 
 def mark_series_completed(series_id, admin_id):

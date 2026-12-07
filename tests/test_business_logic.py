@@ -174,6 +174,7 @@ class VipPeriodTests(unittest.TestCase):
             "INSERT INTO products(id,name,category,parent_id,file_id,active) VALUES(?,?,?,?,?,1)",
             [(i, f"قسمت {i}", "episode", 100, f"file-{i}") for i in range(1, 4)],
         )
+        self.db.execute("INSERT INTO episode_batch_sessions VALUES(2,100,'collecting')")
         self.db.commit()
         rows = self.ns["series_ready_to_complete"]()
         self.assertEqual(len(rows), 1)

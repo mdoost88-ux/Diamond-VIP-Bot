@@ -1751,8 +1751,8 @@ def vip_catalog_requires_selection():
     return True
 
 
-async def show_vip_series_choices(bot, user_id, message=None, notice=None):
-    """Show every archived series name; edit the existing catalog message when possible."""
+async def show_vip_series_choices(bot, user_id, message=None, notice=None, user_data=None, page=0):
+    """Render a paginated VIP series catalog with staged multi-selection."""
     if not subscription_is_valid(user_id, now()):
         if message:
             try:
@@ -1762,39 +1762,99 @@ async def show_vip_series_choices(bot, user_id, message=None, notice=None):
         else:
             await bot.send_message(user_id, "اشتراک VIP شما فعال نیست.")
         return
-    rows = db.execute("SELECT id,name FROM products WHERE category='series' AND active=1 AND deleted_at IS NULL ORDER BY name COLLATE NOCASE").fetchall()
-    quota = vip_selection_quota(user_id)
-    period = current_vip_period(user_id)
-    selected_rows = (db.execute(
+    rows = db.execute(
+        "SELECT id,name FROM products WHERE category='series' AND active=1 AND deleted_at IS NULL ORDER BY name COLLATE NOCASE"
+    ).fetchall()
+    period = current_vip_period(user_id, now())
+    if not period:
+        text = "برای این اشتراک سهمیه فعالی ثبت نشده است. لطفاً با پشتیبانی تماس بگیرید."
+        if message:
+            await message.edit_text(text)
+        else:
+            await bot.send_message(user_id, text)
+        return
+    period_id = int(period["id"])
+    persisted_rows = db.execute(
         "SELECT series_id FROM vip_period_selections WHERE period_id=? ORDER BY selected_at,rowid",
-        (int(period["id"]),)
-    ).fetchall() if period else [])
-    selected_order = {int(item["series_id"]): index + 1 for index, item in enumerate(selected_rows)}
+        (period_id,)
+    ).fetchall()
+    selected_order = {int(item["series_id"]): index + 1 for index, item in enumerate(persisted_rows)}
     selected = set(selected_order)
+    quota_total = int(period["quota_total"])
+    used = len(selected)
+    quota = max(0, quota_total - used)
+
+    staging = {}
+    if user_data is not None:
+        staging = user_data.get("_vip_series_staging") or {}
+        if int(staging.get("period_id", -1)) != period_id:
+            staging = {"period_id": period_id, "series_ids": []}
+            user_data["_vip_series_staging"] = staging
+    staged_ids = []
+    valid_ids = {int(row["id"]) for row in rows}
+    for sid in (staging.get("series_ids") or []):
+        try:
+            sid = int(sid)
+        except (TypeError, ValueError):
+            continue
+        if sid in valid_ids and sid not in selected and sid not in staged_ids:
+            staged_ids.append(sid)
+    staged_ids = staged_ids[:quota]
+    if user_data is not None:
+        user_data["_vip_series_staging"] = {"period_id": period_id, "series_ids": staged_ids}
+
+    page_size = 8
+    total_pages = max(1, (len(rows) + page_size - 1) // page_size)
+    page = max(0, min(int(page or 0), total_pages - 1))
+    start = page * page_size
+    visible_rows = rows[start:start + page_size]
+    staged_order = {sid: used + index + 1 for index, sid in enumerate(staged_ids)}
     buttons = []
-    for row in rows:
+    for row in visible_rows:
         sid = int(row["id"])
         if sid in selected_order:
-            mark = f"【{selected_order[sid]}】 "
+            mark = f"【{selected_order[sid]}】"
+            suffix = " ✓"
+        elif sid in staged_order:
+            mark = f"【{staged_order[sid]}】"
+            suffix = " ✓"
         else:
-            mark = "▫️ "
-        buttons.append([InlineKeyboardButton(mark + row["name"][:42], callback_data=f"vip_pick_{sid}")])
-    text = (f"📚 انتخاب سریال‌های VIP\nسهمیه باقی‌مانده: {quota} عنوان | انتخاب‌شده: {len(selected)}\n"
-            "با انتخاب هر عنوان، یک سهمیه همان اشتراک مصرف می‌شود و انتخاب قابل تغییر نیست.\n"
-            "قسمت‌های فعلی از قسمت اول و قسمت‌های بعدی تا پایان همان سریال در دسترس می‌مانند، حتی اگر اشتراک منقضی شود.")
+            mark = "【□】"
+            suffix = ""
+        callback = f"vip_toggle_{sid}"
+        buttons.append([InlineKeyboardButton(f"{mark} {row['name'][:38]}{suffix}", callback_data=callback)])
+
+    nav = []
+    if page > 0:
+        nav.append(InlineKeyboardButton("⬅️ صفحه قبل", callback_data=f"vip_page_{page-1}"))
+    nav.append(InlineKeyboardButton(f"صفحه {page+1}/{total_pages}", callback_data="vip_catalog"))
+    if page + 1 < total_pages:
+        nav.append(InlineKeyboardButton("صفحه بعد ➡️", callback_data=f"vip_page_{page+1}"))
+    buttons.append(nav)
+    if staged_ids:
+        buttons.append([InlineKeyboardButton(
+            f"✅ تأیید {len(staged_ids)} انتخاب جدید", callback_data="vip_confirm"
+        )])
+        buttons.append([InlineKeyboardButton("↩️ لغو انتخاب‌های در حال انجام", callback_data="vip_cancel")])
+    buttons.append([InlineKeyboardButton("🔄 به‌روزرسانی فهرست", callback_data=f"vip_page_{page}")])
+
+    text = (
+        f"📚 انتخاب سریال‌های VIP\n"
+        f"سهمیه این اشتراک: {quota_total} | ثبت نهایی: {used} | باقی‌مانده: {quota}\n"
+        f"انتخاب‌های در انتظار تأیید: {len(staged_ids)}"
+        f" | پس از تأیید باقی‌مانده: {max(0, quota-len(staged_ids))}\n"
+        "برای انتخاب، روی نام سریال بزنید؛ شماره انتخاب در مربع کنار نام قرار می‌گیرد. "
+        "انتخاب‌ها تا زمان تأیید نهایی قطعی نمی‌شوند.\n"
+        "پس از تأیید، قسمت‌های موجود از قسمت اول و قسمت‌های آینده همان سریال در دسترس خواهند بود."
+    )
     if notice:
         text = f"{notice}\n\n{text}"
-    buttons.append([InlineKeyboardButton("🔄 به‌روزرسانی فهرست", callback_data="vip_catalog")])
-    # This catalog must use a true inline keyboard so Telegram can edit the
-    # existing message in place after a selection or refresh.
     markup = TelegramInlineKeyboardMarkup(buttons)
     if message:
         try:
             await message.edit_text(text, reply_markup=markup)
             return
         except Exception as exc:
-            # Telegram reports an unchanged message as an error; do not create
-            # a duplicate catalog message in that harmless case.
             if "message is not modified" in str(exc).lower():
                 return
     await bot.send_message(user_id, text, reply_markup=markup, protect_content=int(user_id) != int(ADMIN_ID))

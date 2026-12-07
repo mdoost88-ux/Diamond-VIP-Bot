@@ -281,7 +281,7 @@ class JalaliDateTests(unittest.TestCase):
     def test_datetime_formatter_preserves_time_and_uses_persian_digits(self):
         formatted = HELPERS["format_jalali_datetime"](
             "2024-03-20T14:05:00+00:00")
-        self.assertEqual(formatted, "۱۴۰۳/۰۱/۰۱ ۱۴:۰۵")
+        self.assertEqual(formatted, "۱۴۰۳/۰۱/۰۱ ۱۷:۳۵")
 
     def test_jalali_receipt_filter_converts_start_and_inclusive_end(self):
         start = HELPERS["_receipt_date_bound"]("۱۴۰۳/۰۱/۰۱")

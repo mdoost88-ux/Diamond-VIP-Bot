@@ -2,7 +2,7 @@ name: Python validation
 
 on:
   push:
-    branches: [fix/012-vip-delivery-entitlement, fix/014-receipt-delete-ui-reliability, fix/015-vip-auto-series-backfill]
+    branches: [fix/012-vip-delivery-entitlement, fix/014-receipt-delete-ui-reliability, fix/015-vip-auto-series-backfill, fix/016-vip-legacy-series-review]
   pull_request:
     branches: [main]
   workflow_dispatch:

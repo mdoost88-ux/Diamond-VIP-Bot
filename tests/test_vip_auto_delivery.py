@@ -49,6 +49,36 @@ def load_process_function(namespace):
     exec(compile(ast.Module(body=[function], type_ignores=[]), str(SOURCE), "exec"), namespace)
 
 
+class ExplicitSeriesStatusTests(unittest.TestCase):
+    def test_legacy_status_is_unknown_until_admin_classifies_it(self):
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "get_series_status")
+        class Cursor:
+            def __init__(self, row): self.row = row
+            def fetchone(self): return self.row
+        class DB:
+            def __init__(self, row): self.row = row
+            def execute(self, sql, args=()): return Cursor(self.row)
+        namespace = {"db": DB(None), "series_is_completed": lambda sid: False}
+        exec(compile(ast.Module(body=[function], type_ignores=[]), str(SOURCE), "exec"), namespace)
+        self.assertIsNone(namespace["get_series_status"](42))
+        namespace["db"] = DB({"status": "ongoing"})
+        self.assertEqual(namespace["get_series_status"](42), "ongoing")
+
+    def test_vip_catalog_backfill_requires_explicit_ongoing_status(self):
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        function = next(node for node in tree.body if isinstance(node, ast.AsyncFunctionDef) and node.name == "deliver_catalog_to_vip")
+        sql = " ".join(node.value.value for node in ast.walk(function) if isinstance(node, ast.Constant) and isinstance(node.value, str) and "series_status" in node.value)
+        self.assertIn("st.status='ongoing'", sql)
+        self.assertIn("JOIN series_status", sql)
+
+    def test_legacy_review_queue_excludes_classified_series(self):
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "unknown_series_for_review")
+        sql = " ".join(node.value.value for node in ast.walk(function) if isinstance(node, ast.Constant) and isinstance(node.value, str))
+        self.assertIn("NOT EXISTS (SELECT 1 FROM series_status", sql)
+        self.assertIn("series_completion", sql)
+
 class VipInitialEpisodeDeliveryTests(unittest.TestCase):
     def test_series_entry_sends_already_uploaded_episodes_in_episode_order(self):
         series = {"id": 50, "name": "Test Series", "category": "series"}

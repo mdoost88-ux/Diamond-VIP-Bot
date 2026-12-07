@@ -1974,7 +1974,7 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
     # ongoing now. Classify it before eligibility checks so active VIP users
     # can earn the whole series and receive a backfill from episode one.
     # Explicitly completed series are never reopened by this inference.
-    if (published["category"] == "episode" and parent_for_status
+    if (published["category"] == "episode" and published["file_id"] and parent_for_status
             and get_series_status(int(parent_for_status["id"])) is None):
         reopen_series(int(parent_for_status["id"]))
     explicit_ongoing = bool(parent_for_status and get_series_status(int(parent_for_status["id"])) == "ongoing")

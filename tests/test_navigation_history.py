@@ -33,6 +33,18 @@ class NavigationHistoryTests(unittest.TestCase):
         self.assertEqual(routes["root_menu_actions"], set())
         self.assertNotIn("vip_pick_", routes["nav_prefixes"])
 
+    def test_customer_series_catalog_is_a_root_not_a_back_loop(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn('elif action == "series":', source)
+        self.assertIn('context.user_data["nav_history"] = ["home"]', source)
+        self.assertIn('context.user_data["current_page"] = "series"', source)
+
+    def test_archive_return_links_reset_to_the_archive_root(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn('elif action == "archive_series" and is_admin(uid):', source)
+        self.assertIn('context.user_data["current_page"] = "archive_series"', source)
+        self.assertIn('parent_page = "archive_admin" if context.user_data.get("current_page") == "archive_admin" else "admin"', source)
+
     def test_nested_admin_pages_participate_in_back_history(self):
         routes = navigation_assignments()
         self.assertTrue({

@@ -1745,8 +1745,14 @@ def vip_selected_series(user_id, at_time=None):
 def vip_previously_selected_series(user_id, current_period_id):
     """Return series selected in an earlier VIP period, excluding this period."""
     rows = db.execute(
-        "SELECT DISTINCT series_id FROM vip_period_selections WHERE user_id=? AND period_id<>?",
-        (int(user_id), int(current_period_id))
+        """
+        SELECT series_id FROM vip_period_selections
+        WHERE user_id=? AND period_id<>?
+        UNION
+        SELECT series_id FROM vip_series_selections
+        WHERE user_id=? AND (period_id<>? OR period_id=0)
+        """,
+        (int(user_id), int(current_period_id), int(user_id), int(current_period_id))
     ).fetchall()
     return {int(row["series_id"]) for row in rows}
 

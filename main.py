@@ -4860,8 +4860,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         source = row or receipt_row
         status_text = {'pending':'در انتظار','approved':'تأییدشده','rejected':'ردشده'}.get(source['status'], source['status'])
         confirmation_text = (
-            f"⚠️ تأیید حذف سفارش و رسید شماره #{oid}\\n\\n"
-            f"مشتری: {source['user_id']}\\nمبلغ: {money(source['amount'])}\\nوضعیت: {status_text}\\n\\n"
+            f"⚠️ تأیید حذف سفارش و رسید شماره #{oid}\n\n"
+            f"مشتری: {source['user_id']}\nمبلغ: {money(source['amount'])}\nوضعیت: {status_text}\n\n"
             "با تأیید، سفارش و رسید حذف می‌شوند. اگر سفارش تأییدشده باشد، مبلغ آن از گزارش فروش خارج می‌شود و دسترسی وابسته به همان خرید اصلاح خواهد شد. این عمل قابل بازگشت خودکار نیست."
         )
         # This must remain an INLINE keyboard: the local InlineKeyboardMarkup helper

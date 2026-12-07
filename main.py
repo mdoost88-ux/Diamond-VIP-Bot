@@ -4042,7 +4042,14 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await q.answer(f"سهمیه باقی‌مانده شما {remaining} انتخاب است.", show_alert=True)
                 return
             staged_ids.append(series_id)
-            notice = f"«{series['name']}» به فهرست انتخاب‌های در انتظار تأیید اضافه شد."
+            if series_id in vip_previously_selected_series(uid, int(period["id"])):
+                notice = (
+                    f"⚠️ سریال «{series['name']}» در یکی از اشتراک‌های قبلی شما انتخاب شده است. "
+                    "با انتخاب دوباره، یک سهمیه از اشتراک فعلی مصرف می‌شود. "
+                    "اگر از تماشای دوباره مطمئن هستید، پس از مرور فهرست تأیید کنید."
+                )
+            else:
+                notice = f"«{series['name']}» به فهرست انتخاب‌های در انتظار تأیید اضافه شد."
         context.user_data["_vip_series_staging"] = {
             "period_id": int(period["id"]), "series_ids": staged_ids
         }

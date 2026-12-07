@@ -225,6 +225,7 @@ class EpisodeBatchArchiveRegressionTests(unittest.TestCase):
         self.assertIn("JOIN episode_batch_items i ON i.session_id=s.id", source)
         self.assertIn("s.parent_id=? AND s.status='collecting'", source)
         self.assertIn("pending_by_number.setdefault(suggested, []).append(pending)", source)
+        self.assertIn("if not suggested or suggested < 1 or suggested in occupied_for_pending", source)
         self.assertIn("دریافت‌شده، در انتظار تأیید نهایی", source)
         # Temporary rows are not made public products before admin confirmation.
         self.assertIn("تا زمان پایان دریافت", source) if "تا زمان پایان دریافت" in source else self.assertIn(

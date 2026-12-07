@@ -11,7 +11,7 @@ def load_formatters():
     tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
     wanted = {
         "_gregorian_to_jalali", "_persian_digits", "_as_datetime",
-        "_iran_display_datetime", "format_jalali_date", "format_jalali_datetime",
+        "format_jalali_date", "format_jalali_datetime",
     }
     nodes = [
         node for node in tree.body
@@ -37,7 +37,7 @@ class IranLocalJalaliDateTests(unittest.TestCase):
         f = load_formatters()
         # 21:00 UTC is 00:30 the following day in Iran.
         self.assertEqual(
-            f["format_jalali_date"]("2026-03-19T21:00:00+00:00"),
+            f["format_jalali_date"]("2026-03-20T21:00:00+00:00"),
             "۱۴۰۵/۰۱/۰۱",
         )
 
@@ -51,7 +51,7 @@ class IranLocalJalaliDateTests(unittest.TestCase):
     def test_existing_iran_offset_is_not_applied_twice(self):
         f = load_formatters()
         self.assertEqual(
-            f["format_jalali_datetime"]("2026-03-20T00:30:00+03:30"),
+            f["format_jalali_datetime"]("2026-03-21T00:30:00+03:30"),
             "۱۴۰۵/۰۱/۰۱ ۰۰:۳۰",
         )
 

@@ -26,6 +26,8 @@ FUNCTIONS = {
     "format_jalali_datetime",
     "current_vip_period",
     "vip_migration_access_blocked",
+    "incomplete_series_uploads",
+    "series_ready_to_complete",
     "subscription_is_valid",
     "current_vip_user_ids",
     "vip_selection_quota",
@@ -96,6 +98,30 @@ class VipPeriodTests(unittest.TestCase):
                 selected_at TEXT NOT NULL,
                 UNIQUE(period_id, series_id)
             );
+            CREATE TABLE products (
+                id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                category TEXT NOT NULL,
+                parent_id INTEGER,
+                planned_episode_count INTEGER NOT NULL DEFAULT 0,
+                active INTEGER NOT NULL DEFAULT 1,
+                deleted_at TEXT,
+                file_id TEXT,
+                source_chat_id INTEGER,
+                source_message_id INTEGER
+            );
+            CREATE TABLE series_completion (series_id INTEGER PRIMARY KEY);
+            CREATE TABLE episode_batch_sessions (
+                id INTEGER PRIMARY KEY,
+                parent_id INTEGER NOT NULL,
+                status TEXT NOT NULL
+            );
+            CREATE TABLE episode_batch_items (
+                id INTEGER PRIMARY KEY,
+                session_id INTEGER NOT NULL,
+                source_chat_id INTEGER,
+                source_message_id INTEGER
+            );
             CREATE TABLE vip_deliveries (
                 user_id INTEGER NOT NULL,
                 product_id INTEGER NOT NULL,
@@ -124,6 +150,37 @@ class VipPeriodTests(unittest.TestCase):
         )
         self.db.commit()
         return cur.lastrowid
+
+    def test_incomplete_series_counts_uploaded_and_queued_episodes(self):
+        self.db.execute("INSERT INTO products(id,name,category,planned_episode_count) VALUES(100,'سریال الف','series',55)")
+        self.db.executemany(
+            "INSERT INTO products(id,name,category,parent_id,file_id,active) VALUES(?,?,?,?,?,1)",
+            [(i, f"قسمت {i}", "episode", 100, f"file-{i}") for i in range(1, 36)],
+        )
+        self.db.execute("INSERT INTO episode_batch_sessions VALUES(1,100,'collecting')")
+        self.db.executemany(
+            "INSERT INTO episode_batch_items(id,session_id,source_chat_id,source_message_id) VALUES(?,?,?,?)",
+            [(i, 1, 500, i) for i in range(36, 41)],
+        )
+        self.db.commit()
+        rows = self.ns["incomplete_series_uploads"]()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["received_count"], 40)
+        self.assertEqual(rows[0]["planned_count"], 55)
+
+    def test_fully_uploaded_series_waits_for_completion_declaration(self):
+        self.db.execute("INSERT INTO products(id,name,category,planned_episode_count) VALUES(100,'سریال ب','series',3)")
+        self.db.executemany(
+            "INSERT INTO products(id,name,category,parent_id,file_id,active) VALUES(?,?,?,?,?,1)",
+            [(i, f"قسمت {i}", "episode", 100, f"file-{i}") for i in range(1, 4)],
+        )
+        self.db.commit()
+        rows = self.ns["series_ready_to_complete"]()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["received_count"], 3)
+        self.db.execute("INSERT INTO series_completion(series_id) VALUES(100)")
+        self.db.commit()
+        self.assertEqual(self.ns["series_ready_to_complete"](), [])
 
     def test_unresolved_legacy_migration_review_blocks_vip_access(self):
         self.add_period("2026-01-01T00:00:00+00:00", "2026-04-01T00:00:00+00:00")

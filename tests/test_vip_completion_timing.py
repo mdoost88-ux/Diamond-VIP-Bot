@@ -232,6 +232,18 @@ class EpisodeBatchArchiveRegressionTests(unittest.TestCase):
             "not inserted into products until the admin confirms the preview", source
         )
 
+
+    def test_batch_summary_counts_retained_pending_files(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn(
+            '+ int(state.get("pending_saved_count", 0))',
+            source
+        )
+        self.assertIn(
+            'فایل‌های تکراری یا دارای شماره نامعتبر/اشغال‌شده',
+            source
+        )
+
     def test_cancelling_empty_waiting_slots_marks_session_cancelled(self):
         source = SOURCE.read_text(encoding="utf-8")
         self.assertIn(

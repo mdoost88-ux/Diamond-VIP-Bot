@@ -4123,7 +4123,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # archive_admin reply-keyboard screen is not the normal entry route.
         archive_buttons.append([InlineKeyboardButton("🎬 ساخت تیزر تبلیغاتی", callback_data="teaser_series")])
         review_count = db.execute(
-            "SELECT COUNT(*) FROM series_status_review WHERE status='unknown'"
+            "SELECT COUNT(*) FROM series_status_review r JOIN products s ON s.id=r.series_id "
+            "WHERE r.status='unknown' AND s.deleted_at IS NULL"
         ).fetchone()[0]
         if review_count:
             archive_buttons.append([InlineKeyboardButton(

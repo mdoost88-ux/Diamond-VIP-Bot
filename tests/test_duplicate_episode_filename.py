@@ -69,6 +69,13 @@ class DuplicateEpisodeFilenameTests(unittest.TestCase):
         self.assertIsNotNone(found)
         self.assertEqual(found["name"], "فایل در صف آپلود")
 
+    def test_cancelled_batch_queue_does_not_block_a_later_upload(self):
+        self.db.execute("INSERT INTO episode_batch_sessions VALUES(4,10,'cancelled')")
+        self.db.execute(
+            "INSERT INTO episode_batch_items VALUES(6,4,'cancelled-id','cancelled-unique','episode 03.mp4',7,100)")
+        self.db.commit()
+        self.assertIsNone(self.helpers["_find_episode_duplicate"](10, "new-id", "new-unique", "episode 03.mp4"))
+
     def test_filename_match_is_scoped_to_the_same_series(self):
         self.db.execute(
             "INSERT INTO products VALUES(1,11,'episode',NULL,1,'published','same-name.mp4',1,'f1','u1')")

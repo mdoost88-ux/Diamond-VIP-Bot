@@ -37,6 +37,7 @@ class VipSuspensionTests(unittest.TestCase):
         namespace = {
             "is_admin": lambda _uid: False,
             "is_subscription_suspended": lambda _uid: True,
+            "vip_migration_access_blocked": lambda _uid: False,
             "subscription_is_valid": lambda *_args: False,
             "vip_series_is_selected": lambda *_args: False,
             "vip_series_earned_in_active_period": lambda *_args: False,
@@ -52,6 +53,7 @@ class VipSuspensionTests(unittest.TestCase):
         namespace = {
             "is_admin": lambda _uid: False,
             "is_subscription_suspended": lambda _uid: False,
+            "vip_migration_access_blocked": lambda _uid: False,
             "subscription_is_valid": lambda *_args: False,
             "vip_series_is_selected": lambda *_args: False,
             "vip_series_earned_in_active_period": lambda *_args: False,

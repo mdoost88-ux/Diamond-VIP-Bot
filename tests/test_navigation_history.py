@@ -106,5 +106,54 @@ class NavigationHistoryTests(unittest.TestCase):
         self.assertIn('history_stack[-1] == target_page', source)
 
 
+class VipMultiSeriesCatalogTests(unittest.TestCase):
+    def test_vip_catalog_is_paginated_and_keeps_navigation_in_the_same_message(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        node = next(
+            item for item in tree.body
+            if isinstance(item, ast.AsyncFunctionDef)
+            and item.name == "show_vip_series_choices"
+        )
+        body = ast.get_source_segment(source, node)
+        self.assertIn("page_size = 8", body)
+        self.assertIn('callback_data=f"vip_page_{page-1}"', body)
+        self.assertIn('callback_data=f"vip_page_{page+1}"', body)
+        self.assertIn("await message.edit_text(text, reply_markup=markup)", body)
+
+    def test_vip_selection_is_staged_until_explicit_confirmation(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        catalog = next(
+            item for item in tree.body
+            if isinstance(item, ast.AsyncFunctionDef)
+            and item.name == "show_vip_series_choices"
+        )
+        catalog_body = ast.get_source_segment(source, catalog)
+        self.assertIn('callback_data="vip_confirm"', catalog_body)
+        self.assertIn('callback_data="vip_cancel"', catalog_body)
+        self.assertIn('user_data["_vip_series_staging"]', catalog_body)
+        self.assertIn("staged_order = {sid: used + index + 1", catalog_body)
+
+        handler_start = source.index('    if action == "vip_confirm":')
+        handler_end = source.index('    if action == "series":', handler_start)
+        handler = source[handler_start:handler_end]
+        self.assertIn('db.execute("BEGIN IMMEDIATE")', handler)
+        self.assertIn('INSERT INTO vip_period_selections', handler)
+        self.assertIn("db.commit()", handler)
+        self.assertIn('context.user_data.pop("_vip_series_staging", None)', handler)
+
+    def test_vip_quota_report_includes_used_and_remaining_counts(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn("مجموع انتخاب‌های این اشتراک", source)
+        self.assertIn("انتخاب باقی‌مانده", source)
+        self.assertIn("سهمیه این اشتراک", source)
+
+    def test_vip_series_selection_numbers_are_global_across_pages(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn("used + index + 1", source)
+        self.assertIn("selected_order = {int(item[\"series_id\"]): index + 1", source)
+
+
 if __name__ == "__main__":
     unittest.main()

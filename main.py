@@ -3629,6 +3629,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "manage_inactive", "manage_delete", "manage_subscriptions",
         "archive_admin", "archive_movies", "archive_series", "archive_search", "series_upload_review",
         "series_status_review", "teaser_series", "episode_renumber_menu", "add_series_new",
+        "archive_search_results",
         "catalog_report", "reports", "customers", "customer_lookup", "orders", "receipt_archive", "dashboard",
         "prices", "product_prices", "failed_deliveries", "add_series",
         "add_episode", "manualsub", "finish_price_selection",
@@ -4432,6 +4433,22 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["admin_state"] = "archive_search"
         await q.message.reply_text("نام کامل یا بخشی از نام سریال را ارسال کنید.",
                                    reply_markup=persistent_back_only_keyboard())
+        return
+
+    if action == "archive_search_results":
+        if not is_admin(uid): return
+        search_term = str(context.user_data.get("archive_search_term") or "").strip()
+        rows = db.execute(
+            "SELECT id,name,category,price,active FROM products "
+            "WHERE category='series' AND deleted_at IS NULL AND name LIKE ? "
+            "ORDER BY id DESC LIMIT 40",
+            (f"%{search_term}%",),
+        ).fetchall() if search_term else []
+        buttons = [[f"📺 #{row['id']} | {row['name'][:32]} | {'فعال' if row['active'] else 'غیرفعال'}"]
+                   for row in rows]
+        result_text = (f"نتایج جست‌وجو برای «{search_term}»:\nبرای بازکردن مورد، دکمه پایین را بزنید."
+                       if rows else f"موردی با نام «{search_term or '---'}» پیدا نشد.")
+        await q.message.reply_text(result_text, reply_markup=archive_reply_keyboard(buttons))
         return
 
     if action.startswith("archive_dups_confirm_"):
@@ -6291,13 +6308,11 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if state == "archive_search":
         if len(text_value) < 2:
             await update.message.reply_text("برای جست‌وجو حداقل دو نویسه بفرستید."); return
-        rows = db.execute("SELECT id,name,category,price,active FROM products WHERE category='series' AND deleted_at IS NULL AND name LIKE ? ORDER BY id DESC LIMIT 40", (f"%{text_value}%",)).fetchall()
+        context.user_data["archive_search_term"] = text_value
         context.user_data.pop("admin_state", None)
-        if not rows:
-            await update.message.reply_text("موردی با این نام پیدا نشد.", reply_markup=persistent_admin_keyboard("content")); return
-        buttons = [[f"📺 #{r['id']} | {r['name'][:32]} | {'فعال' if r['active'] else 'غیرفعال'}"] for r in rows]
-        await update.message.reply_text(f"نتایج جست‌وجو برای «{text_value}»:\nبرای بازکردن مورد، دکمه پایین را بزنید.",
-            reply_markup=archive_reply_keyboard(buttons)); return
+        context.user_data["current_page"] = "archive_search_results"
+        await dispatch_bottom_action(update, context, "archive_search_results")
+        return
 
     if state in ("archive_edit_name", "archive_edit_price"):
         pid = int(context.user_data.get("archive_product_id", 0))
@@ -6325,7 +6340,12 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context.user_data.pop("archive_return_series_id", None)
             await update.message.reply_text(f"✅ نام محتوا به «{text_value}» تغییر کرد.")
             if return_series_id:
-                await dispatch_bottom_action(update, context, f"archive_open_{return_series_id}")
+                target_page = f"archive_open_{return_series_id}"
+                history_stack = context.user_data.setdefault("nav_history", [])
+                if history_stack and history_stack[-1] == target_page:
+                    history_stack.pop()
+                context.user_data["current_page"] = target_page
+                await dispatch_bottom_action(update, context, target_page)
             else:
                 await update.message.reply_text(
                     "برای بازگشت به آرشیو، از بخش آرشیو سریال‌ها وارد شوید.",

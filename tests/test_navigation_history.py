@@ -79,6 +79,8 @@ class NavigationHistoryTests(unittest.TestCase):
         self.assertIn("finish_price_selection", routes["nav_actions"])
         # Selecting multiple rows is an in-place operation, not a new page.
         self.assertNotIn("selectprice_", routes["nav_prefixes"])
+        # Opening a batch queue is a child of the selected-series prompt.
+        self.assertTrue({"episode_batch_count_", "episode_batch_resume_"} <= set(routes["nav_prefixes"]))
 
     def test_back_from_price_prompt_preserves_multi_select_choices(self):
         source = SOURCE.read_text(encoding="utf-8")

@@ -1970,6 +1970,13 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
     # Legacy series with no explicit status are never auto-entitled by inference.
     parent_for_status = (db.execute("SELECT id FROM products WHERE id=? AND category='series'", (published["parent_id"],)).fetchone()
                          if published["category"] == "episode" else published)
+    # A newly published episode proves that an unclassified legacy series is
+    # ongoing now. Classify it before eligibility checks so active VIP users
+    # can earn the whole series and receive a backfill from episode one.
+    # Explicitly completed series are never reopened by this inference.
+    if (published["category"] == "episode" and parent_for_status
+            and get_series_status(int(parent_for_status["id"])) is None):
+        reopen_series(int(parent_for_status["id"]))
     explicit_ongoing = bool(parent_for_status and get_series_status(int(parent_for_status["id"])) == "ongoing")
     published_at = parse_date(published["published_at"]) if published["published_at"] else now()
     if published["category"] == "episode":

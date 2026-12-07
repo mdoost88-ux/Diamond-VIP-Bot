@@ -19,7 +19,10 @@ def navigation_assignments():
                 if isinstance(target, ast.Name) and target.id in {
                     "nav_prefixes", "nav_actions", "root_menu_actions"
                 }:
-                    found[target.id] = ast.literal_eval(node.value)
+                    if isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name) and node.value.func.id == "set":
+                        found[target.id] = set()
+                    else:
+                        found[target.id] = ast.literal_eval(node.value)
     return found
 
 
@@ -35,7 +38,7 @@ class NavigationHistoryTests(unittest.TestCase):
             "episode_renumber_menu", "series_status_review", "teaser_series", "add_series_new"
         } <= routes["nav_actions"])
         self.assertTrue({
-            "episode_renumber_series_", "episode_renumber_pick_", "teaser_build_"
+            "episode_renumber_series_", "episode_renumber_pick_", "teaser_build_", "choose_series_"
         } <= routes["nav_prefixes"])
 
     def test_receipt_filter_prompts_are_history_pages_but_clear_is_not(self):

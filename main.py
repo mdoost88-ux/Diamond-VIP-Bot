@@ -1742,6 +1742,15 @@ def vip_selected_series(user_id, at_time=None):
     return {int(r["series_id"]) for r in db.execute("SELECT series_id FROM vip_period_selections WHERE period_id=?", (int(period["id"]),)).fetchall()}
 
 
+def vip_previously_selected_series(user_id, current_period_id):
+    """Return series selected in an earlier VIP period, excluding this period."""
+    rows = db.execute(
+        "SELECT DISTINCT series_id FROM vip_period_selections WHERE user_id=? AND period_id<>?",
+        (int(user_id), int(current_period_id))
+    ).fetchall()
+    return {int(row["series_id"]) for row in rows}
+
+
 def vip_series_is_selected(user_id, series_id, at_time=None):
     period = current_vip_period(user_id, at_time)
     if not period: return False
@@ -1780,6 +1789,7 @@ async def show_vip_series_choices(bot, user_id, message=None, notice=None, user_
     ).fetchall()
     selected_order = {int(item["series_id"]): index + 1 for index, item in enumerate(persisted_rows)}
     selected = set(selected_order)
+    previous_selected = vip_previously_selected_series(user_id, period_id)
     quota_total = int(period["quota_total"])
     used = len(selected)
     quota = max(0, quota_total - used)
@@ -1813,13 +1823,16 @@ async def show_vip_series_choices(bot, user_id, message=None, notice=None, user_
     for row in visible_rows:
         sid = int(row["id"])
         if sid in selected_order:
-            mark = f"【{selected_order[sid]}】"
-            suffix = " ✓"
+            mark = f"🟦【{selected_order[sid]}】"
+            suffix = " ✓ ثبت‌شده"
         elif sid in staged_order:
-            mark = f"【{staged_order[sid]}】"
-            suffix = " ✓"
+            mark = f"🟩【{staged_order[sid]}】"
+            suffix = " ✓ در انتظار تأیید"
+        elif sid in previous_selected:
+            mark = "🟨【↻】"
+            suffix = " قبلاً در اشتراک قبلی انتخاب شده"
         else:
-            mark = "【□】"
+            mark = "⬜【□】"
             suffix = ""
         callback = f"vip_toggle_{sid}"
         buttons.append([InlineKeyboardButton(f"{mark} {row['name'][:38]}{suffix}", callback_data=callback)])
@@ -1843,7 +1856,9 @@ async def show_vip_series_choices(bot, user_id, message=None, notice=None, user_
         f"سهمیه این اشتراک: {quota_total} | ثبت نهایی: {used} | باقی‌مانده: {quota}\n"
         f"انتخاب‌های در انتظار تأیید: {len(staged_ids)}"
         f" | پس از تأیید باقی‌مانده: {max(0, quota-len(staged_ids))}\n"
-        "برای انتخاب، روی نام سریال بزنید؛ شماره انتخاب در مربع کنار نام قرار می‌گیرد. "
+        "برای انتخاب، روی نام سریال بزنید؛ شماره هر انتخاب در مربع کنار نام قرار می‌گیرد. "
+        "🟦 ثبت‌شده در این اشتراک | 🟩 انتخاب موقت | 🟨 انتخاب‌شده در اشتراک قبلی | ⬜ انتخاب‌نشده. "
+        "سریال زرد را می‌توانید دوباره انتخاب کنید؛ هر انتخاب مجدد یک سهمیه از اشتراک فعلی مصرف می‌کند. "
         "انتخاب‌ها تا زمان تأیید نهایی قطعی نمی‌شوند.\n"
         "پس از تأیید، قسمت‌های موجود از قسمت اول و قسمت‌های آینده همان سریال در دسترس خواهند بود."
     )

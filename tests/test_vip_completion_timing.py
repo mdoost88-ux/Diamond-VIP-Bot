@@ -63,35 +63,62 @@ class VipCompletionTimingTests(unittest.TestCase):
 
 
 class CompletedSeriesBackfillTests(unittest.IsolatedAsyncioTestCase):
-    async def test_only_users_with_completion_after_period_start_are_backfilled(self):
-        class Result:
-            def __init__(self, row=None):
-                self.row = row
-
-            def fetchone(self):
-                return self.row
-
-            def fetchall(self):
-                return self.row or []
-
-        class FakeDB:
-            def __init__(self):
-                self.inserts = []
-
-            def execute(self, query, params=()):
-                if query.startswith("SELECT * FROM products"):
-                    return Result({"id": 7, "name": "Test series", "category": "series"})
-                if query.startswith("SELECT completed_at FROM series_completion"):
-                    return Result({"completed_at": "2026-12-08T11:00:00+00:00"})
-                if query.startswith("SELECT DISTINCT p.user_id FROM vip_subscription_periods"):
-                    return Result([{"user_id": 42}, {"user_id": 43}])
-                if query.startswith("INSERT OR IGNORE INTO vip_deliveries"):
-                    self.inserts.append(params)
-                    return Result()
-                raise AssertionError(f"Unexpected SQL: {query}")
-
-            def commit(self):
-                pass
+    async def test_backfill_includes_historical_periods_but_respects_period_and_review_bounds(self):
+        db = sqlite3.connect(":memory:")
+        db.row_factory = sqlite3.Row
+        db.executescript("""
+            CREATE TABLE products (
+                id INTEGER PRIMARY KEY, name TEXT, category TEXT,
+                active INTEGER, deleted_at TEXT
+            );
+            CREATE TABLE series_completion (
+                series_id INTEGER PRIMARY KEY, completed_at TEXT
+            );
+            CREATE TABLE vip_subscription_periods (
+                id INTEGER PRIMARY KEY, user_id INTEGER, start_date TEXT,
+                end_date TEXT, quota_total INTEGER, created_at TEXT, source TEXT
+            );
+            CREATE TABLE vip_migration_review (
+                user_id INTEGER PRIMARY KEY, blocks_access INTEGER, resolved_at TEXT
+            );
+            CREATE TABLE subscriptions (
+                user_id INTEGER PRIMARY KEY, start_date TEXT, end_date TEXT, status TEXT
+            );
+            CREATE TABLE vip_deliveries (
+                user_id INTEGER, product_id INTEGER, status TEXT, created_at TEXT
+            );
+        """)
+        completion = "2026-12-08T11:00:00+00:00"
+        db.execute("INSERT INTO products VALUES(7,'Test series','series',1,NULL)")
+        db.execute("INSERT INTO series_completion VALUES(7,?)", (completion,))
+        # Historical period covers completion although aggregate subscription is now expired.
+        db.execute(
+            "INSERT INTO vip_subscription_periods VALUES(1,42,'2026-12-08T10:00:00+00:00',?,3,?,'purchase')",
+            ( "2026-12-08T12:00:00+00:00", completion )
+        )
+        db.execute(
+            "INSERT INTO subscriptions VALUES(42,'2026-12-08T10:00:00+00:00','2026-12-08T12:00:00+00:00','expired')"
+        )
+        # A different period has already ended and must not qualify.
+        db.execute(
+            "INSERT INTO vip_subscription_periods VALUES(2,43,'2026-12-08T08:00:00+00:00','2026-12-08T10:59:59+00:00',3,?,'purchase')",
+            (completion,)
+        )
+        db.execute(
+            "INSERT INTO subscriptions VALUES(43,'2026-12-08T08:00:00+00:00','2026-12-08T10:59:59+00:00','expired')"
+        )
+        # Legacy account without a period ledger is checked against its active dates.
+        db.execute(
+            "INSERT INTO subscriptions VALUES(44,'2026-12-08T10:00:00+00:00','2026-12-08T12:00:00+00:00','active')"
+        )
+        # An unresolved legacy migration review must block the backfill.
+        db.execute(
+            "INSERT INTO vip_subscription_periods VALUES(3,45,'2026-12-08T10:00:00+00:00','2026-12-08T12:00:00+00:00',3,?,'purchase')",
+            (completion,)
+        )
+        db.execute("INSERT INTO subscriptions VALUES(45,'2026-12-08T10:00:00+00:00','2026-12-08T12:00:00+00:00','active')")
+        db.execute("INSERT INTO vip_migration_review VALUES(45,1,NULL)")
+        db.commit()
 
         tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
         node = next(
@@ -99,7 +126,6 @@ class CompletedSeriesBackfillTests(unittest.IsolatedAsyncioTestCase):
             if isinstance(item, ast.AsyncFunctionDef)
             and item.name == "deliver_completed_series_to_active_vips"
         )
-        db = FakeDB()
         progress = []
         deliveries = []
 
@@ -110,23 +136,26 @@ class CompletedSeriesBackfillTests(unittest.IsolatedAsyncioTestCase):
         namespace = {
             "db": db,
             "parse_date": datetime.fromisoformat,
+            "stamp": lambda value=None: (value or datetime.fromisoformat(completion)).isoformat(),
             "has_purchase_access": lambda user_id, product: False,
             "is_subscription_suspended": lambda user_id: False,
-            "vip_series_auto_eligible": lambda user_id, series_id, at_time: user_id == 42,
+            "vip_series_auto_eligible": lambda user_id, series_id, at_time: user_id in (42, 44),
             "record_vip_series_start": lambda user_id, series_id, at_time=None: (
                 progress.append((user_id, series_id, at_time)) or True
             ),
-            "stamp": lambda value=None: value.isoformat(),
             "process_vip_delivery": process,
         }
         exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), namespace)
-        result = await namespace["deliver_completed_series_to_active_vips"](object(), 7)
-
-        self.assertEqual(result, (1, 0))
-        self.assertEqual(deliveries, [(42, 7)])
-        self.assertEqual([row[0] for row in progress], [42])
-        self.assertEqual(len(db.inserts), 1)
-
+        try:
+            result = await namespace["deliver_completed_series_to_active_vips"](object(), 7)
+            self.assertEqual(result, (2, 0))
+            self.assertEqual(deliveries, [(42, 7), (44, 7)])
+            self.assertEqual([row[0] for row in progress], [42, 44])
+            self.assertEqual(
+                db.execute("SELECT COUNT(*) FROM vip_deliveries").fetchone()[0], 2
+            )
+        finally:
+            db.close()
 
 
 class VipAccessTimingGateTests(unittest.TestCase):

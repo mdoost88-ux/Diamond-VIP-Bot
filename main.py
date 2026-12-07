@@ -3685,6 +3685,18 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # are part of that same page, not child pages with another Back step.
         context.user_data["nav_history"] = ["home"]
         context.user_data["current_page"] = "admin"
+    elif action == "series":
+        # The customer series catalog is a root destination. "Back to series"
+        # from a product/episode page must not push that page onto the stack,
+        # or the next Back would reopen the page the user just left.
+        context.user_data["nav_history"] = ["home"]
+        context.user_data["current_page"] = "series"
+    elif action == "archive_series" and is_admin(uid):
+        # The archive is a nested admin root. A return-to-archive link from
+        # review/teaser pages must not create a loop back to the page just left.
+        parent_page = "archive_admin" if context.user_data.get("current_page") == "archive_admin" else "admin"
+        context.user_data["nav_history"] = [parent_page]
+        context.user_data["current_page"] = "archive_series"
     elif action == "archive_admin" and is_admin(uid):
         # Archive management is a nested root inside Admin; its Back destination
         # is always the Admin panel, not an arbitrary archive detail screen.

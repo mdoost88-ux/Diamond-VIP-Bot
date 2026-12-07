@@ -48,6 +48,14 @@ class IranLocalJalaliDateTests(unittest.TestCase):
             "۱۴۰۵/۰۱/۰۱ ۰۰:۳۰",
         )
 
+
+    def test_naive_datetime_is_interpreted_as_utc(self):
+        f = load_formatters()
+        self.assertEqual(
+            f["format_jalali_datetime"](datetime(2026, 3, 20, 21, 0, 0)),
+            "۱۴۰۵/۰۱/۰۱ ۰۰:۳۰",
+        )
+
     def test_existing_iran_offset_is_not_applied_twice(self):
         f = load_formatters()
         self.assertEqual(

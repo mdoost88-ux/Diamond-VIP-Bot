@@ -768,8 +768,8 @@ def is_admin(user_id):
     return user_id == ADMIN_ID
 
 
-def clear_transient_flow_state(context):
-    """Clear an unfinished form without destroying the user's navigation path."""
+def clear_transient_flow_state(context, preserve_keys=()):
+    """Clear an unfinished form without destroying navigation or preserved selections."""
     transient_keys = (
         "admin_state", "new_kind", "new_product_name", "bulk_category",
         "price_selection", "price_category", "pending_price_ids",
@@ -780,8 +780,10 @@ def clear_transient_flow_state(context):
         "episode_batch_collect", "episode_batch_state", "episode_batch_edit_index", "episode_batch_edit_name_index",
         "pending_single_episode", "new_series_episode_count", "series_flow_chat_id", "series_flow_message_id",
     )
+    preserved = set(preserve_keys or ())
     for key in transient_keys:
-        context.user_data.pop(key, None)
+        if key not in preserved:
+            context.user_data.pop(key, None)
 
 
 async def update_series_flow_prompt(update, context, text_value, reply_markup=None):
@@ -1094,7 +1096,11 @@ async def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYP
                   "manage_inactive", "manage_delete", "manage_subscriptions",
                   "add_series", "add_episode", "manualsub", "prices", "product_prices",
                   "reports", "customers", "customer_lookup", "orders", "receipt_archive", "dashboard", "catalog_report", "failed_deliveries"):
-        clear_transient_flow_state(context)
+        preserve = ()
+        if action == "back" and context.user_data.get("current_page") == "finish_price_selection":
+            # Back from price entry/confirmation returns to multi-select with prior choices intact.
+            preserve = ("price_selection", "price_category")
+        clear_transient_flow_state(context, preserve_keys=preserve)
     if action == "admin" and not is_admin(update.effective_user.id):
         await update.message.reply_text("⛔ دسترسی به پنل مدیریت ندارید.")
         return
@@ -3622,6 +3628,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "pickprice_", "episodes_", "product_", "plan_",
         "episode_renumber_series_", "episode_renumber_pick_", "teaser_build_", "choose_series_",
         "episode_page_", "orders_page_", "receipt_page_",
+        "seriesprice_", "pickprice_", "bulkprice_",
     )
     nav_actions = {
         "home", "series", "movies", "vip", "my_subscription",

@@ -1580,12 +1580,20 @@ async def show_vip_series_choices(bot, user_id, message=None, notice=None):
         return
     rows = db.execute("SELECT id,name FROM products WHERE category='series' AND active=1 AND deleted_at IS NULL ORDER BY name COLLATE NOCASE").fetchall()
     quota = vip_selection_quota(user_id)
-    selected = vip_selected_series(user_id)
+    selected_rows = db.execute(
+        "SELECT series_id FROM vip_period_selections WHERE period_id=? ORDER BY selected_at,rowid",
+        (int(current_vip_period(user_id)["id"]),)
+    ).fetchall()
+    selected_order = {int(item["series_id"]): index + 1 for index, item in enumerate(selected_rows)}
+    selected = set(selected_order)
     buttons = []
     for row in rows:
         sid = int(row["id"])
-        mark = "✅ " if sid in selected else "➕ "
-        buttons.append([InlineKeyboardButton(mark + row["name"][:48], callback_data=f"vip_pick_{sid}")])
+        if sid in selected_order:
+            mark = f"【{selected_order[sid]}】 "
+        else:
+            mark = "▫️ "
+        buttons.append([InlineKeyboardButton(mark + row["name"][:42], callback_data=f"vip_pick_{sid}")])
     text = (f"📚 انتخاب سریال‌های VIP\nسهمیه باقی‌مانده: {quota} عنوان | انتخاب‌شده: {len(selected)}\n"
             "با انتخاب هر عنوان، یک سهمیه همان اشتراک مصرف می‌شود و انتخاب قابل تغییر نیست.\n"
             "قسمت‌های فعلی از قسمت اول و قسمت‌های بعدی تا پایان همان سریال در دسترس می‌مانند، حتی اگر اشتراک منقضی شود.")
@@ -1796,24 +1804,33 @@ async def process_vip_delivery(context, user_id, product_id, allow_retry=True):
 
 
 async def deliver_catalog_to_vip(context, user_id):
-    """Show the catalog for explicit quota-based selection on every VIP plan."""
+    """Show all series for quota selection and backfill only ongoing series.
+
+    Completed archive titles remain selection-only unless they were published
+    during this subscription. Any unfinished series already in progress when
+    the subscription starts is earned and delivered from episode one.
+    """
     if not subscription_is_valid(user_id, now()):
         return 0, 0
-    if vip_catalog_requires_selection():
-        await show_vip_series_choices(context.bot, user_id)
-        return 0, 0
-    catalog = db.execute("""SELECT p.* FROM products p WHERE p.active=1 AND p.deleted_at IS NULL
-        AND p.category='series' AND EXISTS (SELECT 1 FROM products e WHERE e.parent_id=p.id
-        AND e.category='episode' AND e.active=1 AND e.deleted_at IS NULL AND e.file_id IS NOT NULL)
-        ORDER BY p.id""").fetchall()
+    await show_vip_series_choices(context.bot, user_id)
+    ongoing = db.execute("""SELECT s.* FROM products s
+        WHERE s.category='series' AND s.active=1 AND s.deleted_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM series_completion c WHERE c.series_id=s.id)
+          AND EXISTS (SELECT 1 FROM products e WHERE e.parent_id=s.id
+              AND e.category='episode' AND e.active=1 AND e.deleted_at IS NULL
+              AND e.file_id IS NOT NULL)
+        ORDER BY s.id""").fetchall()
     sent = failed = 0
-    for product in catalog:
+    for product in ongoing:
         if not subscription_is_valid(user_id, now()):
             break
-        db.execute("INSERT OR IGNORE INTO vip_deliveries(user_id,product_id,status,created_at) VALUES(?,?,'pending',?)",
-                   (user_id, product["id"], stamp()))
+        # The ongoing series is earned independently of the monthly selections.
+        record_vip_series_start(user_id, int(product["id"]), at_time=now())
+        db.execute("""INSERT OR IGNORE INTO vip_deliveries
+            (user_id,product_id,status,created_at) VALUES(?,?,'pending',?)""",
+            (int(user_id), int(product["id"]), stamp()))
         db.commit()
-        result = await process_vip_delivery(context, user_id, product["id"])
+        result = await process_vip_delivery(context, int(user_id), int(product["id"]))
         sent += result == "sent"
         failed += result == "failed"
     return sent, failed
@@ -1907,6 +1924,19 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
                     (user_id, int(published["id"]), stamp())
                 )
                 db.commit()
+            continue
+        # The first qualifying episode of an older ongoing series earns the
+        # whole series: backfill every available episode from episode one,
+        # then future episodes continue through the post-expiry grace ledger.
+        if published["category"] == "episode" and earned_in_period and not grace_entitled:
+            record_vip_series_start(user_id, product["id"], published["id"], at_time=published_at)
+            db.execute("""INSERT OR IGNORE INTO vip_deliveries
+                (user_id,product_id,status,created_at) VALUES(?,?,'pending',?)""",
+                (int(user_id), int(product["id"]), stamp(published_at)))
+            db.commit()
+            result = await process_vip_delivery(context, int(user_id), int(product["id"]))
+            sent += result == "sent"
+            failed += result == "failed"
             continue
         if earned_in_period:
             record_vip_series_start(user_id, product["id"],

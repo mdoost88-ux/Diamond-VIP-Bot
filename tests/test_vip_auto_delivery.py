@@ -72,6 +72,18 @@ class ExplicitSeriesStatusTests(unittest.TestCase):
         self.assertIn("st.status='ongoing'", sql)
         self.assertIn("JOIN series_status", sql)
 
+    def test_new_episode_classifies_unknown_legacy_series_as_ongoing(self):
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "deliver_new_content_to_active_vips"
+        )
+        source = ast.get_source_segment(SOURCE.read_text(encoding="utf-8"), function)
+        self.assertIn('published["category"] == "episode"', source)
+        self.assertIn('get_series_status(int(parent_for_status["id"])) is None', source)
+        self.assertIn('reopen_series(int(parent_for_status["id"]))', source)
+        self.assertIn("Explicitly completed series are never reopened", source)
+
     def test_legacy_review_queue_excludes_classified_series(self):
         tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
         function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "unknown_series_for_review")

@@ -667,12 +667,9 @@ for _sel in db.execute(
                 "AND start_date<=? AND end_date>? ORDER BY start_date DESC,id DESC LIMIT 1",
                 (int(_sel["user_id"]), _sel["selected_at"], _sel["selected_at"])
             ).fetchone()
-        if not _legacy_period:
-            _legacy_period = db.execute(
-                "SELECT id FROM vip_subscription_periods WHERE user_id=? "
-                "ORDER BY start_date DESC,id DESC LIMIT 1",
-                (int(_sel["user_id"]),)
-            ).fetchone()
+        # If neither the recorded subscription end nor selected_at identifies
+        # a period, leave this legacy selection unassigned. Never charge quota
+        # against an unrelated (usually newest) subscription period.
         if _legacy_period:
             _period_id = int(_legacy_period["id"])
             db.execute("UPDATE vip_series_selections SET period_id=? WHERE id=?",

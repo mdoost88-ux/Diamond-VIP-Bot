@@ -2699,12 +2699,12 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # If Telegram refuses an inline edit, show the confirmation as a reply instead.
     if action.startswith("receipt_delete_") and not action.startswith("receipt_delete_confirm_"):
         if not is_admin(uid):
-            await raw_q.answer("فقط مدیر مجاز است.", show_alert=True)
+            await raw_q.message.reply_text("فقط مدیر مجاز است.")
             return
         try:
             oid = int(action.rsplit("_", 1)[1])
         except (ValueError, IndexError):
-            await raw_q.answer("شناسه سفارش نامعتبر است.", show_alert=True)
+            await raw_q.message.reply_text("شناسه سفارش نامعتبر است.")
             return
         row = db.execute("SELECT id,user_id,amount,status FROM orders WHERE id=?", (oid,)).fetchone()
         receipt_row = db.execute("SELECT order_id,user_id,amount,status FROM payment_receipts WHERE order_id=?", (oid,)).fetchone()
@@ -3228,17 +3228,13 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     "فایل‌های باقی‌مانده را هر زمان آماده شد ارسال کنید.\n\n" + queue_text,
                     reply_markup=queue_markup,
                 )
-            except Exception:
-                await q.message.reply_text(final_text + "\n\n" + queue_text, reply_markup=queue_markup)
+            except Exception as exc:
+                log.exception("Could not update the original episode batch report; duplicate message suppressed")
         else:
             try:
                 await raw_q.message.edit_text(final_text)
             except Exception as exc:
-                log.warning("Could not update bulk episode final summary in place: %s", exc)
-                try:
-                    await q.message.reply_text(final_text)
-                except Exception:
-                    log.exception("Could not send bulk episode final summary")
+                log.exception("Could not update original bulk episode final summary; duplicate message suppressed")
         return
 
     # Navigation history stores only page-level actions, never payment/admin mutations.

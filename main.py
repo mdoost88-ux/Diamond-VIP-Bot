@@ -4485,14 +4485,21 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
             max_number = max(numbered.keys(), default=0)
             # Show files received by an in-progress batch directly in the series
-            # archive as temporary episode slots. They remain non-public and are
-            # not inserted into products until the admin confirms the preview.
+            # archive as temporary episode slots. Files already saved as inactive
+            # pending products are excluded here to avoid showing the same upload twice.
             pending_rows = db.execute(
                 """SELECT s.id AS session_id,i.file_name,i.file_id,i.file_type,
                           i.source_chat_id,i.source_message_id
                    FROM episode_batch_sessions s
                    JOIN episode_batch_items i ON i.session_id=s.id
                    WHERE s.parent_id=? AND s.status='collecting'
+                     AND NOT EXISTS (
+                         SELECT 1 FROM products p
+                         WHERE p.parent_id=s.parent_id AND p.category='episode'
+                           AND p.deleted_at IS NULL
+                           AND p.source_chat_id=i.source_chat_id
+                           AND p.source_message_id=i.source_message_id
+                     )
                    ORDER BY s.id,i.source_message_id""",
                 (pid,)
             ).fetchall()

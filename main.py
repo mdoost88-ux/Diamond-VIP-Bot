@@ -3120,9 +3120,21 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         received = len(collecting.get("items", []))
         if not received:
+            session_id = collecting.get("session_id")
+            if session_id:
+                db.execute(
+                    "UPDATE episode_batch_sessions SET status='cancelled',updated_at=? WHERE id=? AND status='collecting'",
+                    (stamp(), int(session_id))
+                )
+                db.commit()
             context.user_data.pop("episode_batch_collect", None)
             context.user_data.pop("admin_state", None)
-            await q.message.reply_text("همه جایگاه‌های در انتظار لغو شد؛ هیچ فایلی ثبت یا از آرشیو حذف نشد.")
+            await _edit_episode_batch_status(
+                context.bot, collecting, q.message.chat_id,
+                "✅ صف خالی لغو شد؛ هیچ فایلی ثبت یا از آرشیو حذف نشد.",
+                TelegramInlineKeyboardMarkup([[InlineKeyboardButton("🗃 بازگشت به آرشیو سریال‌ها", callback_data="archive_series")],
+                                              [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")]])
+            )
             return
         collecting["expected_count"] = received
         if collecting.get("session_id"):
@@ -4464,8 +4476,29 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     numbered.setdefault(number, []).append(ep)
 
             max_number = max(numbered.keys(), default=0)
+            # Show files received by an in-progress batch directly in the series
+            # archive as temporary episode slots. They remain non-public and are
+            # not inserted into products until the admin confirms the preview.
+            pending_rows = db.execute(
+                """SELECT s.id AS session_id,i.file_name,i.file_id,i.file_type,
+                          i.source_chat_id,i.source_message_id
+                   FROM episode_batch_sessions s
+                   JOIN episode_batch_items i ON i.session_id=s.id
+                   WHERE s.parent_id=? AND s.status='collecting'
+                   ORDER BY s.id,i.source_message_id""",
+                (pid,)
+            ).fetchall()
+            pending_by_number = {}
+            occupied_for_pending = set(numbered.keys())
+            for pending in pending_rows:
+                suggested = _episode_filename_number(pending["file_name"])
+                if suggested < 1 or suggested in occupied_for_pending or suggested in pending_by_number:
+                    suggested = max(occupied_for_pending | set(pending_by_number.keys()), default=0) + 1
+                    while suggested in occupied_for_pending or suggested in pending_by_number:
+                        suggested += 1
+                pending_by_number.setdefault(suggested, []).append(pending)
             planned_count = max(0, int(product["planned_episode_count"] or 0))
-            expected_max = max(max_number, planned_count)
+            expected_max = max(max_number, planned_count, max(pending_by_number.keys(), default=0))
             episode_page_size = 10
             # Include the planned tail as explicit empty upload slots, even when
             # no file has yet been uploaded for the final expected episode numbers.
@@ -4473,10 +4506,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             episode_page = min(episode_page, page_count - 1)
             first_number = episode_page * episode_page_size + 1
             last_number = min(expected_max, first_number + episode_page_size - 1)
-            missing_numbers = [n for n in range(1, expected_max + 1) if n not in numbered]
+            missing_numbers = [n for n in range(1, expected_max + 1) if n not in numbered and n not in pending_by_number]
             lines.extend([
                 "",
-                f"تعداد قسمت برنامه‌ریزی‌شده: {planned_count or 'ثبت نشده'} | فایل‌های ثبت‌شده: {total_eps} | بیشترین شماره موجود: {max_number or '—'}",
+                f"تعداد قسمت برنامه‌ریزی‌شده: {planned_count or 'ثبت نشده'} | فایل‌های ثبت‌شده: {total_eps} | فایل‌های موقت در صف: {len(pending_rows)}",
                 f"شماره‌های خالی در بازه برنامه‌ریزی‌شده/ثبت‌شده: {len(missing_numbers)}",
                 f"جدول قسمت‌ها | صفحه {episode_page + 1} از {page_count}",
                 "شماره | وضعیت | نام اصلی فایل"
@@ -4485,12 +4518,18 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if expected_max:
                 for number in range(first_number, last_number + 1):
                     rows_for_number = numbered.get(number, [])
-                    if not rows_for_number:
+                    pending_for_number = pending_by_number.get(number, [])
+                    if not rows_for_number and not pending_for_number:
                         lines.append(f"❌ قسمت {number:02d} | مفقود — باید فایل این شماره آپلود شود")
                         inline_rows.append([InlineKeyboardButton(
                             f"➕ آپلود قسمت {number:02d}", callback_data=f"choose_series_{pid}"
                         )])
                         continue
+                    for pending in pending_for_number:
+                        pending_name = pending["file_name"] or f"فایل تلگرام #{pending['source_message_id']}"
+                        if len(pending_name) > 120:
+                            pending_name = pending_name[:117] + "…"
+                        lines.append(f"⏳ قسمت {number:02d} | دریافت‌شده، در انتظار تأیید نهایی | {pending_name}")
                     for ep in rows_for_number:
                         epid = int(ep["id"])
                         ep_status = "فایل موجود" if ep["file_id"] else "رکورد بدون فایل"

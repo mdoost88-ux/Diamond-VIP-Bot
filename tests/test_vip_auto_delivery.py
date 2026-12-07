@@ -68,14 +68,14 @@ class ExplicitSeriesStatusTests(unittest.TestCase):
     def test_vip_catalog_backfill_requires_explicit_ongoing_status(self):
         tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
         function = next(node for node in tree.body if isinstance(node, ast.AsyncFunctionDef) and node.name == "deliver_catalog_to_vip")
-        sql = " ".join(node.value.value for node in ast.walk(function) if isinstance(node, ast.Constant) and isinstance(node.value, str) and "series_status" in node.value)
+        sql = " ".join(node.value for node in ast.walk(function) if isinstance(node, ast.Constant) and isinstance(node.value, str) and "series_status" in node.value)
         self.assertIn("st.status='ongoing'", sql)
         self.assertIn("JOIN series_status", sql)
 
     def test_legacy_review_queue_excludes_classified_series(self):
         tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
         function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "unknown_series_for_review")
-        sql = " ".join(node.value.value for node in ast.walk(function) if isinstance(node, ast.Constant) and isinstance(node.value, str))
+        sql = " ".join(node.value for node in ast.walk(function) if isinstance(node, ast.Constant) and isinstance(node.value, str))
         self.assertIn("NOT EXISTS (SELECT 1 FROM series_status", sql)
         self.assertIn("series_completion", sql)
 

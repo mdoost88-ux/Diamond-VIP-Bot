@@ -227,10 +227,8 @@ class EpisodeBatchArchiveRegressionTests(unittest.TestCase):
         self.assertIn("pending_by_number.setdefault(suggested, []).append(pending)", source)
         self.assertIn("if not suggested or suggested < 1 or suggested in occupied_for_pending", source)
         self.assertIn("دریافت‌شده، در انتظار تأیید نهایی", source)
-        # Temporary rows are not made public products before admin confirmation.
-        self.assertIn("تا زمان پایان دریافت", source) if "تا زمان پایان دریافت" in source else self.assertIn(
-            "not inserted into products until the admin confirms the preview", source
-        )
+        # Already-persisted pending products are not duplicated as temporary rows.
+        self.assertIn("avoid showing the same upload twice", source)
 
 
 

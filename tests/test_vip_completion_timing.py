@@ -159,7 +159,7 @@ class CompletedSeriesBackfillTests(unittest.IsolatedAsyncioTestCase):
 
 
 class VipAccessTimingGateTests(unittest.TestCase):
-    def access(self, auto_eligible):
+    def access(self, auto_eligible, migration_blocked=False, grace=False):
         tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
         node = next(
             item for item in tree.body
@@ -169,14 +169,14 @@ class VipAccessTimingGateTests(unittest.TestCase):
         namespace = {
             "is_admin": lambda user_id: False,
             "is_subscription_suspended": lambda user_id: False,
-            "vip_migration_access_blocked": lambda user_id: False,
+            "vip_migration_access_blocked": lambda user_id: migration_blocked,
             "now": lambda: datetime.fromisoformat("2026-12-08T12:00:00+00:00"),
             "subscription_is_valid": lambda user_id, at_time=None: True,
             "vip_series_is_selected": lambda user_id, series_id, at_time=None: False,
             "vip_series_earned_in_active_period": lambda user_id, series_id, at_time=None: True,
             "vip_series_auto_eligible": lambda user_id, series_id, at_time=None: auto_eligible,
             "record_vip_series_start": lambda user_id, series_id, at_time=None: recorded.append(series_id),
-            "has_vip_series_grace": lambda user_id, series_id: False,
+            "has_vip_series_grace": lambda user_id, series_id: grace,
         }
         exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), namespace)
         product = {"category": "series", "id": 7, "active": 1, "deleted_at": None}
@@ -194,6 +194,13 @@ class VipAccessTimingGateTests(unittest.TestCase):
         result, recorded = self.access(auto_eligible=True)
         self.assertTrue(result)
         self.assertEqual(recorded, [7])
+
+    def test_unresolved_legacy_review_blocks_even_previously_earned_grace(self):
+        result, recorded = self.access(
+            auto_eligible=False, migration_blocked=True, grace=True
+        )
+        self.assertFalse(result)
+        self.assertEqual(recorded, [])
 
 
 

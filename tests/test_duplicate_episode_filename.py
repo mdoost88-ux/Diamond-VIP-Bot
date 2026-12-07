@@ -52,6 +52,14 @@ class DuplicateEpisodeFilenameTests(unittest.TestCase):
         self.assertEqual(found["id"], 1)
         self.assertEqual(found["active"], 0)
 
+    def test_uses_legacy_episode_name_when_file_name_metadata_is_missing(self):
+        self.db.execute(
+            "INSERT INTO products VALUES(1,10,'episode',NULL,1,'legacy-name.mp4',NULL,1,'f1','u1')")
+        self.db.commit()
+        found = self.helpers["_find_episode_duplicate"](10, "f2", "u2", "legacy-name.mp4")
+        self.assertIsNotNone(found)
+        self.assertEqual(found["id"], 1)
+
     def test_detects_filename_in_an_active_batch_queue(self):
         self.db.execute("INSERT INTO episode_batch_sessions VALUES(3,10,'collecting')")
         self.db.execute(

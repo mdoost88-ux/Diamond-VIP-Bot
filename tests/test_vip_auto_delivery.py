@@ -49,6 +49,62 @@ def load_process_function(namespace):
     exec(compile(ast.Module(body=[function], type_ignores=[]), str(SOURCE), "exec"), namespace)
 
 
+
+def load_function(name, namespace):
+    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+    function = next(
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == name
+    )
+    exec(compile(ast.Module(body=[function], type_ignores=[]), str(SOURCE), "exec"), namespace)
+
+
+class ReviewDB:
+    def __init__(self, row):
+        self.row = row
+        self.statements = []
+
+    def execute(self, sql, args=()):
+        self.statements.append((sql, args))
+        return FakeCursor(one=self.row)
+
+
+class LegacySeriesReviewTests(unittest.TestCase):
+    def test_unknown_legacy_series_is_held_for_admin_review(self):
+        namespace = {"db": ReviewDB({"series_id": 8})}
+        load_function("series_needs_status_review", namespace)
+        self.assertTrue(namespace["series_needs_status_review"](8))
+
+    def test_classified_series_is_not_held_for_admin_review(self):
+        namespace = {"db": ReviewDB(None)}
+        load_function("series_needs_status_review", namespace)
+        self.assertFalse(namespace["series_needs_status_review"](8))
+
+    def test_initial_vip_backfill_excludes_unknown_legacy_series(self):
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "deliver_catalog_to_vip"
+        )
+        sql_literals = [
+            node.value for node in ast.walk(function)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        ]
+        sql = "\\n".join(sql_literals)
+        self.assertIn("series_status_review", sql)
+        self.assertIn("r.status='unknown'", sql)
+
+    def test_auto_delivery_eligibility_is_disabled_for_unknown_legacy_titles(self):
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "deliver_new_content_to_active_vips"
+        )
+        source = ast.get_source_segment(SOURCE.read_text(encoding="utf-8"), function)
+        self.assertIn("legacy_unknown", source)
+        self.assertIn("not legacy_unknown", source)
+
+
 class VipInitialEpisodeDeliveryTests(unittest.TestCase):
     def test_series_entry_sends_already_uploaded_episodes_in_episode_order(self):
         series = {"id": 50, "name": "Test Series", "category": "series"}

@@ -61,5 +61,68 @@ class VipCompletionTimingTests(unittest.TestCase):
         self.assertTrue(helper(42, 7))
 
 
+
+class CompletedSeriesBackfillTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_users_with_completion_after_period_start_are_backfilled(self):
+        class Result:
+            def __init__(self, row=None):
+                self.row = row
+
+            def fetchone(self):
+                return self.row
+
+        class FakeDB:
+            def __init__(self):
+                self.inserts = []
+
+            def execute(self, query, params=()):
+                if query.startswith("SELECT * FROM products"):
+                    return Result({"id": 7, "name": "Test series", "category": "series"})
+                if query.startswith("SELECT completed_at FROM series_completion"):
+                    return Result({"completed_at": "2026-12-08T11:00:00+00:00"})
+                if query.startswith("INSERT OR IGNORE INTO vip_deliveries"):
+                    self.inserts.append(params)
+                    return Result()
+                raise AssertionError(f"Unexpected SQL: {query}")
+
+            def commit(self):
+                pass
+
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        node = next(
+            item for item in tree.body
+            if isinstance(item, ast.AsyncFunctionDef)
+            and item.name == "deliver_completed_series_to_active_vips"
+        )
+        db = FakeDB()
+        progress = []
+        deliveries = []
+
+        async def process(_context, user_id, series_id):
+            deliveries.append((user_id, series_id))
+            return "sent"
+
+        namespace = {
+            "db": db,
+            "parse_date": datetime.fromisoformat,
+            "current_vip_user_ids": lambda at_time: [42, 43],
+            "has_purchase_access": lambda user_id, product: False,
+            "is_subscription_suspended": lambda user_id: False,
+            "vip_series_auto_eligible": lambda user_id, series_id, at_time: user_id == 42,
+            "record_vip_series_start": lambda user_id, series_id, at_time=None: (
+                progress.append((user_id, series_id, at_time)) or True
+            ),
+            "stamp": lambda value=None: value.isoformat(),
+            "process_vip_delivery": process,
+        }
+        exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), namespace)
+        result = await namespace["deliver_completed_series_to_active_vips"](object(), 7)
+
+        self.assertEqual(result, (1, 0))
+        self.assertEqual(deliveries, [(42, 7)])
+        self.assertEqual([row[0] for row in progress], [42])
+        self.assertEqual(len(db.inserts), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2281,7 +2281,8 @@ def _gregorian_to_jalali(gy, gm, gd):
 
 def _as_datetime(value):
     if isinstance(value, datetime):
-        return value
+        # Treat naive timestamps as UTC so display output never depends on the host timezone.
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
     if value is None or str(value).strip() == "":
         return None
     try:

@@ -4245,22 +4245,42 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.message.reply_text("\n".join(lines) + f"\n\nتعداد رکوردهای حذف دائمی: {len(plan)}", reply_markup=InlineKeyboardMarkup(buttons))
         return
 
-    if action == "series_status_review":
+    if action == "series_status_review" or action.startswith("series_status_review_page_"):
         if not is_admin(uid):
             await q.answer("فقط مدیر مجاز است.", show_alert=True)
             return
+        try:
+            page = int(action.rsplit("_", 1)[1]) if action.startswith("series_status_review_page_") else 0
+        except ValueError:
+            page = 0
+        page = max(0, page)
+        page_size = 20
+        total = db.execute(
+            "SELECT COUNT(*) FROM series_status_review r JOIN products s ON s.id=r.series_id "
+            "WHERE r.status='unknown' AND s.deleted_at IS NULL"
+        ).fetchone()[0]
+        total_pages = max(1, (int(total) + page_size - 1) // page_size)
+        page = min(page, total_pages - 1)
         rows = db.execute("""SELECT s.id,s.name,
             (SELECT COUNT(*) FROM products e WHERE e.parent_id=s.id AND e.category='episode'
              AND e.active=1 AND e.deleted_at IS NULL AND e.file_id IS NOT NULL) AS episode_count
             FROM series_status_review r JOIN products s ON s.id=r.series_id
             WHERE r.status='unknown' AND s.deleted_at IS NULL
-            ORDER BY s.name COLLATE NOCASE LIMIT 50""").fetchall()
+            ORDER BY s.name COLLATE NOCASE LIMIT ? OFFSET ?""",
+            (page_size, page * page_size)).fetchall()
         buttons = [[InlineKeyboardButton(
             f"📺 {row['name'][:42]} | {int(row['episode_count'])} قسمت",
             callback_data=f"series_status_review_item_{int(row['id'])}"
         )] for row in rows]
+        nav = []
+        if page > 0:
+            nav.append(InlineKeyboardButton("⬅️ قبلی", callback_data=f"series_status_review_page_{page-1}"))
+        if page + 1 < total_pages:
+            nav.append(InlineKeyboardButton("بعدی ➡️", callback_data=f"series_status_review_page_{page+1}"))
+        if nav:
+            buttons.append(nav)
         buttons.append([InlineKeyboardButton("🔙 آرشیو سریال‌ها", callback_data="archive_series")])
-        title = "📝 بررسی وضعیت سریال‌های قدیمی\nبرای هر سریال مشخص کنید هنوز در حال پخش است یا پایان یافته."
+        title = f"📝 بررسی وضعیت سریال‌های قدیمی | صفحه {page+1} از {total_pages}\nبرای هر سریال مشخص کنید هنوز در حال پخش است یا پایان یافته.\nموارد باقی‌مانده: {total}"
         if not rows:
             title = "✅ همه سریال‌های قدیمی تعیین وضعیت شده‌اند."
         await q.edit_message_text(title, reply_markup=TelegramInlineKeyboardMarkup(buttons))

@@ -161,6 +161,12 @@ class PermanentPurchaseEpisodeNotificationTests(unittest.IsolatedAsyncioTestCase
                 PRIMARY KEY(user_id,episode_id)
             )
         """)
+        self.db.execute("""
+            CREATE TABLE content_delivery_logs (
+                user_id INTEGER, product_id INTEGER, access_type TEXT,
+                event_type TEXT, created_at TEXT
+            )
+        """)
         self.db.commit()
 
     def tearDown(self):
@@ -177,7 +183,10 @@ class PermanentPurchaseEpisodeNotificationTests(unittest.IsolatedAsyncioTestCase
             "db": self.db,
             "stamp": lambda: "2026-12-08T12:00:00+00:00",
             "send_secure_access_link": sender,
-            "log_content_delivery": lambda *args: None,
+            "log_content_delivery": lambda user_id, product_id, access_type, event_type: self.db.execute(
+                "INSERT INTO content_delivery_logs VALUES(?,?,?,?,?)",
+                (user_id, product_id, access_type, event_type, "2026-12-08T12:00:00+00:00")
+            ),
             "log": type("Logger", (), {"exception": staticmethod(lambda *a, **k: None)})(),
             "_episode_display_number": lambda episode: episode["episode_number"],
         }
@@ -208,6 +217,25 @@ class PermanentPurchaseEpisodeNotificationTests(unittest.IsolatedAsyncioTestCase
             "SELECT status FROM vip_episode_deliveries WHERE user_id=7 AND episode_id=501"
         ).fetchone()["status"]
         self.assertEqual(status, "sent")
+
+    async def test_existing_upload_notice_prevents_duplicate_deep_link(self):
+        self.db.execute(
+            "INSERT INTO content_delivery_logs VALUES(7,503,'purchase','new_episode_notice','2026-12-08T12:00:00+00:00')"
+        )
+        self.db.commit()
+        sent = []
+
+        async def sender(*args):
+            sent.append(args)
+
+        notify = self.load_notifier(sender)
+        context = type("Context", (), {"bot": object()})()
+        result = await notify(
+            context, 7, {"id": 50, "name": "Test Series"},
+            {"id": 503, "episode_number": 9, "name": "Episode 9"}
+        )
+        self.assertEqual(result, "skipped")
+        self.assertEqual(sent, [])
 
     async def test_failed_notification_can_be_retried(self):
         attempts = []

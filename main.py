@@ -3790,8 +3790,13 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                            "دریافت قسمت‌ها تا پایان اعتبار اشتراک امکان‌پذیر است.")
                 purchase_action = [InlineKeyboardButton("📥 دریافت همه قسمت‌ها", callback_data=f"download_all_{pid}")]
             elif vip_owned:
-                details = f"📺 {p['name']}\n\n⛔ اشتراک VIP شما منقضی شده است. برای ادامه دسترسی، اشتراک را تمدید کنید."
-                purchase_action = [InlineKeyboardButton("👑 تمدید اشتراک VIP", callback_data="vip")]
+                details = (f"📺 {p['name']}\n\n✅ حق دسترسی این سریال در زمان اشتراک VIP برای شما ثبت شده است. "
+                           "می‌توانید قسمت‌های فعلی و قسمت‌های آینده همین سریال را تا پایان آن دریافت کنید؛ "
+                           "این دسترسی پس از انقضای اشتراک هم باقی می‌ماند.")
+                purchase_action = [
+                    InlineKeyboardButton("📥 ادامه دریافت قسمت‌ها", callback_data=f"download_all_{pid}"),
+                    InlineKeyboardButton("💳 خرید دائمی سریال", callback_data=f"buy_{pid}")
+                ]
             else:
                 details = f"📺 {p['name']}\n\n💰 خرید کامل سریال: {money(p['price'])}"
                 purchase_action = [InlineKeyboardButton("💳 خرید تمام قسمت‌های سریال", callback_data=f"buy_{pid}")]
@@ -3847,7 +3852,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         # A confirmed purchase is permanent: never create a second order for the same item.
         # Instead, issue a fresh user-bound recovery link for the already-owned content.
-        if has_vip_access(uid, p):
+        if has_vip_access(uid, p) and subscription_is_valid(uid, now()):
             try:
                 await send_secure_access_link(context.bot, uid, p,
                     f"💎 این محتوا در اشتراک VIP فعال شما قرار دارد: {p['name']}", "vip")

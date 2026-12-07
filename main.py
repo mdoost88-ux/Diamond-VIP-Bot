@@ -2639,7 +2639,7 @@ def _find_episode_duplicate(parent_id, file_id=None, file_unique_id=None, file_n
     for row in products:
         if ((file_unique_id and row["file_unique_id"] == file_unique_id)
                 or (file_id and row["file_id"] == file_id)
-                or (wanted_name and _normalize_episode_filename(row["file_name"]) == wanted_name)):
+                or (wanted_name and _normalize_episode_filename(row["file_name"] or row["name"]) == wanted_name)):
             return dict(row)
     queued = db.execute(
         "SELECT i.file_id,i.file_unique_id,i.file_name,i.source_chat_id,i.source_message_id "
@@ -6620,6 +6620,14 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         duplicate = _find_episode_duplicate(
             int(collecting.get("parent_id")), file_id, file_unique_id, file_name)
+        if not duplicate:
+            wanted_name = _normalize_episode_filename(file_name)
+            duplicate = next((item for item in items
+                              if ((file_unique_id and item.get("file_unique_id") == file_unique_id)
+                                  or (file_id and item.get("file_id") == file_id)
+                                  or (wanted_name and _normalize_episode_filename(item.get("file_name")) == wanted_name))), None)
+            if duplicate:
+                duplicate = {"file_name": duplicate.get("file_name"), "name": "فایل در همین نوبت آپلود"}
         if duplicate:
             await msg.reply_text(
                 f"⚠️ نام یا شناسهٔ این فایل قبلاً در آرشیو یا صف همین سریال وجود دارد.\n"

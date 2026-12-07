@@ -6622,8 +6622,8 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
             int(collecting.get("parent_id")), file_id, file_unique_id, file_name)
         if duplicate:
             await msg.reply_text(
-                f"⚠️ نام یا شناسهٔ این فایل قبلاً در آرشیو یا صف همین سریال وجود دارد.\\n"
-                f"نام ثبت‌شده: {duplicate.get('file_name') or duplicate.get('name') or 'نامشخص'}\\n"
+                f"⚠️ نام یا شناسهٔ این فایل قبلاً در آرشیو یا صف همین سریال وجود دارد.\n"
+                f"نام ثبت‌شده: {duplicate.get('file_name') or duplicate.get('name') or 'نامشخص'}\n"
                 "این فایل دوباره دریافت و ذخیره نشد.")
             try:
                 await context.bot.delete_message(chat_id=msg.chat_id, message_id=msg.message_id)

@@ -1070,10 +1070,16 @@ async def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYP
             return_series_id = (int(editing_row["parent_id"])
                                 if editing_row["category"] == "episode" and editing_row["parent_id"]
                                 else int(editing_row["id"]))
-            context.user_data.pop("admin_state", None)
-            context.user_data.pop("archive_product_id", None)
-            context.user_data.pop("archive_return_series_id", None)
-            action = f"archive_open_{return_series_id}"
+            history_stack = context.user_data.setdefault("nav_history", [])
+            expected_parent = f"archive_open_{return_series_id}"
+            if not history_stack or history_stack[-1] != expected_parent:
+                # After a restart there may be no usable history entry. Open
+                # the selected series as the current page without pushing the
+                # rename prompt back onto the stack.
+                action = expected_parent
+                context.user_data["current_page"] = expected_parent
+            # When history is intact, leave action="back" so the common
+            # navigation handler pops the real parent exactly once.
 
     if not action:
         # This handler now receives all ordinary text messages so menu labels

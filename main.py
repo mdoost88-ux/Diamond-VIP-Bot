@@ -1969,6 +1969,51 @@ async def deliver_catalog_to_vip(context, user_id):
     return sent, failed
 
 
+async def notify_purchased_series_episode(context, user_id, series, episode):
+    """Notify a permanent series buyer with a fresh link to the updated episode library."""
+    existing = db.execute(
+        "SELECT status FROM vip_episode_deliveries WHERE user_id=? AND episode_id=?",
+        (int(user_id), int(episode["id"]))
+    ).fetchone()
+    if existing and existing["status"] in ("sent", "sending"):
+        return "skipped"
+    db.execute(
+        "INSERT OR IGNORE INTO vip_episode_deliveries(user_id,episode_id,status,created_at) VALUES(?,?,'pending',?)",
+        (int(user_id), int(episode["id"]), stamp())
+    )
+    db.execute(
+        "UPDATE vip_episode_deliveries SET status='sending',last_attempt_at=?,error=NULL WHERE user_id=? AND episode_id=?",
+        (stamp(), int(user_id), int(episode["id"]))
+    )
+    db.commit()
+    try:
+        caption = (
+            f"🔔 قسمت جدید سریال خریداری‌شده شما منتشر شد.\n"
+            f"سریال: {series['name']}\n"
+            f"قسمت جدید: {_episode_display_number(episode):02d} - {episode['name']}\n\n"
+            "برای مشاهده فهرست به‌روز قسمت‌ها از لینک اختصاصی زیر استفاده کنید."
+        )
+        # The file is not pushed automatically to permanent buyers; the fresh
+        # secure link opens the current episode catalog, including this episode.
+        await send_secure_access_link(context.bot, int(user_id), series, caption, "purchase")
+        db.execute(
+            "UPDATE vip_episode_deliveries SET status='sent',sent_at=?,error=NULL WHERE user_id=? AND episode_id=?",
+            (stamp(), int(user_id), int(episode["id"]))
+        )
+        db.commit()
+        log_content_delivery(int(user_id), int(episode["id"]), "purchase", "new_episode_notification")
+        return "sent"
+    except Exception as exc:
+        db.execute(
+            "UPDATE vip_episode_deliveries SET status='failed',error=? WHERE user_id=? AND episode_id=?",
+            (str(exc)[:500], int(user_id), int(episode["id"]))
+        )
+        db.commit()
+        log.exception("Permanent-purchase episode notification failed user=%s episode=%s",
+                      user_id, episode["id"])
+        return "failed"
+
+
 async def deliver_new_content_to_active_vips(context, product_id, notify_admin=True, target_user_id=None):
     """Grant active VIP users access to a newly published series or episode."""
     published = db.execute(
@@ -2013,6 +2058,13 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
         (stamp(published_at), stamp(published_at), stamp(published_at), stamp(published_at))
     ).fetchall()
     eligible_set = {int(row["user_id"]) for row in active_subscribers}
+    # Permanent series buyers receive a fresh catalog link whenever a new
+    # episode is published, even if they have no active VIP subscription.
+    if published["category"] == "episode":
+        eligible_set.update(int(row["user_id"]) for row in db.execute(
+            "SELECT DISTINCT user_id FROM orders WHERE product_id=? AND status='approved'",
+            (int(product["id"]),)
+        ).fetchall())
     # A series earned during a valid subscription must continue to its final
     # episode even if that subscription has since expired.
     if published["category"] == "episode":
@@ -2030,6 +2082,12 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
         user_id = row["user_id"]
         # Permanent purchases are independent of VIP migration review.
         if has_purchase_access(user_id, product):
+            if published["category"] == "episode":
+                result = await notify_purchased_series_episode(
+                    context, user_id, product, published
+                )
+                sent += result == "sent"
+                failed += result == "failed"
             continue
         # Raw period and grace ledgers must not bypass a review that blocks VIP access.
         if vip_migration_access_blocked(user_id):

@@ -53,6 +53,9 @@ class LegacyVipSelectionMigrationTests(unittest.TestCase):
     def test_unmatched_legacy_selection_is_not_assigned_to_latest_period(self):
         source = SOURCE.read_text(encoding="utf-8")
         migration = source.split('for _sel in db.execute(', 1)[1].split("\\ndb.commit()", 1)[0]
-        self.assertIn('"SELECT id FROM vip_subscription_periods WHERE user_id=? AND end_date=?"', migration)
-        self.assertIn('"AND start_date<=? AND end_date>? ORDER BY start_date DESC,id DESC LIMIT 1"', migration)
-        self.assertNotIn('"ORDER BY start_date DESC,id DESC LIMIT 1",\\n                (int(_sel["user_id"]),)', migration)
+        self.assertIn("SELECT id FROM vip_subscription_periods WHERE user_id=? AND end_date=?", migration)
+        self.assertIn("AND start_date<=? AND end_date>? ORDER BY start_date DESC,id DESC LIMIT 1", migration)
+        self.assertNotIn(
+            "SELECT id FROM vip_subscription_periods WHERE user_id=? ORDER BY start_date DESC,id DESC LIMIT 1",
+            migration,
+        )

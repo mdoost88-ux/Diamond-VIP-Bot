@@ -169,6 +169,7 @@ class VipAccessTimingGateTests(unittest.TestCase):
         namespace = {
             "is_admin": lambda user_id: False,
             "is_subscription_suspended": lambda user_id: False,
+            "vip_migration_access_blocked": lambda user_id: False,
             "now": lambda: datetime.fromisoformat("2026-12-08T12:00:00+00:00"),
             "subscription_is_valid": lambda user_id, at_time=None: True,
             "vip_series_is_selected": lambda user_id, series_id, at_time=None: False,

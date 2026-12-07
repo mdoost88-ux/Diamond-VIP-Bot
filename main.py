@@ -1653,8 +1653,18 @@ async def notify_series_completion(bot, series_id, series_name):
     return sent, failed
 
 
+def vip_migration_access_blocked(user_id):
+    """Fail closed while an ambiguous legacy VIP history still requires review."""
+    return bool(db.execute(
+        "SELECT 1 FROM vip_migration_review WHERE user_id=? AND blocks_access=1 AND resolved_at IS NULL",
+        (int(user_id),)
+    ).fetchone())
+
+
 def current_vip_period(user_id, at_time=None):
     at_time = at_time or now()
+    if vip_migration_access_blocked(user_id):
+        return None
     rows = db.execute("SELECT * FROM vip_subscription_periods WHERE user_id=? ORDER BY start_date DESC,id DESC", (int(user_id),)).fetchall()
     for row in rows:
         if parse_date(row["start_date"]) <= at_time < parse_date(row["end_date"]):
@@ -2018,9 +2028,11 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
     sent = failed = 0
     for row in subscribers:
         user_id = row["user_id"]
-        # Permanent purchasers already own every present and future episode;
-        # avoid duplicating the VIP auto-delivery stream for the same series.
+        # Permanent purchases are independent of VIP migration review.
         if has_purchase_access(user_id, product):
+            continue
+        # Raw period and grace ledgers must not bypass a review that blocks VIP access.
+        if vip_migration_access_blocked(user_id):
             continue
         currently_vip = subscription_is_valid(user_id, now())
         # Determine entitlement at the content's publication time, not at retry

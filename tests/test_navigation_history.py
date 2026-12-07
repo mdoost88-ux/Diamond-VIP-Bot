@@ -154,6 +154,17 @@ class VipMultiSeriesCatalogTests(unittest.TestCase):
         self.assertIn("used + index + 1", source)
         self.assertIn("selected_order = {int(item[\"series_id\"]): index + 1", source)
 
+    def test_vip_catalog_marks_prior_period_series_and_warns_before_reselection(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn("def vip_previously_selected_series(user_id, current_period_id):", source)
+        self.assertIn("WHERE user_id=? AND period_id<>?", source)
+        self.assertIn('mark = "🟨【↻】"', source)
+        self.assertIn('mark = f"🟩【{staged_order[sid]}】"', source)
+        self.assertIn('mark = f"🟦【{selected_order[sid]}】"', source)
+        self.assertIn("در یکی از اشتراک‌های قبلی شما انتخاب شده است", source)
+        self.assertIn("با انتخاب دوباره، یک سهمیه از اشتراک فعلی مصرف می‌شود", source)
+        self.assertIn("سریال زرد را می‌توانید دوباره انتخاب کنید", source)
+
 
 if __name__ == "__main__":
     unittest.main()

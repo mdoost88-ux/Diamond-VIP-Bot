@@ -422,6 +422,40 @@ for _ep in db.execute(
 db.commit()
 ensure_column("orders", "receipt_type", "TEXT")
 ensure_column("vip_series_selections", "period_id", "INTEGER NOT NULL DEFAULT 0")
+# Older saved databases may have created this table without an integer ID.
+# CREATE TABLE IF NOT EXISTS does not alter an existing table, so rebuild it
+# transactionally when needed and copy every legacy selection without loss.
+_vip_selection_columns = {
+    row["name"] for row in db.execute("PRAGMA table_info(vip_series_selections)").fetchall()
+}
+if "id" not in _vip_selection_columns:
+    db.execute("SAVEPOINT migrate_vip_series_selections_id")
+    try:
+        db.execute("""
+            CREATE TABLE vip_series_selections__new (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                series_id INTEGER NOT NULL,
+                period_id INTEGER NOT NULL DEFAULT 0,
+                selected_at TEXT NOT NULL,
+                subscription_end TEXT NOT NULL
+            )
+        """)
+        db.execute("""
+            INSERT INTO vip_series_selections__new
+                (user_id, series_id, period_id, selected_at, subscription_end)
+            SELECT user_id, series_id, COALESCE(period_id, 0), selected_at, subscription_end
+            FROM vip_series_selections
+        """)
+        db.execute("DROP TABLE vip_series_selections")
+        db.execute("ALTER TABLE vip_series_selections__new RENAME TO vip_series_selections")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_vip_series_selections_series ON vip_series_selections(series_id)")
+        db.execute("RELEASE SAVEPOINT migrate_vip_series_selections_id")
+    except Exception:
+        db.execute("ROLLBACK TO SAVEPOINT migrate_vip_series_selections_id")
+        db.execute("RELEASE SAVEPOINT migrate_vip_series_selections_id")
+        raise
+
 ensure_column("subscriptions", "status", "TEXT NOT NULL DEFAULT 'active'")
 ensure_column("vip_subscription_periods", "order_id", "INTEGER")
 for column, declaration in (

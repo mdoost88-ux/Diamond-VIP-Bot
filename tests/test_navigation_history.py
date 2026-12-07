@@ -39,7 +39,7 @@ class NavigationHistoryTests(unittest.TestCase):
         } <= routes["nav_actions"])
         self.assertTrue({
             "episode_renumber_series_", "episode_renumber_pick_", "teaser_build_", "choose_series_"
-        } <= routes["nav_prefixes"])
+        } <= set(routes["nav_prefixes"]))
 
     def test_receipt_filter_prompts_are_history_pages_but_clear_is_not(self):
         routes = navigation_assignments()

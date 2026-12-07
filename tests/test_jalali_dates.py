@@ -44,7 +44,7 @@ class IranLocalJalaliDateTests(unittest.TestCase):
     def test_datetime_shows_iran_local_time_and_date(self):
         f = load_formatters()
         self.assertEqual(
-            f["format_jalali_datetime"]("2026-03-19T21:00:00+00:00"),
+            f["format_jalali_datetime"]("2026-03-20T21:00:00+00:00"),
             "۱۴۰۵/۰۱/۰۱ ۰۰:۳۰",
         )
 

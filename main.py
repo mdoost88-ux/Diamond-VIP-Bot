@@ -416,16 +416,17 @@ CREATE TABLE IF NOT EXISTS series_status_migration (
     completed_at TEXT NOT NULL
 );
 """)
+_migration_stamp = datetime.now(timezone.utc).isoformat()
 _review_migration = db.execute(
     "INSERT OR IGNORE INTO series_status_migration(id,completed_at) VALUES(1,?)",
-    (stamp(),)
+    (_migration_stamp,)
 )
 if _review_migration.rowcount:
     db.execute("""INSERT OR IGNORE INTO series_status_review(series_id,status,detected_at)
         SELECT s.id,'unknown',? FROM products s
         WHERE s.category='series' AND s.deleted_at IS NULL
           AND NOT EXISTS (SELECT 1 FROM series_completion c WHERE c.series_id=s.id)""",
-        (stamp(),))
+        (_migration_stamp,))
     db.commit()
 # Backfill the actual uploaded episode count for series completed by older versions.
 db.execute("""UPDATE series_completion SET actual_episode_count=(

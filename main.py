@@ -2695,7 +2695,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # generic page handler.
     if action.startswith("receipt_delete_confirm_"):
         if not is_admin(uid):
-            await raw_q.answer("فقط مدیر مجاز است.", show_alert=True)
+            await raw_q.message.reply_text("فقط مدیر مجاز است.")
             return
         try:
             oid = int(action.rsplit("_", 1)[1])
@@ -4843,9 +4843,14 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # Match the initial delete request only; confirmation callbacks have their own handler below.
     if action.startswith('receipt_delete_') and not action.startswith('receipt_delete_confirm_'):
-        if not is_admin(uid): return
-        try: oid = int(action.rsplit('_', 1)[1])
-        except ValueError: return
+        if not is_admin(uid):
+            await raw_q.message.reply_text("فقط مدیر مجاز است.")
+            return
+        try:
+            oid = int(action.rsplit('_', 1)[1])
+        except (ValueError, IndexError):
+            await raw_q.message.reply_text("شناسه سفارش برای حذف نامعتبر است.")
+            return
         row = db.execute("SELECT id,user_id,product_id,amount,status,created FROM orders WHERE id=?", (oid,)).fetchone()
         receipt_row = db.execute("SELECT order_id,user_id,amount,status,created FROM payment_receipts WHERE order_id=?", (oid,)).fetchone()
         if not row and not receipt_row:
@@ -4854,17 +4859,32 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         source = row or receipt_row
         status_text = {'pending':'در انتظار','approved':'تأییدشده','rejected':'ردشده'}.get(source['status'], source['status'])
-        await raw_q.message.edit_text(
-            f"⚠️ تأیید حذف سفارش و رسید شماره #{oid}\n\n"
-            f"مشتری: {source['user_id']}\nمبلغ: {money(source['amount'])}\nوضعیت: {status_text}\n\n"
-            "با تأیید، سفارش و رسید حذف می‌شوند. اگر سفارش تأییدشده باشد، مبلغ آن از گزارش فروش خارج می‌شود و دسترسی وابسته به همان خرید اصلاح خواهد شد. این عمل قابل بازگشت خودکار نیست.",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("🗑 بله، سفارش و رسید حذف شوند", callback_data=f"receipt_delete_confirm_{oid}")],
-                [InlineKeyboardButton("انصراف و بازگشت به آرشیو", callback_data="receipt_archive")]
-            ])
+        confirmation_text = (
+            f"⚠️ تأیید حذف سفارش و رسید شماره #{oid}\\n\\n"
+            f"مشتری: {source['user_id']}\\nمبلغ: {money(source['amount'])}\\nوضعیت: {status_text}\\n\\n"
+            "با تأیید، سفارش و رسید حذف می‌شوند. اگر سفارش تأییدشده باشد، مبلغ آن از گزارش فروش خارج می‌شود و دسترسی وابسته به همان خرید اصلاح خواهد شد. این عمل قابل بازگشت خودکار نیست."
         )
+        # This must remain an INLINE keyboard: the local InlineKeyboardMarkup helper
+        # converts callback buttons to a ReplyKeyboardMarkup, which Telegram cannot
+        # attach to editMessageText. That mismatch made the delete button appear inert.
+        confirmation_markup = TelegramInlineKeyboardMarkup([
+            [InlineKeyboardButton("🗑 بله، سفارش و رسید حذف شوند", callback_data=f"receipt_delete_confirm_{oid}")],
+            [InlineKeyboardButton("انصراف و بازگشت به آرشیو", callback_data="receipt_archive")]
+        ])
+        try:
+            await raw_q.message.edit_text(confirmation_text, reply_markup=confirmation_markup)
+        except Exception as exc:
+            if "message is not modified" in str(exc).lower():
+                return
+            log.exception("DVB-007 could not edit receipt deletion confirmation order_id=%s", oid)
+            try:
+                await raw_q.message.reply_text(confirmation_text, reply_markup=confirmation_markup)
+            except Exception:
+                log.exception("DVB-007 could not send fallback receipt deletion confirmation order_id=%s", oid)
+                await raw_q.message.reply_text(
+                    "نمایش پیام تأیید حذف ناموفق بود. لطفاً دوباره آرشیو رسیدها را باز کنید."
+                )
         return
-
 
     if action.startswith('receipt_view_'):
         if not is_admin(uid): return

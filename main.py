@@ -3623,7 +3623,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "archive_editprice_", "archive_replace_", "series_finish_", "series_reopen_", "vip_edit_",
         "vip_setprice_", "vip_toggle_", "bulkprice_", "pickprice_",
         "seriesprice_", "sub_suspend_", "sub_resume_", "deactivate_",
-        "activate_", "delete_", "confirmdelete_", "archive_",
+        "activate_", "delete_", "archive_",
         "vip_edit_", "vip_setprice_", "vip_toggle_", "bulkprice_",
         "pickprice_", "episodes_", "product_", "plan_",
         "episode_renumber_series_", "episode_renumber_pick_", "teaser_build_", "choose_series_",

@@ -3339,7 +3339,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     nav_prefixes = (
         "product_", "plan_", "episodes_",
         "archive_open_", "archive_preview_", "archive_editname_", "archive_editnumber_", "archive_dups_",
-        "archive_editprice_", "archive_replace_", "series_finish_", "series_reopen_", "vip_edit_",
+        "archive_editprice_", "archive_replace_", "series_finish_", "series_reopen_", "series_status_review_", "vip_edit_",
         "vip_setprice_", "vip_toggle_", "bulkprice_", "pickprice_",
         "selectprice_", "seriesprice_", "sub_suspend_", "sub_resume_", "deactivate_", "vip_pick_",
         "activate_", "delete_", "confirmdelete_", "archive_",
@@ -3350,7 +3350,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "home", "series", "movies", "vip", "my_subscription",
         "history", "vip_history", "admin", "manage_products",
         "manage_inactive", "manage_delete", "manage_subscriptions",
-        "archive_admin", "archive_movies", "archive_series", "archive_search",
+        "archive_admin", "archive_movies", "archive_series", "archive_search", "series_status_review",
         "catalog_report", "reports", "customers", "customer_lookup", "orders", "receipt_archive", "dashboard",
         "prices", "product_prices", "failed_deliveries", "add_series",
         "add_series", "add_episode", "manualsub", "finish_price_selection",
@@ -3430,7 +3430,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         target_menu = "vip"
     elif action == "admin" or action in ("add_series", "add_episode") or action.startswith("choose_series_"):
         target_menu = "admin"
-    elif is_admin(uid) and (action in ("manage_products", "manage_inactive", "manage_delete", "archive_admin", "archive_movies", "archive_series", "archive_search") or action.startswith(("deactivate_", "activate_", "delete_", "confirmdelete_", "archive_open_", "archive_preview_", "archive_editname_", "archive_editnumber_", "archive_editprice_", "archive_replace_", "archive_dups_", "series_reopen_", "series_finish_"))):
+    elif is_admin(uid) and (action in ("manage_products", "manage_inactive", "manage_delete", "archive_admin", "archive_movies", "archive_series", "archive_search") or action.startswith(("deactivate_", "activate_", "delete_", "confirmdelete_", "archive_open_", "archive_preview_", "archive_editname_", "archive_editnumber_", "archive_editprice_", "archive_replace_", "archive_dups_", "series_reopen_", "series_finish_", "series_status_review_"))):
         target_menu = "content"
     elif is_admin(uid) and context.user_data.get("bottom_menu") in ("admin", "content"):
         target_menu = context.user_data.get("bottom_menu")

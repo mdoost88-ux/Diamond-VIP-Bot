@@ -2716,8 +2716,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         status_text = {"pending":"در انتظار", "approved":"تأییدشده", "rejected":"ردشده"}.get(
             source["status"], str(source["status"] or "نامشخص"))
         confirmation = (
-            f"⚠️ تأیید حذف سفارش و رسید شماره #{oid}\\n\\n"
-            f"مشتری: {source['user_id']}\\nمبلغ: {money(source['amount'])}\\nوضعیت: {status_text}\\n\\n"
+            f"⚠️ تأیید حذف سفارش و رسید شماره #{oid}\n\n"
+            f"مشتری: {source['user_id']}\nمبلغ: {money(source['amount'])}\nوضعیت: {status_text}\n\n"
             "با تأیید، سفارش و رسید حذف می‌شوند. مبلغ فقط در صورت ثبت قبلی در فروش، "
             "از آمار فروش خارج می‌شود. این عمل قابل بازگشت خودکار نیست."
         )

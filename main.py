@@ -2598,15 +2598,16 @@ async def _finish_episode_batch_job(context: ContextTypes.DEFAULT_TYPE, user_id=
     user_data["episode_batch_state"] = state
     user_data["admin_state"] = None
     text_value, markup = _episode_batch_preview(state)
-    try:
-        if status_message_id:
+    if status_message_id:
+        try:
             await context.bot.edit_message_text(chat_id=status_chat_id, message_id=status_message_id,
                                                 text=text_value, reply_markup=markup)
-        else:
-            await context.bot.send_message(chat_id, text_value, reply_markup=markup)
-    except Exception as exc:
-        if "message is not modified" not in str(exc).lower():
-            await context.bot.send_message(chat_id, text_value, reply_markup=markup)
+        except Exception as exc:
+            if "message is not modified" not in str(exc).lower():
+                log.exception("Could not update original batch preview chat=%s message=%s",
+                              status_chat_id, status_message_id)
+    else:
+        log.error("Episode batch preview has no original status message; refusing duplicate message")
 
 
 def _episode_batch_queue_view(collecting, confirming=False):
@@ -2634,21 +2635,22 @@ def _episode_batch_queue_view(collecting, confirming=False):
 
 
 async def _edit_episode_batch_status(bot, collecting, chat_id, text_value, markup=None):
+    """Update the one persisted batch-status message; do not create duplicate progress messages."""
     message_id = collecting.get("status_message_id")
     target_chat_id = collecting.get("status_chat_id", chat_id)
-    if message_id:
-        try:
-            return await bot.edit_message_text(
-                chat_id=target_chat_id, message_id=message_id, text=text_value, reply_markup=markup
-            )
-        except Exception as exc:
-            # Telegram rejects no-op edits and edits to deleted/old messages.
-            if "message is not modified" not in str(exc).lower():
-                log.warning("Could not edit episode batch status message: %s", exc)
-    sent = await bot.send_message(chat_id=chat_id, text=text_value, reply_markup=markup)
-    collecting["status_message_id"] = sent.message_id
-    collecting["status_chat_id"] = sent.chat_id
-    return sent
+    if not message_id:
+        log.error("Episode batch status has no persisted message id; refusing to send a duplicate")
+        return None
+    try:
+        return await bot.edit_message_text(
+            chat_id=target_chat_id, message_id=message_id, text=text_value, reply_markup=markup
+        )
+    except Exception as exc:
+        if "message is not modified" in str(exc).lower():
+            return None
+        log.exception("Could not update original episode batch status chat=%s message=%s",
+                      target_chat_id, message_id)
+        return None
 
 
 def _reschedule_episode_batch(context, user_id, chat_id):
@@ -2693,6 +2695,46 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # DVB-004: process receipt deletion confirmation before navigation and other
     # callback routing. This destructive action must never be swallowed by a
     # generic page handler.
+    # Receipt deletion entry point: handle before generic navigation routes.
+    # If Telegram refuses an inline edit, show the confirmation as a reply instead.
+    if action.startswith("receipt_delete_") and not action.startswith("receipt_delete_confirm_"):
+        if not is_admin(uid):
+            await raw_q.answer("فقط مدیر مجاز است.", show_alert=True)
+            return
+        try:
+            oid = int(action.rsplit("_", 1)[1])
+        except (ValueError, IndexError):
+            await raw_q.answer("شناسه سفارش نامعتبر است.", show_alert=True)
+            return
+        row = db.execute("SELECT id,user_id,amount,status FROM orders WHERE id=?", (oid,)).fetchone()
+        receipt_row = db.execute("SELECT order_id,user_id,amount,status FROM payment_receipts WHERE order_id=?", (oid,)).fetchone()
+        if not row and not receipt_row:
+            await raw_q.message.reply_text("این سفارش یا رسید دیگر در آرشیو وجود ندارد.")
+            await render_receipt_archive(raw_q.message, context, edit=True)
+            return
+        source = row or receipt_row
+        status_text = {"pending":"در انتظار", "approved":"تأییدشده", "rejected":"ردشده"}.get(
+            source["status"], str(source["status"] or "نامشخص"))
+        confirmation = (
+            f"⚠️ تأیید حذف سفارش و رسید شماره #{oid}\\n\\n"
+            f"مشتری: {source['user_id']}\\nمبلغ: {money(source['amount'])}\\nوضعیت: {status_text}\\n\\n"
+            "با تأیید، سفارش و رسید حذف می‌شوند. مبلغ فقط در صورت ثبت قبلی در فروش، "
+            "از آمار فروش خارج می‌شود. این عمل قابل بازگشت خودکار نیست."
+        )
+        markup = InlineKeyboardMarkup([
+            [InlineKeyboardButton("🗑 بله، سفارش و رسید حذف شوند", callback_data=f"receipt_delete_confirm_{oid}")],
+            [InlineKeyboardButton("انصراف و بازگشت به آرشیو", callback_data="receipt_archive")]
+        ])
+        try:
+            await raw_q.edit_message_text(text=confirmation, reply_markup=markup)
+        except Exception as exc:
+            if "message is not modified" in str(exc).lower():
+                return
+            log.exception("Receipt delete confirmation edit failed; sending visible fallback")
+            await raw_q.message.reply_text(confirmation, reply_markup=markup)
+        return
+
+    # Confirmation is processed before generic callback routing.
     if action.startswith("receipt_delete_confirm_"):
         if not is_admin(uid):
             await raw_q.answer("فقط مدیر مجاز است.", show_alert=True)
@@ -4841,30 +4883,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await raw_q.message.reply_text(prompt, reply_markup=persistent_back_only_keyboard())
             return
 
-    # Match the initial delete request only; confirmation callbacks have their own handler below.
-    if action.startswith('receipt_delete_') and not action.startswith('receipt_delete_confirm_'):
-        if not is_admin(uid): return
-        try: oid = int(action.rsplit('_', 1)[1])
-        except ValueError: return
-        row = db.execute("SELECT id,user_id,product_id,amount,status,created FROM orders WHERE id=?", (oid,)).fetchone()
-        receipt_row = db.execute("SELECT order_id,user_id,amount,status,created FROM payment_receipts WHERE order_id=?", (oid,)).fetchone()
-        if not row and not receipt_row:
-            await raw_q.message.reply_text("این سفارش یا رسید قبلاً حذف شده است.")
-            await render_receipt_archive(raw_q.message, context, edit=True)
-            return
-        source = row or receipt_row
-        status_text = {'pending':'در انتظار','approved':'تأییدشده','rejected':'ردشده'}.get(source['status'], source['status'])
-        await raw_q.message.edit_text(
-            f"⚠️ تأیید حذف سفارش و رسید شماره #{oid}\n\n"
-            f"مشتری: {source['user_id']}\nمبلغ: {money(source['amount'])}\nوضعیت: {status_text}\n\n"
-            "با تأیید، سفارش و رسید حذف می‌شوند. اگر سفارش تأییدشده باشد، مبلغ آن از گزارش فروش خارج می‌شود و دسترسی وابسته به همان خرید اصلاح خواهد شد. این عمل قابل بازگشت خودکار نیست.",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("🗑 بله، سفارش و رسید حذف شوند", callback_data=f"receipt_delete_confirm_{oid}")],
-                [InlineKeyboardButton("انصراف و بازگشت به آرشیو", callback_data="receipt_archive")]
-            ])
-        )
-        return
-
+    # Initial receipt deletion callback is handled at the top of callbacks().
 
     if action.startswith('receipt_view_'):
         if not is_admin(uid): return

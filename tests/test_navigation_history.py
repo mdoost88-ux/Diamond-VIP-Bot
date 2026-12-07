@@ -158,6 +158,8 @@ class VipMultiSeriesCatalogTests(unittest.TestCase):
         source = SOURCE.read_text(encoding="utf-8")
         self.assertIn("def vip_previously_selected_series(user_id, current_period_id):", source)
         self.assertIn("WHERE user_id=? AND period_id<>?", source)
+        self.assertIn("UNION", source)
+        self.assertIn("FROM vip_series_selections", source)
         self.assertIn('mark = "🟨【↻】"', source)
         self.assertIn('mark = f"🟩【{staged_order[sid]}】"', source)
         self.assertIn('mark = f"🟦【{selected_order[sid]}】"', source)

@@ -1556,6 +1556,33 @@ def unknown_series_for_review(limit=100):
         ORDER BY s.id LIMIT ?""", (int(limit),)).fetchall()
 
 
+def incomplete_series_uploads(limit=50):
+    """Return ongoing/planned series with remaining episode uploads, including queued files."""
+    return db.execute("""SELECT s.id,s.name,s.planned_episode_count AS planned_count,
+        COALESCE((
+            SELECT COUNT(*) FROM products e
+            WHERE e.parent_id=s.id AND e.category='episode'
+              AND e.active=1 AND e.deleted_at IS NULL AND e.file_id IS NOT NULL
+        ),0) + COALESCE((
+            SELECT COUNT(*) FROM episode_batch_items i
+            JOIN episode_batch_sessions b ON b.id=i.session_id
+            WHERE b.parent_id=s.id AND b.status='collecting'
+              AND NOT EXISTS (
+                  SELECT 1 FROM products p
+                  WHERE p.parent_id=s.id AND p.category='episode'
+                    AND p.deleted_at IS NULL
+                    AND p.source_chat_id=i.source_chat_id
+                    AND p.source_message_id=i.source_message_id
+              )
+        ),0) AS received_count
+        FROM products s
+        WHERE s.category='series' AND s.active=1 AND s.deleted_at IS NULL
+          AND COALESCE(s.planned_episode_count,0)>0
+          AND NOT EXISTS (SELECT 1 FROM series_completion c WHERE c.series_id=s.id)
+        HAVING received_count < s.planned_episode_count
+        ORDER BY s.id DESC LIMIT ?""", (int(limit),)).fetchall()
+
+
 def mark_series_completed(series_id, admin_id):
     actual_count = db.execute(
         "SELECT COUNT(*) FROM products WHERE parent_id=? AND category='episode' "
@@ -4843,12 +4870,31 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                                    reply_markup=persistent_admin_keyboard("content"))
         return
 
-    if action in ("add_movie", "add_series", "add_episode"):
+    if action in ("add_movie", "add_series", "add_episode", "add_series_new"):
         if not is_admin(uid):
             return
         if action == "add_movie":
             await q.message.reply_text("ثبت فیلم غیرفعال است؛ فقط سریال و قسمت‌های آن قابل ثبت هستند.")
             return
+        if action == "add_series":
+            unfinished = incomplete_series_uploads()
+            if unfinished:
+                buttons = []
+                for item in unfinished:
+                    planned = int(item["planned_count"] or 0)
+                    received = int(item["received_count"] or 0)
+                    remaining = max(0, planned - received)
+                    buttons.append([InlineKeyboardButton(
+                        f"▶️ ادامه «{item['name']}» | باقی‌مانده {remaining} قسمت",
+                        callback_data=f"choose_series_{item['id']}")])
+                buttons.append([InlineKeyboardButton("➕ ثبت سریال جدید با وجود موارد نیمه‌تمام",
+                                                     callback_data="add_series_new")])
+                buttons.append([InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")])
+                await q.message.reply_text(
+                    "⚠️ چند سریال هنوز به تعداد قسمت برنامه‌ریزی‌شده نرسیده‌اند.\n"
+                    "می‌توانید یکی را برای ادامه آپلود انتخاب کنید یا با وجود این موارد، سریال جدید بسازید:",
+                    reply_markup=TelegramInlineKeyboardMarkup(buttons))
+                return
         if action == "add_episode":
             series = db.execute("SELECT id,name FROM products WHERE category='series' AND active=1 ORDER BY id DESC").fetchall()
             if not series:

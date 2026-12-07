@@ -3614,15 +3614,18 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "activate_", "delete_", "confirmdelete_", "archive_",
         "vip_edit_", "vip_setprice_", "vip_toggle_", "bulkprice_",
         "pickprice_", "episodes_", "product_", "plan_",
+        "receipt_filter_", "episode_renumber_series_", "episode_renumber_pick_", "teaser_build_",
     )
     nav_actions = {
         "home", "series", "movies", "vip", "my_subscription",
-        "history", "vip_history", "admin", "manage_products",
+        "history", "vip_history", "vip_catalog", "admin", "manage_products",
         "manage_inactive", "manage_delete", "manage_subscriptions",
         "archive_admin", "archive_movies", "archive_series", "archive_search", "series_upload_review",
+        "series_status_review", "teaser_series", "episode_renumber_menu", "add_series_new",
         "catalog_report", "reports", "customers", "customer_lookup", "orders", "receipt_archive", "dashboard",
         "prices", "product_prices", "failed_deliveries", "add_series",
-        "add_series", "add_episode", "manualsub", "finish_price_selection",
+        "add_episode", "manualsub", "finish_price_selection",
+        "receipt_filter_customer", "receipt_filter_dates", "receipt_filter_amount", "receipt_filter_status",
     }
     is_back = action == "back"
     # Top-level Admin dashboard entries are views within the same Admin root.
@@ -3635,7 +3638,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # VIP purchase is a real child page: it must be pushed onto history so
     # Back returns to the previous page (normally Home), unlike the simple
     # root shortcuts that only replace the content of the Home screen.
-    root_menu_actions = {"series", "my_subscription", "history"}
+    # Series, subscription details and history are real pages, not aliases
+    # for Home. Keeping them on the stack means Back from a selected item or
+    # nested catalog returns to the exact list/detail page the user came from.
+    root_menu_actions = set()
     if is_back:
         history_stack = context.user_data.setdefault("nav_history", [])
         if history_stack:

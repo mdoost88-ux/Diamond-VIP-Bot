@@ -3337,7 +3337,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data.pop("episode_batch_edit_existing_id", None)
         context.user_data.pop("episode_batch_edit_name_index", None)
         context.user_data.pop("admin_state", None)
-        duplicate_count = sum(1 for x in combined if x.get("kind") in ("duplicate", "duplicate_number", "invalid"))
+        duplicate_count = (
+            sum(1 for x in combined if x.get("kind") in ("duplicate", "duplicate_number", "invalid"))
+            + int(state.get("pending_saved_count", 0))
+        )
         success_lines = [f"✅ ثبت گروهی سریال «{parent['name']}» با موفقیت انجام شد.",
                          f"فایل‌های دریافت‌شده از تلگرام: {int(state.get('received_count', len(new_items) + duplicate_count))} از {int(state.get('expected_count', len(new_items) + duplicate_count))}",
                          f"فایل‌های جدید ثبت‌شده: {len(new_items)}",

@@ -55,6 +55,7 @@ class NavigationHistoryTests(unittest.TestCase):
         source = SOURCE.read_text(encoding="utf-8")
         self.assertIn('history_stack[-1] == "receipt_archive"', source)
         self.assertIn('context.user_data["current_page"] = "receipt_archive"', source)
+        self.assertIn('teaser_buttons.append([InlineKeyboardButton("🔙 بازگشت به آرشیو سریال‌ها", callback_data="archive_series")])', source)
 
 
 if __name__ == "__main__":

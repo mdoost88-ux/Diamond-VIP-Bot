@@ -3702,6 +3702,15 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # is always the Admin panel, not an arbitrary archive detail screen.
         context.user_data["nav_history"] = ["admin"]
         context.user_data["current_page"] = "archive_admin"
+    elif action == "episode_renumber_menu" and is_admin(uid):
+        # "Choose another series" returns from a selected-series list to its
+        # chooser. Do not push that child list again, or Back would reopen it.
+        current_page = context.user_data.get("current_page", "admin")
+        history_stack = context.user_data.setdefault("nav_history", [])
+        if not str(current_page).startswith(("episode_renumber_series_", "episode_renumber_pick_")):
+            if current_page and current_page != "episode_renumber_menu":
+                history_stack.append(current_page)
+        context.user_data["current_page"] = "episode_renumber_menu"
     elif action == "add_episode" and is_admin(uid):
         # Add Episode is a workflow opened from the Admin panel. Anchor its
         # Back destination to Admin even for users carrying stale session state.

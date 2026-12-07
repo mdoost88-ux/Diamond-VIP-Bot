@@ -2621,6 +2621,42 @@ def _save_pending_episode(parent_id, file_id, file_type, file_unique_id, file_na
     db.commit()
     return int(cur.lastrowid), True
 
+def _normalize_episode_filename(value):
+    """Normalize Telegram filenames for duplicate checks without changing stored names."""
+    name = str(value or "").replace("\\", "/").rsplit("/", 1)[-1]
+    name = unicodedata.normalize("NFKC", name).casefold()
+    return " ".join(name.split())
+
+
+def _find_episode_duplicate(parent_id, file_id=None, file_unique_id=None, file_name=None):
+    """Find the same upload anywhere in this series, including pending rows and batch queues."""
+    products = db.execute(
+        "SELECT id,episode_number,name,file_name,active,file_id,file_unique_id "
+        "FROM products WHERE parent_id=? AND category='episode' AND deleted_at IS NULL ORDER BY id",
+        (int(parent_id),),
+    ).fetchall()
+    wanted_name = _normalize_episode_filename(file_name)
+    for row in products:
+        if ((file_unique_id and row["file_unique_id"] == file_unique_id)
+                or (file_id and row["file_id"] == file_id)
+                or (wanted_name and _normalize_episode_filename(row["file_name"]) == wanted_name)):
+            return dict(row)
+    queued = db.execute(
+        "SELECT i.file_id,i.file_unique_id,i.file_name,i.source_chat_id,i.source_message_id "
+        "FROM episode_batch_items i JOIN episode_batch_sessions s ON s.id=i.session_id "
+        "WHERE s.parent_id=? ORDER BY i.id",
+        (int(parent_id),),
+    ).fetchall()
+    for row in queued:
+        if ((file_unique_id and row["file_unique_id"] == file_unique_id)
+                or (file_id and row["file_id"] == file_id)
+                or (wanted_name and _normalize_episode_filename(row["file_name"]) == wanted_name)):
+            return {"id": None, "episode_number": 0, "name": "فایل در صف آپلود",
+                    "file_name": row["file_name"], "active": 0, "file_id": row["file_id"],
+                    "file_unique_id": row["file_unique_id"]}
+    return None
+
+
 def _episode_display_number(row):
     """Use the stored episode number so an administrator's manual correction persists.
 
@@ -6579,6 +6615,18 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await msg.reply_text("این فایل به‌عنوان ویدئو شناسایی نشد. ویدئو را با گزینه ارسال به‌صورت فایل/سند بفرستید.")
             return
         episode_number = _episode_filename_number(file_name)
+        duplicate = _find_episode_duplicate(
+            int(collecting.get("parent_id")), file_id, file_unique_id, file_name)
+        if duplicate:
+            await msg.reply_text(
+                f"⚠️ نام یا شناسهٔ این فایل قبلاً در آرشیو یا صف همین سریال وجود دارد.\\n"
+                f"نام ثبت‌شده: {duplicate.get('file_name') or duplicate.get('name') or 'نامشخص'}\\n"
+                "این فایل دوباره دریافت و ذخیره نشد.")
+            try:
+                await context.bot.delete_message(chat_id=msg.chat_id, message_id=msg.message_id)
+            except Exception as exc:
+                log.warning("Could not delete duplicate incoming batch upload message: %s", exc)
+            return
         items = collecting.setdefault("items", [])
         if any(int(item["message_id"]) == int(msg.message_id) for item in items):
             return
@@ -6630,10 +6678,7 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await msg.reply_text("سریال انتخاب‌شده پیدا نشد؛ عملیات لغو شد.", reply_markup=persistent_admin_keyboard("admin"))
             return
         requested_number = _episode_filename_number(file_name)
-        duplicate = db.execute(
-            "SELECT id,episode_number,name,active,file_id,file_name FROM products WHERE parent_id=? AND category='episode' AND deleted_at IS NULL AND ((? IS NOT NULL AND file_unique_id=?) OR file_id=? OR (file_name IS NOT NULL AND lower(trim(file_name))=lower(trim(?)))) ORDER BY id LIMIT 1",
-            (parent_id, file_unique_id, file_unique_id, file_id, file_name or ""),
-        ).fetchone()
+        duplicate = _find_episode_duplicate(parent_id, file_id, file_unique_id, file_name)
         if duplicate:
             visible = bool(duplicate["active"] and duplicate["file_id"])
             await msg.reply_text(

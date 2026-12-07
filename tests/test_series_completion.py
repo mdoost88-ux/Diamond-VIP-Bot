@@ -42,6 +42,12 @@ class SeriesCompletionTests(unittest.TestCase):
                 completed_by INTEGER NOT NULL,
                 actual_episode_count INTEGER NOT NULL DEFAULT 0
             );
+            CREATE TABLE series_status (
+                series_id INTEGER PRIMARY KEY,
+                status TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                updated_by INTEGER
+            );
         """)
         try:
             db.executemany(

@@ -1563,7 +1563,7 @@ def incomplete_series_uploads(limit=50):
             COALESCE((
                 SELECT COUNT(*) FROM products e
                 WHERE e.parent_id=s.id AND e.category='episode'
-                  AND e.active=1 AND e.deleted_at IS NULL AND e.file_id IS NOT NULL
+                  AND e.deleted_at IS NULL AND e.file_id IS NOT NULL
             ),0) + COALESCE((
                 SELECT COUNT(*) FROM episode_batch_items i
                 JOIN episode_batch_sessions b ON b.id=i.session_id

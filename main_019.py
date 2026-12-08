@@ -4663,104 +4663,11 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    if action == "vip_confirm":
-        if not subscription_is_valid(uid, now()):
-            context.user_data.pop("_vip_series_staging", None)
-            await q.message.reply_text("اشتراک VIP شما منقضی شده است؛ انتخاب‌ها ثبت نشدند.")
-            return
-        period = current_vip_period(uid, now())
-        staging = context.user_data.get("_vip_series_staging") or {}
-        staged_ids = []
-        if period and int(staging.get("period_id", -1)) == int(period["id"]):
-            for value in staging.get("series_ids", []):
-                try:
-                    sid = int(value)
-                except (TypeError, ValueError):
-                    continue
-                if sid not in staged_ids:
-                    staged_ids.append(sid)
-        if not period or not staged_ids:
-            await show_vip_series_choices(
-                context.bot, uid, message=q.message, user_data=context.user_data,
-                notice="انتخاب تازه‌ای برای تأیید وجود ندارد."
-            )
-            return
-        confirmed_ids = []
-        try:
-            db.execute("BEGIN IMMEDIATE")
-            fresh_period = current_vip_period(uid, now())
-            if not fresh_period or int(fresh_period["id"]) != int(period["id"]):
-                db.rollback()
-                context.user_data.pop("_vip_series_staging", None)
-                await q.message.reply_text("اشتراک یا دوره سهمیه تغییر کرده است؛ فهرست را دوباره باز کنید.")
-                return
-            already = {
-                int(row["series_id"]) for row in db.execute(
-                    "SELECT series_id FROM vip_period_selections WHERE period_id=?",
-                    (int(period["id"]),)
-                ).fetchall()
-            }
-            used_now = len(already)
-            available_now = max(0, int(period["quota_total"]) - used_now)
-            for sid in staged_ids:
-                if sid in already:
-                    continue
-                if len(confirmed_ids) >= available_now:
-                    break
-                valid = db.execute(
-                    "SELECT id FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
-                    (sid,)
-                ).fetchone()
-                if not valid:
-                    continue
-                db.execute(
-                    "INSERT INTO vip_period_selections(period_id,user_id,series_id,selected_at) VALUES(?,?,?,?)",
-                    (int(period["id"]), uid, sid, stamp())
-                )
-                confirmed_ids.append(sid)
-            db.commit()
-        except sqlite3.IntegrityError:
-            db.rollback()
-            await show_vip_series_choices(
-                context.bot, uid, message=q.message, user_data=context.user_data,
-                notice="یکی از انتخاب‌ها قبلاً ثبت شده بود؛ فهرست به‌روز شد. لطفاً دوباره تأیید کنید."
-            )
-            return
-        except Exception:
-            db.rollback()
-            log.exception("VIP multi-series confirmation failed user=%s", uid)
-            await q.message.reply_text("ثبت انتخاب‌ها انجام نشد؛ اطلاعات قبلی محفوظ است. دوباره تلاش کنید.")
-            return
-
+    if action in ("vip_confirm", "vip_cancel"):
         context.user_data.pop("_vip_series_staging", None)
-        for sid in confirmed_ids:
-            record_vip_series_start(uid, sid, at_time=now())
-            queue_vip_series_entry(uid, sid)
-            await process_vip_delivery(context, uid, sid)
-        current_period = current_vip_period(uid, now())
-        total_quota = int(current_period["quota_total"]) if current_period else int(period["quota_total"])
-        total_used = db.execute(
-            "SELECT COUNT(*) FROM vip_period_selections WHERE period_id=?",
-            (int(period["id"]),)
-        ).fetchone()[0]
-        left = max(0, total_quota - int(total_used))
-        names = []
-        if confirmed_ids:
-            placeholders = ",".join("?" for _ in confirmed_ids)
-            names = [row["name"] for row in db.execute(
-                f"SELECT name FROM products WHERE id IN ({placeholders}) ORDER BY name COLLATE NOCASE",
-                tuple(confirmed_ids)
-            ).fetchall()]
-        report = (
-            f"✅ انتخاب‌های شما ثبت نهایی شد.\n"
-            f"این مرحله: {len(confirmed_ids)} سریال\n"
-            f"مجموع انتخاب‌های این اشتراک: {total_used} از {total_quota}\n"
-            f"انتخاب باقی‌مانده: {left}"
-        )
-        if names:
-            report += "\nسریال‌های ثبت‌شده: " + "، ".join(names)
         await show_vip_series_choices(
-            context.bot, uid, message=q.message, user_data=context.user_data, notice=report
+            context.bot, uid, message=q.message, user_data=context.user_data,
+            notice="روش قدیمی تأیید گروهی دیگر فعال نیست؛ هر سریال با همان کلیک اول قطعی ثبت می‌شود."
         )
         return
 

@@ -1367,6 +1367,55 @@ async def open_secure_access(update: Update, context: ContextTypes.DEFAULT_TYPE,
         log.exception("Secure content delivery failed user=%s product=%s", user_id, product["id"])
         await update.message.reply_text("تحویل محتوا فعلاً انجام نشد. لطفاً کمی بعد دوباره تلاش کنید.")
 
+def preview_vip_migration_review(db, user_id, start_date, end_date, months):
+    """Read-only validation for the admin confirmation screen."""
+    user_id, months = int(user_id), int(months)
+    if not 1 <= months <= 12:
+        raise ValueError("مدت اشتراک باید بین ۱ تا ۱۲ ماه باشد.")
+    start, end = parse_date(str(start_date)), parse_date(str(end_date))
+    if end <= start or add_calendar_months(start, months).date() != end.date():
+        raise ValueError("تاریخ پایان با مدت اشتراک هم‌خوانی ندارد.")
+    review = db.execute(
+        "SELECT reason,blocks_access,resolved_at FROM vip_migration_review WHERE user_id=?",
+        (user_id,)
+    ).fetchone()
+    if not review or review["resolved_at"]:
+        raise ValueError("پرونده وجود ندارد یا قبلاً تعیین‌تکلیف شده است.")
+    if review["reason"] != "ambiguous_legacy_subscription_history" or not int(review["blocks_access"] or 0):
+        raise ValueError("این پرونده از نوع مسدودکننده و قابل اصلاح با این روش نیست.")
+    sub = db.execute(
+        "SELECT status,start_date,end_date FROM subscriptions WHERE user_id=?",
+        (user_id,)
+    ).fetchone()
+    if not sub or sub["status"] != "active":
+        raise ValueError("اشتراک کاربر فعال نیست؛ رفع مسدودسازی از این مسیر مجاز نیست.")
+    sub_start, sub_end = parse_date(sub["start_date"]), parse_date(sub["end_date"])
+    if start < sub_start or end > sub_end or sub_end <= now():
+        raise ValueError("بازه واردشده باید داخل بازه اشتراک فعال و هنوز معتبر کاربر باشد.")
+    existing_periods = db.execute(
+        "SELECT start_date,end_date FROM vip_subscription_periods WHERE user_id=?",
+        (user_id,)
+    ).fetchall()
+    for existing in existing_periods:
+        old_start, old_end = parse_date(existing["start_date"]), parse_date(existing["end_date"])
+        if start < old_end and old_start < end:
+            raise ValueError("بازه با یک دوره ثبت‌شده هم‌پوشانی دارد؛ اصلاح متوقف شد.")
+    legacy = db.execute(
+        """SELECT id,series_id,selected_at FROM vip_series_selections
+           WHERE user_id=? AND COALESCE(period_id,0)=0 ORDER BY selected_at,id""",
+        (user_id,)
+    ).fetchall()
+    eligible = [row for row in legacy if start <= parse_date(row["selected_at"]) < end]
+    series_ids = [int(row["series_id"]) for row in eligible]
+    if len(series_ids) != len(set(series_ids)):
+        raise ValueError("برای یک سریال چند انتخاب قدیمی در این بازه وجود دارد؛ نیازمند بررسی دستی جداگانه است.")
+    if len(series_ids) > months * 3:
+        raise ValueError("تعداد انتخاب‌های قدیمی از سهمیه این دوره بیشتر است؛ هیچ تغییری انجام نمی‌شود.")
+    return {"mapped": len(eligible), "quota": months * 3,
+            "remaining": months * 3 - len(eligible),
+            "series_ids": series_ids, "start": stamp(start), "end": stamp(end)}
+
+
 def resolve_vip_migration_review(db, user_id, admin_id, start_date, end_date, months, note):
     """Resolve one ambiguous legacy VIP case using explicit admin-supplied dates.
 
@@ -5806,6 +5855,93 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         report = "\n".join(lines)
         for offset in range(0, len(report), 3500):
             await q.message.reply_text(report[offset:offset + 3500])
+        can_resolve = (review["reason"] == "ambiguous_legacy_subscription_history"
+                       and int(review["blocks_access"] or 0) == 1
+                       and review["subscription_status"] == "active")
+        detail_buttons = [
+            [InlineKeyboardButton("بازگشت به فهرست بررسی", callback_data="vip_migration_review")],
+            [InlineKeyboardButton("پنل مدیریت", callback_data="admin")]
+        ]
+        if can_resolve:
+            detail_buttons.insert(0, [InlineKeyboardButton(
+                "🛠 آغاز اصلاح با پیش‌نمایش", callback_data=f"vip_migration_resolve_{target_uid}"
+            )])
+        await q.message.reply_text(
+            "برای پرونده‌های واجد شرایط، ابتدا تاریخ‌ها و مدارک را وارد و پیش‌نمایش را بررسی کنید؛ هیچ تغییری بدون تأیید نهایی ثبت نمی‌شود.",
+            reply_markup=InlineKeyboardMarkup(detail_buttons)
+        )
+        return
+
+    if action.startswith("vip_migration_resolve_"):
+        if not is_admin(uid):
+            return
+        try:
+            target_uid = int(action.rsplit("_", 1)[1])
+        except (ValueError, IndexError):
+            return
+        review = db.execute(
+            "SELECT reason,blocks_access,resolved_at FROM vip_migration_review WHERE user_id=?",
+            (target_uid,)
+        ).fetchone()
+        sub = db.execute("SELECT status FROM subscriptions WHERE user_id=?", (target_uid,)).fetchone()
+        if (not review or review["resolved_at"] or review["reason"] != "ambiguous_legacy_subscription_history"
+                or not int(review["blocks_access"] or 0) or not sub or sub["status"] != "active"):
+            await q.message.reply_text("این پرونده شرایط آغاز اصلاح را ندارد یا قبلاً تعیین‌تکلیف شده است.")
+            return
+        context.user_data["vip_migration_form"] = {"user_id": target_uid}
+        context.user_data["admin_state"] = "vip_migration_start"
+        await q.message.reply_text(
+            "تاریخ شروع دوره را به شمسی وارد کنید (مثلاً ۱۴۰۵/۰۹/۰۱). تاریخ باید با سوابق اشتراک تطبیق داشته باشد.",
+            reply_markup=persistent_back_only_keyboard()
+        )
+        return
+
+    if action.startswith("vip_migration_confirm_"):
+        if not is_admin(uid):
+            return
+        try:
+            target_uid = int(action.rsplit("_", 1)[1])
+            form = context.user_data.get("vip_migration_form") or {}
+            if int(form.get("user_id") or 0) != target_uid or not form.get("note"):
+                raise ValueError("اطلاعات پیش‌نمایش منقضی شده است؛ دوباره از پرونده شروع کنید.")
+            preview = preview_vip_migration_review(
+                db, target_uid, form["start"], form["end"], form["months"]
+            )
+            result = resolve_vip_migration_review(
+                db, target_uid, uid, form["start"], form["end"], form["months"], form["note"]
+            )
+            context.user_data.pop("vip_migration_form", None)
+            context.user_data.pop("admin_state", None)
+            await q.message.reply_text(
+                f"✅ پرونده تعیین‌تکلیف شد. شناسه دوره: {result['period_id']} | "
+                f"انتخاب‌های منتقل‌شده: {result['mapped']} | سهمیه کل: {preview['quota']}",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("بازگشت به فهرست بررسی", callback_data="vip_migration_review")],
+                    [InlineKeyboardButton("پنل مدیریت", callback_data="admin")]
+                ])
+            )
+        except Exception as exc:
+            await q.message.reply_text(
+                f"اصلاح انجام نشد: {exc}",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("بازگشت به پرونده", callback_data=f"vip_migration_review_user_{target_uid}")],
+                    [InlineKeyboardButton("پنل مدیریت", callback_data="admin")]
+                ])
+            )
+        return
+
+    if action == "vip_migration_cancel":
+        if not is_admin(uid):
+            return
+        context.user_data.pop("vip_migration_form", None)
+        context.user_data.pop("admin_state", None)
+        await q.message.reply_text("فرآیند اصلاح لغو شد؛ هیچ تغییری در سوابق ایجاد نشد.",
+                                   reply_markup=InlineKeyboardMarkup([
+                                       [InlineKeyboardButton("بازگشت به فهرست بررسی", callback_data="vip_migration_review")],
+                                       [InlineKeyboardButton("پنل مدیریت", callback_data="admin")]
+                                   ]))
+        return
+
         await q.message.reply_text(
             "پس از تطبیق مدارک، اصلاح باید جداگانه و با ثبت دلیل انجام شود.",
             reply_markup=InlineKeyboardMarkup([
@@ -6611,6 +6747,74 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if len(matches) > 1:
             await update.message.reply_text("⚠️ این عنوان با چند سریال مطابقت دارد؛ فهرست آرشیو را دوباره باز کنید.")
             return
+    if state in ("vip_migration_start", "vip_migration_months", "vip_migration_end", "vip_migration_note"):
+        form = context.user_data.get("vip_migration_form") or {}
+        try:
+            if not form.get("user_id"):
+                raise ValueError("فرآیند اصلاح منقضی شده است؛ از پرونده دوباره شروع کنید.")
+            if state == "vip_migration_start":
+                form["start"] = _receipt_date_bound(text_value, False)
+                context.user_data["admin_state"] = "vip_migration_months"
+                await update.message.reply_text("مدت دوره را به ماه وارد کنید (۱ تا ۱۲).",
+                                                reply_markup=persistent_back_only_keyboard())
+                return
+            if state == "vip_migration_months":
+                raw = text_value.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")).strip()
+                months = int(raw)
+                if not 1 <= months <= 12:
+                    raise ValueError("مدت باید بین ۱ تا ۱۲ ماه باشد.")
+                form["months"] = months
+                expected_end = add_calendar_months(parse_date(form["start"]), months)
+                jy, jm, jd = _gregorian_to_jalali(expected_end.year, expected_end.month, expected_end.day)
+                form["expected_end"] = expected_end.isoformat()
+                context.user_data["admin_state"] = "vip_migration_end"
+                await update.message.reply_text(
+                    f"تاریخ پایان محاسبه‌شده: {_persian_digits(f'{jy:04d}/{jm:02d}/{jd:02d}')}\n"
+                    "تاریخ پایان مستند را هم به شمسی وارد کنید تا با محاسبه تطبیق داده شود.",
+                    reply_markup=persistent_back_only_keyboard()
+                )
+                return
+            if state == "vip_migration_end":
+                form["end"] = _receipt_date_bound(text_value, False)
+                if parse_date(form["end"]).date() != parse_date(form["expected_end"]).date():
+                    raise ValueError("تاریخ پایان واردشده با مدت و تاریخ شروع هم‌خوانی ندارد.")
+                context.user_data["admin_state"] = "vip_migration_note"
+                await update.message.reply_text("توضیح مستند مدیر را وارد کنید (حداکثر ۵۰۰ نویسه).",
+                                                reply_markup=persistent_back_only_keyboard())
+                return
+            note = text_value.strip()
+            if not note or len(note) > 500:
+                raise ValueError("توضیح باید بین ۱ تا ۵۰۰ نویسه باشد.")
+            form["note"] = note
+            preview = preview_vip_migration_review(
+                db, int(form["user_id"]), form["start"], form["end"], int(form["months"])
+            )
+            form["preview_series_ids"] = preview["series_ids"]
+            context.user_data["vip_migration_form"] = form
+            context.user_data["admin_state"] = None
+            await update.message.reply_text(
+                f"🔎 پیش‌نمایش اصلاح پرونده کاربر {form['user_id']}\n"
+                f"شروع: {format_jalali_datetime(form['start'])}\n"
+                f"پایان: {format_jalali_datetime(form['end'])}\n"
+                f"مدت: {form['months']} ماه | سهمیه کل: {preview['quota']}\n"
+                f"انتخاب‌های قدیمی قابل اتصال: {preview['mapped']}\n"
+                f"سهمیه باقی‌مانده پس از اتصال: {preview['remaining']}\n"
+                f"شناسه سریال‌ها: {', '.join(map(str, preview['series_ids'])) or 'موردی نیست'}\n"
+                f"یادداشت مدیر: {note}\n\n"
+                "با تأیید، یک دوره ثبت و پرونده رفع مسدودسازی می‌شود. این عملیات قابل برگشت خودکار نیست.",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("✅ تأیید و ثبت اصلاح", callback_data=f"vip_migration_confirm_{form['user_id']}")],
+                    [InlineKeyboardButton("❌ لغو بدون تغییر", callback_data="vip_migration_cancel")]
+                ])
+            )
+            return
+        except Exception as exc:
+            await update.message.reply_text(
+                f"ورودی یا مدارک معتبر نیست: {exc}\nدوباره وارد کنید یا بازگشت را بزنید.",
+                reply_markup=persistent_back_only_keyboard()
+            )
+            return
+
     if not state:
         return
 

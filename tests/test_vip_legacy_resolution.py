@@ -261,5 +261,73 @@ class VipLegacyResolutionTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM vip_subscription_periods").fetchone()[0], 0)
 
 
+class VipLegacyHandlerWiringTests(unittest.TestCase):
+    """Static wiring regressions for the Telegram admin flow.
+
+    These checks complement helper-level SQLite tests: they ensure the real
+    callback/text handlers keep their authorization and fail-closed guards.
+    """
+    @classmethod
+    def setUpClass(cls):
+        cls.tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        cls.callbacks = next(
+            node for node in cls.tree.body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "callbacks"
+        )
+        cls.admin_text = next(
+            node for node in cls.tree.body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "admin_text"
+        )
+
+    @staticmethod
+    def source(node):
+        return ast.unparse(node)
+
+    def callback_branch(self, prefix):
+        for node in ast.walk(self.callbacks):
+            if not isinstance(node, ast.If):
+                continue
+            test = self.source(node.test)
+            if f'startswith("{prefix}")' in test or f"== '{prefix}'" in test:
+                return node
+        self.fail(f"callback branch not found: {prefix}")
+
+    def test_review_and_start_callbacks_require_admin(self):
+        for prefix in ("vip_migration_review_user_", "vip_migration_resolve_"):
+            branch = self.callback_branch(prefix)
+            self.assertTrue(
+                any(isinstance(child, ast.If) and "is_admin(uid)" in self.source(child.test)
+                    and self.source(child.test).startswith("not ")
+                    for child in branch.body[:3]),
+                f"{prefix} must reject non-admin callers before reading or changing case data",
+            )
+
+    def test_confirm_callback_rechecks_preview_and_real_selection_ids(self):
+        branch = self.callback_branch("vip_migration_confirm_")
+        code = self.source(branch)
+        self.assertIn("if not is_admin(uid)", code)
+        self.assertIn("preview_vip_migration_review", code)
+        self.assertIn("preview[\"selection_ids\"]", code)
+        self.assertIn("expected_selection_ids=form[\"preview_selection_ids\"]", code)
+        self.assertIn("resolve_vip_migration_review", code)
+
+    def test_cancel_callback_clears_form_and_admin_state_without_resolving(self):
+        branch = self.callback_branch("vip_migration_cancel")
+        code = self.source(branch)
+        self.assertIn('context.user_data.pop("vip_migration_form", None)', code)
+        self.assertIn('context.user_data.pop("admin_state", None)', code)
+        self.assertNotIn("resolve_vip_migration_review", code)
+
+    def test_text_handler_routes_all_four_migration_input_states(self):
+        code = self.source(self.admin_text)
+        for state in (
+            "vip_migration_start", "vip_migration_months",
+            "vip_migration_end", "vip_migration_note",
+        ):
+            self.assertIn(state, code)
+        self.assertIn("preview_vip_migration_review", code)
+        self.assertIn("preview_selection_ids", code)
+
+
 if __name__ == "__main__":
     unittest.main()

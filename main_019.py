@@ -271,6 +271,15 @@ CREATE TABLE IF NOT EXISTS content_delivery_messages (
     deleted_at TEXT,
     delete_error TEXT
 );
+CREATE TABLE IF NOT EXISTS delivery_acknowledgements (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ user_id INTEGER NOT NULL,
+ product_id INTEGER NOT NULL,
+ message_id INTEGER NOT NULL,
+ acknowledged_at TEXT NOT NULL,
+ UNIQUE(user_id, product_id, message_id)
+);
+
 CREATE TABLE IF NOT EXISTS bottom_keyboard_actions (
     key_text TEXT PRIMARY KEY,
     action TEXT NOT NULL,
@@ -1278,11 +1287,11 @@ async def deliver_media(bot, chat_id, product, caption, reply_markup=None):
     return await bot.send_video(video=product["file_id"], **common)
 
 
-async def send_stored_media(bot, user_id, product, caption=None):
-    """Send the stored Telegram file_id directly with Telegram content protection."""
+async def send_stored_media(bot, user_id, product, caption=None, reply_markup=None):
+    """Send stored Telegram media with protection and optional delivery controls."""
     if not product or not product["file_id"]:
         raise RuntimeError("فایل این محتوا در ربات موجود نیست یا حذف شده است.")
-    return await deliver_media(bot, user_id, product, caption or product["name"])
+    return await deliver_media(bot, user_id, product, caption or product["name"], reply_markup=reply_markup)
 
 
 
@@ -1616,6 +1625,12 @@ def current_vip_user_ids(at_time=None):
 def resend_keyboard(product_id, access_type="vip"):
     prefix = "resend_purchase_" if access_type == "purchase" else "resend_"
     return InlineKeyboardMarkup([[InlineKeyboardButton("🔄 دریافت مجدد محتوا", callback_data=f"{prefix}{product_id}")]])
+
+
+def record_delivery_acknowledgement(user_id, product_id, message_id):
+    """Record explicit customer receipt acknowledgement, not proof of viewing."""
+    db.execute("INSERT OR IGNORE INTO delivery_acknowledgements(user_id,product_id,message_id,acknowledged_at) VALUES(?,?,?,?)", (int(user_id), int(product_id), int(message_id), stamp()))
+    db.commit()
 
 
 def log_content_delivery(user_id, product_id, access_type, event_type):

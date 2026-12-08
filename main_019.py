@@ -2674,15 +2674,27 @@ async def show_failed_deliveries(update: Update, context: ContextTypes.DEFAULT_T
         FROM vip_episode_deliveries d JOIN products p ON p.id=d.episode_id
         WHERE d.status IN ('failed','pending')
     ) ORDER BY created_at DESC LIMIT 25""").fetchall()
-    if not rows:
+    attempts = db.execute(
+        "SELECT id,user_id,product_id,access_type,error_text FROM delivery_attempts "
+        "WHERE status='failed' ORDER BY attempted_at DESC LIMIT 15"
+    ).fetchall()
+    if not rows and not attempts:
         await update.callback_query.message.reply_text("ارسال ناموفقی در صف وجود ندارد.")
         return
     lines = ["⚠️ ارسال‌های نیازمند بررسی:"]
     for r in rows:
         lines.append(f"کاربر {r['user_id']} | {r['kind']} {r['name']} | تلاش: {r['retry_count']} | {str(r['error'] or 'در انتظار')[:100]}")
-    await update.callback_query.message.reply_text("\n".join(lines), reply_markup=InlineKeyboardMarkup([
-        [InlineKeyboardButton("🔄 تلاش مجدد همه", callback_data="retry_failed")]
-    ], navigation=False))
+    buttons = [[InlineKeyboardButton("🔄 تلاش مجدد همه", callback_data="retry_failed")]]
+    for attempt in attempts:
+        product = db.execute("SELECT name FROM products WHERE id=?", (int(attempt["product_id"]),)).fetchone()
+        name = product["name"] if product else f"محتوا #{attempt['product_id']}"
+        lines.append(f"❌ تلاش #{attempt['id']} | کاربر {attempt['user_id']} | {name} | {str(attempt['error_text'] or 'خطا')[:80]}")
+        buttons.append([InlineKeyboardButton(
+            f"🔁 تلاش مجدد #{attempt['id']}", callback_data=f"retry_delivery_attempt_{int(attempt['id'])}"
+        )])
+    await update.callback_query.message.reply_text(
+        "\n".join(lines), reply_markup=InlineKeyboardMarkup(buttons, navigation=False)
+    )
 
 
 async def retry_all_failed(context: ContextTypes.DEFAULT_TYPE):
@@ -4227,6 +4239,51 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             [InlineKeyboardButton("🎬 مدیریت قیمت سریال‌ها", callback_data="product_prices")],
             [InlineKeyboardButton("🔙 بازگشت", callback_data="admin_sec_settings")]
         ]))
+        return
+
+    if action.startswith("retry_delivery_attempt_"):
+        if not is_admin(uid):
+            return
+        try:
+            attempt_id = int(action.rsplit("_", 1)[1])
+        except ValueError:
+            await q.answer("شناسه تلاش نامعتبر است.", show_alert=True)
+            return
+        attempt = db.execute(
+            "SELECT * FROM delivery_attempts WHERE id=? AND status='failed'", (attempt_id,)
+        ).fetchone()
+        if not attempt:
+            await q.answer("این تلاش ناموفق دیگر قابل retry نیست.", show_alert=True)
+            return
+        product = db.execute(
+            "SELECT * FROM products WHERE id=? AND category='episode' AND active=1 "
+            "AND deleted_at IS NULL AND file_id IS NOT NULL", (int(attempt["product_id"]),)
+        ).fetchone()
+        if not product:
+            await q.answer("فایل قسمت موجود نیست یا غیرفعال شده است.", show_alert=True)
+            return
+        target = int(attempt["user_id"])
+        parent = db.execute("SELECT * FROM products WHERE id=?", (int(product["parent_id"]),)).fetchone()
+        allowed = bool(parent and (has_purchase_access(target, parent) or has_vip_access(target, parent)))
+        if not allowed:
+            await q.answer("دسترسی فعلی مشتری معتبر نیست؛ ارسال انجام نشد.", show_alert=True)
+            return
+        try:
+            sent = await send_stored_media(
+                context.bot, target, product,
+                f"{parent['name']} - قسمت {_episode_display_number(product):02d} - {product['name']}",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                    "✅ دریافت کردم", callback_data=f"delivery_ack_{int(product['id'])}"
+                )]])
+            )
+            log_delivery_message(target, int(product["id"]), sent)
+            record_delivery_attempt(target, product, attempt["access_type"], "manual_retry", "sent", message=sent)
+            log_content_delivery(target, int(product["id"]), attempt["access_type"], "manual_retry")
+            await q.answer("ارسال مجدد انجام شد.")
+        except Exception as retry_error:
+            record_delivery_attempt(target, product, attempt["access_type"], "manual_retry", "failed", error=retry_error)
+            log.exception("Manual delivery retry failed attempt=%s", attempt_id)
+            await q.answer("ارسال مجدد ناموفق بود؛ خطا ثبت شد.", show_alert=True)
         return
 
     if action.startswith("download_all_"):

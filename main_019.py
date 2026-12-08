@@ -4415,7 +4415,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             episode_id = int(action.rsplit("_", 1)[1])
             message_id = int(q.message.message_id)
         except (ValueError, AttributeError, IndexError):
-            await q.answer("درخواست تأیید نامعتبر است.", show_alert=True)
+            await q.message.reply_text("درخواست تأیید دریافت نامعتبر است.")
             return
         sent_row = db.execute(
             "SELECT 1 FROM content_delivery_messages WHERE user_id=? AND product_id=? "
@@ -4423,14 +4423,19 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             (int(uid), episode_id, message_id)
         ).fetchone()
         if not sent_row:
-            await q.answer("این پیام تحویل برای حساب شما ثبت نشده است.", show_alert=True)
+            await q.message.reply_text("این پیام تحویل برای حساب شما ثبت نشده است.")
             return
         record_delivery_acknowledgement(uid, episode_id, message_id)
-        await q.answer("تأیید دریافت شما ثبت شد.")
         try:
-            await raw_q.edit_message_reply_markup(reply_markup=None)
+            await q.message.edit_caption(
+                caption=(q.message.caption or "") + "\n\n✅ دریافت شما ثبت شد.",
+                reply_markup=None
+            )
         except Exception:
-            pass
+            try:
+                await raw_q.edit_message_reply_markup(reply_markup=None)
+            except Exception:
+                pass
         return
 
     if action.startswith("retry_delivery_attempt_"):

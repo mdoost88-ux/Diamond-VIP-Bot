@@ -849,9 +849,15 @@ def admin_can_text_state(user_id, state):
     if role in ("owner", "full"):
         return True
     if role == "content":
-        return str(state or "").startswith(("episode_", "series_", "archive_", "product_", "price_"))
+        return str(state or "").startswith((
+            "episode_", "series_", "archive_", "product_", "price_", "new_",
+            "bulk_price", "confirm_bulk_price", "confirm_single_series_price",
+            "selected_price_value", "single_series_price_value"
+        ))
     if role == "finance":
-        return str(state or "").startswith(("receipt_", "order_", "vip_", "manualsub"))
+        return str(state or "").startswith((
+            "receipt_", "order_", "vip_", "manualsub", "manual_", "price_value"
+        ))
     if role == "support":
         return str(state or "").startswith(("customer_", "manual_user_"))
     return False

@@ -884,18 +884,13 @@ def persistent_admin_keyboard(section="admin"):
         ]
     else:
         rows = [
-            [KeyboardButton("➕ افزودن سریال"), KeyboardButton("➕ افزودن قسمت")],
-            [KeyboardButton("🗂 مدیریت محتوا")],
-            [KeyboardButton("🗃 آرشیو سریال‌ها")],
-            [KeyboardButton("🔢 تغییر شماره قسمت")],
-            [KeyboardButton("💰 مدیریت قیمت سریال‌ها"), KeyboardButton("👑 قیمت پلن‌های VIP")],
-            [KeyboardButton("👑 مدیریت اشتراک‌ها"), KeyboardButton("➕ تمدید دستی VIP")],
-            [KeyboardButton("📋 سفارش‌های در انتظار"), KeyboardButton("🧾 آرشیو رسیدها")],
-            [KeyboardButton("👥 مشتریان")],
-            [KeyboardButton("🧩 بررسی اشتراک‌های قدیمی")],
-            [KeyboardButton("🔎 جست‌وجو و پرونده مشتری")],
-            [KeyboardButton("📊 گزارش فروش"), KeyboardButton("📚 گزارش سریال‌ها")],
-            [KeyboardButton("📈 داشبورد مدیریتی"), KeyboardButton("⚠️ ارسال‌های ناموفق")],
+            [KeyboardButton("👥 ۱. مشتریان"), KeyboardButton("🛒 ۲. خریداران")],
+            [KeyboardButton("💰 ۳. امور مالی و فروش")],
+            [KeyboardButton("🎬 ۴. مدیریت سریال و قسمت‌ها")],
+            [KeyboardButton("📨 ۵. کنترل ارسال و رسیدها")],
+            [KeyboardButton("📊 ۶. گزارش‌های مدیریتی")],
+            [KeyboardButton("🔐 ۷. مدیران و سطح دسترسی")],
+            [KeyboardButton("⚙️ ۸. تنظیمات ربات")],
             [KeyboardButton("🔙 بازگشت")],
         ]
     rows = _dedupe_navigation_rows(rows)
@@ -978,6 +973,14 @@ async def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYP
         "⚙️ پنل مدیریت": "admin",
     }
     admin_routes = {
+        "👥 ۱. مشتریان": "admin_sec_customers",
+        "🛒 ۲. خریداران": "admin_sec_buyers",
+        "💰 ۳. امور مالی و فروش": "admin_sec_finance",
+        "🎬 ۴. مدیریت سریال و قسمت‌ها": "admin_sec_series",
+        "📨 ۵. کنترل ارسال و رسیدها": "admin_sec_delivery",
+        "📊 ۶. گزارش‌های مدیریتی": "admin_sec_reports",
+        "🔐 ۷. مدیران و سطح دسترسی": "admin_sec_roles",
+        "⚙️ ۸. تنظیمات ربات": "admin_sec_settings",
         "🔙 پنل مدیریت": "admin", "🗃 آرشیو سریال‌ها": "archive_series", "🗂 مدیریت محتوا": "manage_products",
         "🔢 تغییر شماره قسمت": "episode_renumber_menu",
         "🗂 محتوای فعال": "manage_products", "📦 محتوای غیرفعال": "manage_inactive",

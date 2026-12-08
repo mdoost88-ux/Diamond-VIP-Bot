@@ -5790,18 +5790,6 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 lines.append(f"{item['name'] or 'سریال حذف‌شده'} (#{item['series_id']}) | دوره {item['period_id']} | {format_jalali_datetime(item['selected_at'])}")
         else:
             lines.append("انتخاب قدیمی ثبت‌شده‌ای پیدا نشد.")
-        lines.extend(["", "انتخاب‌های موقت:"])
-        pending = db.execute(
-            """SELECT v.series_id,v.period_id,v.selected_at,p.name
-               FROM vip_pending_series_selections v LEFT JOIN products p ON p.id=v.series_id
-               WHERE v.user_id=? ORDER BY v.selected_at LIMIT 100""",
-            (target_uid,)
-        ).fetchall()
-        if pending:
-            for item in pending:
-                lines.append(f"{item['name'] or 'سریال حذف‌شده'} (#{item['series_id']}) | دوره {item['period_id']} | {format_jalali_datetime(item['selected_at'])}")
-        else:
-            lines.append("انتخاب موقت ثبت‌شده‌ای پیدا نشد.")
         lines.extend(["", "سوابق شروع/تحویل سریال:"])
         progress = db.execute(
             """SELECT v.series_id,v.period_id,v.started_at,v.last_episode_id,p.name

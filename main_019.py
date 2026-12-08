@@ -2120,7 +2120,10 @@ async def deliver_purchased_product(bot, user_id, product, event_type="initial")
         try:
             sent = await send_stored_media(
                 bot, int(user_id), episode,
-                f"{product['name']} - قسمت {_episode_display_number(episode):02d} - {episode['name']}"
+                f"{product['name']} - قسمت {_episode_display_number(episode):02d} - {episode['name']}",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                    "✅ دریافت کردم", callback_data=f"delivery_ack_{int(episode['id'])}"
+                )]])
             )
             log_delivery_message(int(user_id), int(episode["id"]), sent)
             log_content_delivery(int(user_id), int(episode["id"]), "purchase", "initial_episode_delivery")
@@ -2170,7 +2173,10 @@ async def deliver_series_batch(update, context, series_id, start_index=0):
             return
         try:
             sent = await send_stored_media(context.bot, uid, episode,
-                f"{series['name']} - قسمت {_episode_display_number(episode):02d} - {episode['name']}")
+                f"{series['name']} - قسمت {_episode_display_number(episode):02d} - {episode['name']}",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                    "✅ دریافت کردم", callback_data=f"delivery_ack_{int(episode['id'])}"
+                )]]))
             log_delivery_message(uid, episode['id'], sent)
             access = "purchase" if has_purchase_access(uid, series) else "vip"
             if access == "vip":
@@ -4168,6 +4174,28 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "در این صفحه هیچ مقدار یا تنظیمی بدون ثبت و کنترل تغییر داده نمی‌شود.",
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت", callback_data="admin_sec_settings")]])
         )
+        return
+
+    if action.startswith("delivery_ack_"):
+        try:
+            episode_id = int(action.rsplit("_", 1)[1])
+            message_id = int(q.message.message_id)
+        except (ValueError, AttributeError, IndexError):
+            await q.answer("درخواست تأیید نامعتبر است.", show_alert=True)
+            return
+        sent_row = db.execute(
+            "SELECT 1 FROM content_delivery_messages WHERE user_id=? AND product_id=? AND message_id=? AND deleted_at IS NULL LIMIT 1",
+            (int(uid), episode_id, message_id)
+        ).fetchone()
+        if not sent_row:
+            await q.answer("این پیام تحویل برای حساب شما ثبت نشده است.", show_alert=True)
+            return
+        record_delivery_acknowledgement(uid, episode_id, message_id)
+        await q.answer("تأیید دریافت شما ثبت شد.")
+        try:
+            await q.edit_message_reply_markup(reply_markup=None)
+        except Exception:
+            pass
         return
 
     if action.startswith("download_all_"):

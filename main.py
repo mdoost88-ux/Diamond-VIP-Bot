@@ -1365,6 +1365,108 @@ async def open_secure_access(update: Update, context: ContextTypes.DEFAULT_TYPE,
         log.exception("Secure content delivery failed user=%s product=%s", user_id, product["id"])
         await update.message.reply_text("تحویل محتوا فعلاً انجام نشد. لطفاً کمی بعد دوباره تلاش کنید.")
 
+def resolve_vip_migration_review(db, user_id, admin_id, start_date, end_date, months, note):
+    """Resolve one ambiguous legacy VIP case using explicit admin-supplied dates.
+
+    Only unassigned legacy selections inside the declared half-open period are
+    mapped. All writes, the audit record, and review clearance share one transaction.
+    """
+    user_id, admin_id, months = int(user_id), int(admin_id), int(months)
+    note = str(note or "").strip()
+    if not note:
+        raise ValueError("برای ثبت اصلاح، توضیح مستند مدیر الزامی است.")
+    if not 1 <= months <= 12:
+        raise ValueError("مدت اشتراک باید بین ۱ تا ۱۲ ماه باشد.")
+    start, end = parse_date(str(start_date)), parse_date(str(end_date))
+    if end <= start or add_calendar_months(start, months).date() != end.date():
+        raise ValueError("تاریخ پایان با مدت اشتراک هم‌خوانی ندارد.")
+
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        review = db.execute(
+            "SELECT reason,resolved_at FROM vip_migration_review WHERE user_id=?",
+            (user_id,)
+        ).fetchone()
+        if not review:
+            raise ValueError("پرونده بررسی برای این کاربر وجود ندارد.")
+        if review["resolved_at"]:
+            db.rollback()
+            return {"status": "already_resolved", "period_id": None, "mapped": 0}
+
+        existing_periods = db.execute(
+            "SELECT start_date,end_date FROM vip_subscription_periods WHERE user_id=?",
+            (user_id,)
+        ).fetchall()
+        for existing in existing_periods:
+            old_start, old_end = parse_date(existing["start_date"]), parse_date(existing["end_date"])
+            if start < old_end and old_start < end:
+                raise ValueError("بازه با یک دوره ثبت‌شده هم‌پوشانی دارد؛ اصلاح متوقف شد.")
+
+        legacy = db.execute(
+            """SELECT id,series_id,selected_at FROM vip_series_selections
+               WHERE user_id=? AND COALESCE(period_id,0)=0
+               ORDER BY selected_at,id""",
+            (user_id,)
+        ).fetchall()
+        eligible = []
+        for row in legacy:
+            selected_at = parse_date(row["selected_at"])
+            if start <= selected_at < end:
+                eligible.append(row)
+
+        series_ids = [int(row["series_id"]) for row in eligible]
+        if len(series_ids) != len(set(series_ids)):
+            raise ValueError("برای یک سریال چند انتخاب قدیمی در این بازه وجود دارد؛ نیازمند بررسی دستی جداگانه است.")
+        if len(series_ids) > months * 3:
+            raise ValueError("تعداد انتخاب‌های قدیمی از سهمیه این دوره بیشتر است؛ هیچ تغییری انجام نشد.")
+
+        cur = db.execute(
+            """INSERT INTO vip_subscription_periods
+               (user_id,start_date,end_date,quota_total,created_at,source,order_id)
+               VALUES(?,?,?,?,?,'manual_migration_review',NULL)""",
+            (user_id, stamp(start), stamp(end), months * 3, stamp())
+        )
+        period_id = int(cur.lastrowid)
+        for row in eligible:
+            conflict = db.execute(
+                "SELECT 1 FROM vip_period_selections WHERE period_id=? AND series_id=?",
+                (period_id, int(row["series_id"]))
+            ).fetchone()
+            if conflict:
+                raise ValueError("تعارض در ثبت انتخاب سریال؛ اصلاح لغو شد.")
+            db.execute(
+                """INSERT INTO vip_period_selections(period_id,user_id,series_id,selected_at)
+                   VALUES(?,?,?,?)""",
+                (period_id, user_id, int(row["series_id"]), row["selected_at"])
+            )
+            db.execute(
+                "UPDATE vip_series_selections SET period_id=? WHERE id=? AND COALESCE(period_id,0)=0",
+                (period_id, int(row["id"]))
+            )
+
+        resolved_at = stamp()
+        audit_note = f"{note} | period_id={period_id} | months={months} | mapped={len(eligible)}"
+        db.execute(
+            """INSERT INTO admin_logs(admin_id,action,details,created)
+               VALUES(?,?,?,?)""",
+            (admin_id, "vip_legacy_migration_resolved",
+             f"user={user_id}, {audit_note}", resolved_at)
+        )
+        db.execute(
+            """UPDATE vip_migration_review
+               SET blocks_access=0,resolved_at=?,resolved_by=?,resolution_note=?
+               WHERE user_id=? AND resolved_at IS NULL""",
+            (resolved_at, admin_id, audit_note, user_id)
+        )
+        if db.total_changes < 1:
+            raise RuntimeError("ثبت رفع بررسی انجام نشد.")
+        db.commit()
+        return {"status": "resolved", "period_id": period_id, "mapped": len(eligible)}
+    except Exception:
+        db.rollback()
+        raise
+
+
 def subscription_is_valid(user_id, at_time=None):
     at_time = at_time or now()
     unresolved_migration = db.execute(

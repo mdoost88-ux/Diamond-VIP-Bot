@@ -3157,6 +3157,39 @@ def _reschedule_episode_batch(context, user_id, chat_id):
     return True
 
 
+def get_vip_migration_history(db, target_uid):
+    """Return confirmed, pending and delivery-progress history for a VIP review case."""
+    confirmed = db.execute(
+        """SELECT ps.period_id, ps.series_id, COALESCE(p.name, 'سریال #' || ps.series_id) AS series_name,
+                  ps.selected_at
+           FROM vip_period_selections ps
+           LEFT JOIN products p ON p.id=ps.series_id
+           WHERE ps.user_id=? ORDER BY ps.period_id, ps.selected_at, ps.series_id""",
+        (int(target_uid),)
+    ).fetchall()
+    pending = db.execute(
+        """SELECT ps.period_id, ps.series_id, COALESCE(p.name, 'سریال #' || ps.series_id) AS series_name,
+                  ps.selected_at
+           FROM vip_pending_series_selections ps
+           LEFT JOIN products p ON p.id=ps.series_id
+           WHERE ps.user_id=? ORDER BY ps.period_id, ps.selected_at, ps.series_id""",
+        (int(target_uid),)
+    ).fetchall()
+    progress = db.execute(
+        """SELECT sp.period_id, sp.series_id, COALESCE(p.name, 'سریال #' || sp.series_id) AS series_name,
+                  sp.started_at, sp.last_episode_id
+           FROM vip_series_period_progress sp
+           LEFT JOIN products p ON p.id=sp.series_id
+           WHERE sp.user_id=? ORDER BY sp.period_id, sp.started_at, sp.series_id""",
+        (int(target_uid),)
+    ).fetchall()
+    return {
+        "confirmed": [dict(row) for row in confirmed],
+        "pending": [dict(row) for row in pending],
+        "progress": [dict(row) for row in progress],
+    }
+
+
 async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     raw_q = update.callback_query
     if raw_q is None:
@@ -5740,6 +5773,37 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 )
         else:
             lines.append("هیچ دوره‌ای در دفتر VIP ثبت نشده است.")
+
+        history = get_vip_migration_history(db, target_uid)
+        lines.extend(["", f"انتخاب‌های قطعی سهمیه: {len(history['confirmed'])} مورد"])
+        if history["confirmed"]:
+            for item in history["confirmed"][:100]:
+                lines.append(
+                    f"دوره {item['period_id']} | {item['series_name']} (#{item['series_id']}) | "
+                    f"{format_jalali_datetime(item['selected_at'])}"
+                )
+        else:
+            lines.append("انتخاب قطعی ثبت‌شده‌ای پیدا نشد.")
+        lines.extend(["", f"انتخاب‌های موقت و تأییدنشده: {len(history['pending'])} مورد"])
+        if history["pending"]:
+            for item in history["pending"][:100]:
+                lines.append(
+                    f"دوره {item['period_id']} | {item['series_name']} (#{item['series_id']}) | "
+                    f"{format_jalali_datetime(item['selected_at'])}"
+                )
+        else:
+            lines.append("انتخاب موقت ثبت‌شده‌ای پیدا نشد.")
+        lines.extend(["", f"سوابق شروع و تحویل سریال: {len(history['progress'])} مورد"])
+        if history["progress"]:
+            for item in history["progress"][:100]:
+                last_episode = item["last_episode_id"] if item["last_episode_id"] is not None else "ثبت نشده"
+                lines.append(
+                    f"دوره {item['period_id']} | {item['series_name']} (#{item['series_id']}) | "
+                    f"شروع {format_jalali_datetime(item['started_at'])} | آخرین قسمت ثبت‌شده: {last_episode}"
+                )
+        else:
+            lines.append("سابقه شروع/تحویل دوره‌ای پیدا نشد.")
+
         lines.extend(["", "انتخاب‌های قدیمی سریال:"])
         selections = db.execute(
             "SELECT series_id, selected_at, period_id FROM vip_series_selections "

@@ -396,6 +396,13 @@ CREATE TABLE IF NOT EXISTS series_status (
 );
 """)
 
+# Persist Telegram display names for customer search and support records.
+_user_columns = {row["name"] for row in db.execute("PRAGMA table_info(users)").fetchall()}
+for _column in ("first_name", "last_name"):
+    if _column not in _user_columns:
+        db.execute(f"ALTER TABLE users ADD COLUMN {_column} TEXT")
+db.commit()
+
 # Durable receipt ledger: receipts survive deletion of operational order rows.
 db.executescript("""
 CREATE TABLE IF NOT EXISTS payment_receipts (
@@ -1266,9 +1273,10 @@ def admin_keyboard():
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     db.execute(
-        """INSERT INTO users(id,username,created) VALUES(?,?,?)
-        ON CONFLICT(id) DO UPDATE SET username=excluded.username""",
-        (user.id, user.username, stamp())
+        """INSERT INTO users(id,username,created,first_name,last_name) VALUES(?,?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET username=excluded.username,
+        first_name=excluded.first_name,last_name=excluded.last_name""",
+        (user.id, user.username, stamp(), user.first_name, user.last_name)
     )
     db.commit()
     context.user_data.clear()

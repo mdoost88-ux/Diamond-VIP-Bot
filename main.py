@@ -1412,8 +1412,7 @@ def preview_vip_migration_review(db, user_id, start_date, end_date, months):
     if len(series_ids) > months * 3:
         raise ValueError("تعداد انتخاب‌های قدیمی از سهمیه این دوره بیشتر است؛ هیچ تغییری انجام نمی‌شود.")
     return {"mapped": len(eligible), "quota": months * 3,
-            "remaining": months * 3 - len(eligible),
-            "series_ids": series_ids, "start": stamp(start), "end": stamp(end)}
+            "remaining": months * 3 - len(eligible), "series_ids": series_ids}
 
 
 def resolve_vip_migration_review(db, user_id, admin_id, start_date, end_date, months, note):

@@ -301,6 +301,89 @@ class VipLegacyResolutionTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM vip_subscription_periods").fetchone()[0], 0)
 
 
+def load_subscription_is_valid(db, fixed_now):
+    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+    node = next(
+        item for item in tree.body
+        if isinstance(item, ast.FunctionDef) and item.name == "subscription_is_valid"
+    )
+
+    def parse_date(value):
+        dt = datetime.fromisoformat(value)
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+    def current_vip_period(user_id, at_time):
+        row = db.execute(
+            "SELECT 1 FROM vip_subscription_periods WHERE user_id=? "
+            "AND start_date<=? AND end_date>?",
+            (int(user_id), at_time.isoformat(), at_time.isoformat()),
+        ).fetchone()
+        return row
+
+    namespace = {
+        "db": db,
+        "now": lambda: fixed_now,
+        "parse_date": parse_date,
+        "current_vip_period": current_vip_period,
+    }
+    exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), namespace)
+    return namespace[node.name]
+
+
+class VipLegacyEntitlementGateTests(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript("""
+            CREATE TABLE vip_migration_review(
+                user_id INTEGER PRIMARY KEY, blocks_access INTEGER NOT NULL,
+                resolved_at TEXT
+            );
+            CREATE TABLE subscriptions(
+                user_id INTEGER PRIMARY KEY, status TEXT NOT NULL,
+                start_date TEXT NOT NULL, end_date TEXT NOT NULL
+            );
+            CREATE TABLE vip_subscription_periods(
+                id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL,
+                start_date TEXT NOT NULL, end_date TEXT NOT NULL
+            );
+        """)
+        self.now = datetime(2026, 12, 8, tzinfo=timezone.utc)
+        self.valid = load_subscription_is_valid(self.db, self.now)
+        self.db.execute(
+            "INSERT INTO subscriptions VALUES(7,'active','2026-12-01T00:00:00+00:00','2027-01-01T00:00:00+00:00')"
+        )
+        self.db.execute(
+            "INSERT INTO vip_subscription_periods VALUES(1,7,'2026-12-01T00:00:00+00:00','2027-01-01T00:00:00+00:00')"
+        )
+        self.db.commit()
+
+    def tearDown(self):
+        self.db.close()
+
+    def test_resolved_review_does_not_grant_access_to_suspended_subscription(self):
+        self.db.execute("INSERT INTO vip_migration_review VALUES(7,0,'2026-12-08T00:00:00+00:00')")
+        self.db.execute("UPDATE subscriptions SET status='suspended' WHERE user_id=7")
+        self.db.commit()
+        self.assertFalse(self.valid(7))
+
+    def test_resolved_review_does_not_grant_access_after_period_expiry(self):
+        self.db.execute("INSERT INTO vip_migration_review VALUES(7,0,'2026-12-08T00:00:00+00:00')")
+        self.db.commit()
+        after_expiry = datetime(2027, 1, 1, tzinfo=timezone.utc)
+        self.assertFalse(self.valid(7, after_expiry))
+
+    def test_unresolved_blocking_review_still_blocks_current_active_period(self):
+        self.db.execute("INSERT INTO vip_migration_review VALUES(7,1,NULL)")
+        self.db.commit()
+        self.assertFalse(self.valid(7))
+
+    def test_resolved_review_allows_only_current_active_period(self):
+        self.db.execute("INSERT INTO vip_migration_review VALUES(7,0,'2026-12-08T00:00:00+00:00')")
+        self.db.commit()
+        self.assertTrue(self.valid(7))
+
+
 class VipLegacyHandlerWiringTests(unittest.TestCase):
     """Static wiring regressions for the Telegram admin flow.
 

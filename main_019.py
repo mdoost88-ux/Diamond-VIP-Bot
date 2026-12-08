@@ -839,7 +839,7 @@ def admin_can_callback(user_id, action):
     if role == "content":
         return action in ("archive_series", "manage_products", "manage_inactive", "manage_delete",
                           "add_series", "add_episode", "product_prices", "prices", "admin_sec_series",
-                          "admin_sec_settings") or action.startswith(
+                          "admin_sec_settings", "admin_settings_info") or action.startswith(
                               ("archive_", "episode_", "series_", "deactivate_", "activate_", "delete_"))
     return False
 

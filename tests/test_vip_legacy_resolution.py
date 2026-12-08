@@ -74,6 +74,7 @@ class VipLegacyResolutionTests(unittest.TestCase):
         self.db.execute(
             "INSERT INTO vip_migration_review(user_id,reason,detected_at,blocks_access) VALUES(7,'ambiguous_legacy_subscription_history','2026-01-01',1)"
         )
+        self.db.commit()
         self.resolver = load_resolver()
 
     def tearDown(self):
@@ -84,6 +85,7 @@ class VipLegacyResolutionTests(unittest.TestCase):
             "INSERT INTO vip_series_selections(user_id,series_id,period_id,selected_at,subscription_end) VALUES(7,?,0,?,'2026-02-01T00:00:00+00:00')",
             (series_id, selected_at),
         )
+        self.db.commit()
 
     def resolve(self, months=1, end="2026-02-01T00:00:00+00:00"):
         return self.resolver(
@@ -116,6 +118,7 @@ class VipLegacyResolutionTests(unittest.TestCase):
         self.db.execute(
             "INSERT INTO vip_subscription_periods(user_id,start_date,end_date,quota_total,created_at) VALUES(7,'2026-01-15','2026-02-15',3,'2026-01-15')"
         )
+        self.db.commit()
         with self.assertRaises(ValueError):
             self.resolve()
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM vip_subscription_periods").fetchone()[0], 1)

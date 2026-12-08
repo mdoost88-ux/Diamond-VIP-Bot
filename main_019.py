@@ -7402,13 +7402,19 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             order_focus = int(raw_order)
             order_row = db.execute("SELECT user_id FROM orders WHERE id=?", (order_focus,)).fetchone()
             if order_row:
-                user_row = db.execute("SELECT id,username,created FROM users WHERE id=?", (order_row["user_id"],)).fetchone()
+                user_row = db.execute("SELECT id,username,created,first_name,last_name FROM users WHERE id=?", (order_row["user_id"],)).fetchone()
         else:
             normalized = query.lstrip("@").strip()
             if normalized.isdigit():
                 user_row = db.execute("SELECT id,username,created FROM users WHERE id=?", (int(normalized),)).fetchone()
             else:
-                user_row = db.execute("SELECT id,username,created FROM users WHERE LOWER(username)=LOWER(?)", (normalized,)).fetchone()
+                user_row = db.execute("SELECT id,username,created,first_name,last_name FROM users WHERE LOWER(username)=LOWER(?)", (normalized,)).fetchone()
+                if not user_row:
+                    user_row = db.execute(
+                        "SELECT id,username,created,first_name,last_name FROM users "
+                        "WHERE LOWER(TRIM(COALESCE(first_name,'') || ' ' || COALESCE(last_name,'')))=LOWER(?) "
+                        "ORDER BY id LIMIT 1", (normalized,)
+                    ).fetchone()
         if not user_row:
             await update.message.reply_text("مشتری یا سفارش موردنظر پیدا نشد.", reply_markup=persistent_admin_keyboard("admin"))
             return
@@ -7435,6 +7441,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         lines = [
             "👤 پرونده مشتری",
             f"شناسه کاربر: {target_uid}",
+            f"نام و نام خانوادگی: {' '.join(x for x in (user_row['first_name'], user_row['last_name']) if x) or 'ثبت نشده'}",
             f"نام کاربری: @{user_row['username']}" if user_row["username"] else "نام کاربری: ثبت نشده",
             f"تاریخ ثبت: {format_jalali_datetime(user_row['created'])}",
             sub_text,

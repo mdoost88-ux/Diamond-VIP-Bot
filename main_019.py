@@ -4519,13 +4519,19 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         access_type = "purchase" if has_purchase_access(uid, parent) else "vip"
         try:
-            sent = await send_stored_media(context.bot, uid, episode,
-                                           f"{parent['name']} - {episode['name']}")
+            sent = await send_stored_media(
+                context.bot, uid, episode, f"{parent['name']} - {episode['name']}",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                    "✅ دریافت کردم", callback_data=f"delivery_ack_{int(episode_id)}"
+                )]])
+            )
             log_delivery_message(uid, episode_id, sent)
+            record_delivery_attempt(uid, episode, access_type, "episode_access", "sent", message=sent)
             if access_type == "vip":
                 record_vip_series_start(uid, parent["id"], episode_id)
             log_content_delivery(uid, episode_id, access_type, "episode_access")
-        except Exception:
+        except Exception as delivery_error:
+            record_delivery_attempt(uid, episode, access_type, "episode_access", "failed", error=delivery_error)
             log.exception("Purchased episode delivery failed user=%s episode=%s", uid, episode_id)
             await q.message.reply_text("ارسال این قسمت فعلاً ناموفق بود؛ کمی بعد دوباره تلاش کنید.")
         return
@@ -4832,13 +4838,19 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if has_purchase_access(uid, parent) or has_vip_access(uid, parent):
                 access_type = "purchase" if has_purchase_access(uid, parent) else "vip"
                 try:
-                    sent = await send_stored_media(context.bot, uid, p,
-                                                   f"{parent['name']} - {p['name']}")
+                    sent = await send_stored_media(
+                        context.bot, uid, p, f"{parent['name']} - {p['name']}",
+                        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                            "✅ دریافت کردم", callback_data=f"delivery_ack_{int(p['id'])}"
+                        )]])
+                    )
                     log_delivery_message(uid, p['id'], sent)
+                    record_delivery_attempt(uid, p, access_type, "episode_access", "sent", message=sent)
                     if access_type == "vip":
                         record_vip_series_start(uid, parent["id"], p['id'])
                     log_content_delivery(uid, p['id'], access_type, "episode_access")
-                except Exception:
+                except Exception as delivery_error:
+                    record_delivery_attempt(uid, p, access_type, "episode_access", "failed", error=delivery_error)
                     log.exception("Purchased episode delivery failed user=%s episode=%s", uid, p['id'])
                     await q.message.reply_text("ارسال این قسمت فعلاً ناموفق بود؛ کمی بعد دوباره تلاش کنید.")
                 return

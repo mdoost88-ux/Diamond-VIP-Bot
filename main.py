@@ -321,6 +321,15 @@ CREATE TABLE IF NOT EXISTS vip_period_selections (
     UNIQUE(period_id, series_id)
 );
 CREATE INDEX IF NOT EXISTS idx_vip_period_selections_user_period ON vip_period_selections(user_id, period_id);
+CREATE TABLE IF NOT EXISTS vip_pending_series_selections (
+    period_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    series_id INTEGER NOT NULL,
+    selected_at TEXT NOT NULL,
+    PRIMARY KEY(period_id, series_id)
+);
+CREATE INDEX IF NOT EXISTS idx_vip_pending_series_user_period
+    ON vip_pending_series_selections(user_id, period_id);
 CREATE TABLE IF NOT EXISTS series_completion (
     series_id INTEGER PRIMARY KEY,
     completed_at TEXT NOT NULL,
@@ -376,6 +385,9 @@ for _ep in db.execute(
 db.commit()
 ensure_column("orders", "receipt_type", "TEXT")
 ensure_column("vip_series_selections", "period_id", "INTEGER NOT NULL DEFAULT 0")
+# Compatibility repair for older databases where this legacy table predates its id field.
+ensure_column("vip_series_selections", "id", "INTEGER")
+db.execute("UPDATE vip_series_selections SET id=rowid WHERE id IS NULL")
 ensure_column("subscriptions", "status", "TEXT NOT NULL DEFAULT 'active'")
 for column, declaration in (
     ("published_at", "TEXT"),
@@ -1297,45 +1309,186 @@ def current_vip_period(user_id, at_time=None):
 
 
 def vip_selection_quota(user_id, at_time=None):
+    """Return only the unspent, final-confirmation quota for the active period."""
     period = current_vip_period(user_id, at_time)
-    if not period: return 0
-    used = db.execute("SELECT COUNT(*) FROM vip_period_selections WHERE period_id=?", (int(period["id"]),)).fetchone()[0]
+    if not period:
+        return 0
+    used = db.execute(
+        "SELECT COUNT(*) FROM vip_period_selections WHERE period_id=?",
+        (int(period["id"]),)
+    ).fetchone()[0]
     return max(0, int(period["quota_total"]) - int(used))
 
 
 def vip_selected_series(user_id, at_time=None):
+    """Series permanently confirmed in this subscription period."""
     period = current_vip_period(user_id, at_time)
-    if not period: return set()
-    return {int(r["series_id"]) for r in db.execute("SELECT series_id FROM vip_period_selections WHERE period_id=?", (int(period["id"]),)).fetchall()}
+    if not period:
+        return set()
+    return {
+        int(r["series_id"]) for r in db.execute(
+            "SELECT series_id FROM vip_period_selections WHERE period_id=?",
+            (int(period["id"]),)
+        ).fetchall()
+    }
+
+
+def vip_pending_selected_series(user_id, at_time=None):
+    """Temporary preview selections; they never consume quota until confirmation."""
+    period = current_vip_period(user_id, at_time)
+    if not period:
+        return set()
+    return {
+        int(r["series_id"]) for r in db.execute(
+            "SELECT series_id FROM vip_pending_series_selections WHERE period_id=?",
+            (int(period["id"]),)
+        ).fetchall()
+    }
+
+
+def vip_series_is_pending(user_id, series_id, at_time=None):
+    period = current_vip_period(user_id, at_time)
+    if not period:
+        return False
+    return bool(db.execute(
+        "SELECT 1 FROM vip_pending_series_selections WHERE period_id=? AND series_id=?",
+        (int(period["id"]), int(series_id))
+    ).fetchone())
 
 
 def vip_series_is_selected(user_id, series_id, at_time=None):
     period = current_vip_period(user_id, at_time)
-    if not period: return False
-    return bool(db.execute("SELECT 1 FROM vip_period_selections WHERE period_id=? AND series_id=?", (int(period["id"]), int(series_id))).fetchone())
+    if not period:
+        return False
+    return bool(db.execute(
+        "SELECT 1 FROM vip_period_selections WHERE period_id=? AND series_id=?",
+        (int(period["id"]), int(series_id))
+    ).fetchone())
+
 
 def vip_catalog_requires_selection():
     return True
 
 
-async def show_vip_series_choices(bot, user_id):
-    """Show every archived series name; only selected titles unlock their episodes."""
+async def send_vip_episode_menu(bot, user_id, series_id, page=0):
+    """Open the complete, paginated episode menu for a confirmed or previewed series."""
+    series = db.execute(
+        "SELECT * FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
+        (int(series_id),)
+    ).fetchone()
+    if not series:
+        await bot.send_message(user_id, "این سریال دیگر در آرشیو موجود نیست.")
+        return
+    episodes = db.execute(
+        """SELECT * FROM products WHERE parent_id=? AND category='episode'
+           AND active=1 AND deleted_at IS NULL AND file_id IS NOT NULL""",
+        (int(series_id),)
+    ).fetchall()
+    episodes = sorted(episodes, key=_episode_sort_key)
+    if not episodes:
+        await bot.send_message(
+            user_id,
+            f"📺 سریال «{series['name']}» انتخاب شده است، اما هنوز قسمتی برای نمایش ثبت نشده؛ "
+            "به‌محض آپلود قسمت‌ها، فهرست آن‌ها در همین بخش قابل مشاهده خواهد بود."
+        )
+        return
+    page_size = 32
+    pages = max(1, (len(episodes) + page_size - 1) // page_size)
+    page = max(0, min(int(page or 0), pages - 1))
+    visible = episodes[page * page_size:(page + 1) * page_size]
+    episode_buttons = [
+        InlineKeyboardButton(str(_episode_display_number(ep)), callback_data=f"product_{ep['id']}")
+        for ep in visible
+    ]
+    buttons = [episode_buttons[i:i + 4] for i in range(0, len(episode_buttons), 4)]
+    buttons.append([InlineKeyboardButton(
+        "📥 دریافت همه قسمت‌های منتشرشده", callback_data=f"download_all_{series_id}"
+    )])
+    nav = []
+    if page > 0:
+        nav.append(InlineKeyboardButton("⬅️ صفحه قبل", callback_data=f"episode_page_{series_id}_{page-1}"))
+    if page + 1 < pages:
+        nav.append(InlineKeyboardButton("صفحه بعد ➡️", callback_data=f"episode_page_{series_id}_{page+1}"))
+    if nav:
+        buttons.append(nav)
+    buttons.append([InlineKeyboardButton("🔙 بازگشت به فهرست سریال‌های VIP", callback_data="vip_catalog")])
+    await bot.send_message(
+        user_id,
+        f"📺 قسمت‌های سریال «{series['name']}»\nصفحه {page + 1} از {pages} | مجموع قسمت‌های موجود: {len(episodes)}\n"
+        "برای مشاهده، شماره قسمت موردنظر را انتخاب کنید:",
+        reply_markup=TelegramInlineKeyboardMarkup(buttons),
+        protect_content=int(user_id) != int(ADMIN_ID)
+    )
+
+
+async def show_vip_series_choices(bot, user_id, page=0, message=None):
+    """Paginated VIP catalog with unlimited temporary previews and explicit final confirmation."""
     if not subscription_is_valid(user_id, now()):
         await bot.send_message(user_id, "اشتراک VIP شما فعال نیست.")
         return
-    rows = db.execute("SELECT id,name FROM products WHERE category='series' AND active=1 AND deleted_at IS NULL ORDER BY name COLLATE NOCASE").fetchall()
-    quota = vip_selection_quota(user_id)
-    selected = vip_selected_series(user_id)
+    rows = db.execute(
+        """SELECT id,name FROM products WHERE category='series'
+           AND active=1 AND deleted_at IS NULL ORDER BY name COLLATE NOCASE"""
+    ).fetchall()
+    period = current_vip_period(user_id, now())
+    if not period:
+        await bot.send_message(user_id, "برای این اشتراک سهمیه فعالی ثبت نشده است. لطفاً با پشتیبانی تماس بگیرید.")
+        return
+    final_rows = db.execute(
+        "SELECT series_id FROM vip_period_selections WHERE period_id=? ORDER BY selected_at,series_id",
+        (int(period["id"]),)
+    ).fetchall()
+    pending_rows = db.execute(
+        "SELECT series_id FROM vip_pending_series_selections WHERE period_id=? ORDER BY selected_at,series_id",
+        (int(period["id"]),)
+    ).fetchall()
+    final_order = {int(r["series_id"]): i + 1 for i, r in enumerate(final_rows)}
+    pending_order = {int(r["series_id"]): i + 1 for i, r in enumerate(pending_rows)}
+    selected = set(final_order)
+    pending = set(pending_order)
+    quota = vip_selection_quota(user_id, now())
+    page_size = 8
+    pages = max(1, (len(rows) + page_size - 1) // page_size)
+    page = max(0, min(int(page or 0), pages - 1))
     buttons = []
-    for row in rows:
+    for row in rows[page * page_size:(page + 1) * page_size]:
         sid = int(row["id"])
-        mark = "✅ " if sid in selected else "➕ "
-        buttons.append([InlineKeyboardButton(mark + row["name"][:48], callback_data=f"vip_pick_{sid}")])
-    text = (f"📚 انتخاب سریال‌های VIP\nسهمیه باقی‌مانده: {quota} عنوان | انتخاب‌شده: {len(selected)}\n"
-            "با انتخاب هر عنوان، یک سهمیه همان اشتراک مصرف می‌شود و انتخاب قابل تغییر نیست.\n"
-            "قسمت‌های فعلی از قسمت اول و قسمت‌های بعدی تا پایان همان سریال در دسترس می‌مانند، حتی اگر اشتراک منقضی شود.")
-    buttons.append([InlineKeyboardButton("🔄 به‌روزرسانی فهرست", callback_data="vip_catalog")])
-    await bot.send_message(user_id, text, reply_markup=InlineKeyboardMarkup(buttons), protect_content=int(user_id) != int(ADMIN_ID))
+        if sid in selected:
+            label = f"🔒 {final_order[sid]} | {row['name'][:34]}"
+        elif sid in pending:
+            label = f"☑ {pending_order[sid]} | {row['name'][:34]}"
+        else:
+            label = f"□ | {row['name'][:42]}"
+        buttons.append([InlineKeyboardButton(label, callback_data=f"vip_toggle_{sid}_{page}")])
+    nav = []
+    if page > 0:
+        nav.append(InlineKeyboardButton("⬅️ صفحه قبل", callback_data=f"vip_page_{page-1}"))
+    if page + 1 < pages:
+        nav.append(InlineKeyboardButton("صفحه بعد ➡️", callback_data=f"vip_page_{page+1}"))
+    if nav:
+        buttons.append(nav)
+    buttons.append([InlineKeyboardButton(
+        f"✅ تأیید نهایی انتخاب‌ها ({len(pending)})", callback_data="vip_confirm"
+    )])
+    buttons.append([InlineKeyboardButton("🔄 به‌روزرسانی فهرست", callback_data=f"vip_page_{page}")])
+    text_value = (
+        f"📚 فهرست سریال‌های سهمیه VIP\nصفحه {page + 1} از {pages}\n"
+        f"سهمیه قطعی باقی‌مانده: {quota} | انتخاب قطعی: {len(selected)}\n"
+        f"انتخاب موقت برای مشاهده: {len(pending)}\n"
+        "برای دیدن قسمت‌ها، نام هر سریال را انتخاب کنید. انتخاب موقت سهمیه کم نمی‌کند و تا پیش از تأیید نهایی قابل تغییر است.\n"
+        "پس از تأیید نهایی، سریال‌ها قطعی می‌شوند و سهمیه همان تعداد کسر خواهد شد."
+    )
+    markup = TelegramInlineKeyboardMarkup(buttons)
+    if message is not None:
+        try:
+            await message.edit_text(text_value, reply_markup=markup)
+        except Exception as exc:
+            if "message is not modified" not in str(exc).lower():
+                await bot.send_message(user_id, text_value, reply_markup=markup,
+                                       protect_content=int(user_id) != int(ADMIN_ID))
+    else:
+        await bot.send_message(user_id, text_value, reply_markup=markup,
+                               protect_content=int(user_id) != int(ADMIN_ID))
 
 
 def has_vip_access(user_id, product, at_time=None):
@@ -1358,12 +1511,10 @@ def has_vip_access(user_id, product, at_time=None):
     series_id = int(product["parent_id"]) if product["category"] == "episode" and product["parent_id"] else int(product["id"])
     active_subscription = subscription_is_valid(user_id, at_time)
     active_selected = active_subscription and vip_series_is_selected(user_id, series_id, at_time)
-    # Backfill a missed notification/selection path when the series or one of its
-    # episodes was published during the currently active subscription.
-    earned_now = active_subscription and vip_series_earned_in_active_period(user_id, series_id, at_time)
-    if earned_now:
-        record_vip_series_start(user_id, series_id, at_time=at_time)
-    return active_selected or earned_now or has_vip_series_grace(user_id, series_id)
+    temporary_preview = active_subscription and vip_series_is_pending(user_id, series_id, at_time)
+    # Only a final quota confirmation creates post-expiry series entitlement.
+    # Temporary previews can be changed or removed before confirmation.
+    return active_selected or temporary_preview or has_vip_series_grace(user_id, series_id)
 
 
 async def deliver_purchased_product(bot, user_id, product, event_type="initial"):
@@ -1420,7 +1571,7 @@ async def deliver_series_batch(update, context, series_id, start_index=0):
                 f"{series['name']} - قسمت {_episode_display_number(episode):02d} - {episode['name']}")
             log_delivery_message(uid, episode['id'], sent)
             access = "purchase" if has_purchase_access(uid, series) else "vip"
-            if access == "vip":
+            if access == "vip" and vip_series_is_selected(uid, series_id):
                 record_vip_series_start(uid, series_id, episode['id'])
             log_content_delivery(uid, episode['id'], access, "series_batch_download")
             sent_count += 1
@@ -1555,17 +1706,11 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
         user_id = row["user_id"]
         currently_vip = subscription_is_valid(user_id, now())
         grace_entitled = has_vip_series_grace(user_id, product["id"])
-        earned_in_period = currently_vip and vip_series_earned_in_active_period(user_id, product["id"], now())
         selected_now = currently_vip and vip_series_is_selected(user_id, product["id"], now())
-        auto_new_series = published["category"] == "series" and currently_vip
-        if not auto_new_series and not selected_now and not grace_entitled and not earned_in_period:
+        # New titles are never granted to every VIP subscriber automatically.
+        # Only a final quota selection (or an already-earned series) authorizes delivery.
+        if not selected_now and not grace_entitled:
             continue
-        if earned_in_period and currently_vip:
-            record_vip_series_start(user_id, product["id"],
-                                    published["id"] if published["category"] == "episode" else None,
-                                    at_time=now())
-        if auto_new_series and published["category"] == "series":
-            record_vip_series_start(user_id, product["id"], at_time=now())
         existing = db.execute("SELECT * FROM vip_deliveries WHERE user_id=? AND product_id=?",
                               (user_id, product["id"])).fetchone()
         if published["category"] == "episode":
@@ -2868,7 +3013,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             sent = await send_stored_media(context.bot, uid, episode,
                                            f"{parent['name']} - {episode['name']}")
             log_delivery_message(uid, episode_id, sent)
-            if access_type == "vip":
+            if access_type == "vip" and vip_series_is_selected(uid, parent["id"]):
                 record_vip_series_start(uid, parent["id"], episode_id)
             log_content_delivery(uid, episode_id, access_type, "episode_access")
         except Exception:
@@ -2902,19 +3047,100 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.message.reply_text("بخش فیلم از ربات حذف شده است. محتوای قابل ارائه فقط از بخش سریال‌ها در دسترس است.")
         return
     if action == "vip_catalog":
-        await show_vip_series_choices(context.bot, uid)
+        await show_vip_series_choices(context.bot, uid, message=q.message)
         return
 
-    if action.startswith("vip_pick_"):
+    if action.startswith("vip_page_"):
+        try:
+            page = int(action.rsplit("_", 1)[1])
+        except ValueError:
+            await q.answer("شماره صفحه نامعتبر است.", show_alert=True)
+            return
+        await show_vip_series_choices(context.bot, uid, page=page, message=q.message)
+        return
+
+    if action == "vip_confirm":
+        if not subscription_is_valid(uid, now()):
+            await q.message.reply_text("اشتراک VIP شما منقضی شده است.")
+            return
+        period = current_vip_period(uid, now())
+        if not period:
+            await q.message.reply_text("برای این اشتراک سهمیه فعالی ثبت نشده است.")
+            return
+        pending_rows = db.execute(
+            "SELECT series_id FROM vip_pending_series_selections WHERE period_id=? AND user_id=? ORDER BY selected_at,series_id",
+            (int(period["id"]), uid)
+        ).fetchall()
+        pending_ids = [int(r["series_id"]) for r in pending_rows]
+        if not pending_ids:
+            await q.message.reply_text("ابتدا دست‌کم یک سریال را برای پیش‌نمایش انتخاب کنید.")
+            return
+        confirm_at = now()
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            used_now = int(db.execute(
+                "SELECT COUNT(*) FROM vip_period_selections WHERE period_id=?",
+                (int(period["id"]),)
+            ).fetchone()[0])
+            remaining_now = max(0, int(period["quota_total"]) - used_now)
+            if len(pending_ids) > remaining_now:
+                db.rollback()
+                await q.message.reply_text(
+                    f"تعداد انتخاب‌های موقت شما {len(pending_ids)} عنوان است، اما سهمیه باقی‌مانده {remaining_now} عنوان است. "
+                    "برای تأیید، تعداد انتخاب‌های موقت را کاهش دهید."
+                )
+                return
+            for sid in pending_ids:
+                db.execute(
+                    "INSERT OR IGNORE INTO vip_period_selections(period_id,user_id,series_id,selected_at) VALUES(?,?,?,?)",
+                    (int(period["id"]), uid, sid, stamp(confirm_at))
+                )
+            db.execute(
+                "DELETE FROM vip_pending_series_selections WHERE period_id=? AND user_id=?",
+                (int(period["id"]), uid)
+            )
+            db.commit()
+        except sqlite3.Error:
+            db.rollback()
+            log.exception("VIP final selection transaction failed user=%s period=%s", uid, period["id"])
+            await q.message.reply_text("ثبت نهایی انتخاب‌ها انجام نشد. اطلاعات انتخاب موقت محفوظ است؛ دوباره تلاش کنید.")
+            return
+
+        for sid in pending_ids:
+            record_vip_series_start(uid, sid, at_time=confirm_at)
+            await send_vip_episode_menu(context.bot, uid, sid)
+
+        remaining_after = vip_selection_quota(uid, now())
+        if remaining_after == 0:
+            await q.message.reply_text(
+                "✅ انتخاب نهایی ثبت شد. سهمیه انتخاب سریال‌های VIP شما به‌طور کامل به پایان رسیده است. "
+                "فهرست قسمت‌های سریال‌های تأییدشده برای مشاهده باز شد."
+            )
+        else:
+            await q.message.reply_text(
+                f"✅ انتخاب‌های شما قطعی شد و منوی قسمت‌های سریال‌های انتخاب‌شده باز شد. "
+                f"سهمیه باقی‌مانده این اشتراک: {remaining_after} عنوان."
+            )
+        await show_vip_series_choices(context.bot, uid, page=0, message=q.message)
+        return
+
+    if action.startswith("vip_toggle_") or action.startswith("vip_pick_"):
         if not subscription_is_valid(uid, now()):
             await q.message.reply_text("اشتراک VIP شما منقضی شده است.")
             return
         try:
-            series_id = int(action.rsplit("_", 1)[1])
+            if action.startswith("vip_toggle_"):
+                _, _, sid_text, page_text = action.split("_", 3)
+                series_id, page = int(sid_text), int(page_text)
+            else:
+                series_id, page = int(action.rsplit("_", 1)[1]), 0
         except ValueError:
             await q.message.reply_text("درخواست نامعتبر است.")
             return
-        series = db.execute("SELECT * FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL", (series_id,)).fetchone()
+        series = db.execute(
+            "SELECT * FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
+            (series_id,)
+        ).fetchone()
         if not series:
             await q.message.reply_text("این سریال در آرشیو موجود نیست.")
             return
@@ -2922,51 +3148,42 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not period:
             await q.message.reply_text("برای این اشتراک سهمیه فعالی ثبت نشده است. لطفاً با پشتیبانی تماس بگیرید.")
             return
-        chosen = vip_selected_series(uid, now())
-        if series_id in chosen:
-            # A previous notification/link may have failed or been overlooked.
-            # Re-selecting an already-owned title must recover access, not dead-end.
-            try:
-                await send_secure_access_link(
-                    context.bot, uid, series,
-                    f"🔄 دسترسی مجدد به سریال انتخاب‌شده VIP\n{series['name']}", "vip"
-                )
-                await q.message.reply_text(
-                    f"✅ سریال «{series['name']}» قبلاً در سهمیه همین اشتراک ثبت شده است؛ "
-                    "سهمیه دوباره کم نمی‌شود و لینک دسترسی مجدد ارسال شد."
-                )
-            except Exception:
-                log.exception("VIP selected-series link recovery failed user=%s series=%s", uid, series_id)
-                await q.message.reply_text("این سریال قبلاً انتخاب شده و سهمیه دیگری مصرف نمی‌شود؛ ارسال لینک مجدد فعلاً ناموفق بود. کمی بعد از بخش محتوای VIP دوباره تلاش کنید.")
+        if vip_series_is_selected(uid, series_id, now()):
+            # Confirmed choices are immutable, but their episode menu remains reopenable.
+            await send_vip_episode_menu(context.bot, uid, series_id)
+            await show_vip_series_choices(context.bot, uid, page=page, message=q.message)
             return
-        quota = vip_selection_quota(uid, now())
-        if quota <= 0:
-            used = int(period["quota_total"]) - quota
-            await q.message.reply_text(f"سهمیه انتخاب این اشتراک تکمیل شده است ({used} از {period['quota_total']}).")
-            return
-        try:
-            db.execute("BEGIN IMMEDIATE")
-            _used_now = db.execute("SELECT COUNT(*) FROM vip_period_selections WHERE period_id=?",
-                                   (int(period["id"]),)).fetchone()[0]
-            if int(_used_now) >= int(period["quota_total"]):
-                db.rollback()
-                await q.message.reply_text("سهمیه این اشتراک در همین لحظه تکمیل شده است؛ انتخاب جدید ثبت نشد.")
-                return
-            db.execute("INSERT INTO vip_period_selections(period_id,user_id,series_id,selected_at) VALUES(?,?,?,?)",
-                       (int(period["id"]), uid, series_id, stamp()))
+        if vip_series_is_pending(uid, series_id, now()):
+            db.execute(
+                "DELETE FROM vip_pending_series_selections WHERE period_id=? AND user_id=? AND series_id=?",
+                (int(period["id"]), uid, series_id)
+            )
             db.commit()
-        except sqlite3.IntegrityError:
-            db.rollback()
-            await q.message.reply_text("این سریال قبلاً در سهمیه همین اشتراک ثبت شده است و قابل جایگزینی نیست.")
-            return
-        record_vip_series_start(uid, series_id, at_time=now())
-        await q.message.reply_text(f"✅ سریال «{series['name']}» به انتخاب‌های VIP این اشتراک اضافه شد. قسمت‌های فعلی از قسمت اول و قسمت‌های بعدی تا پایان همان سریال در دسترس می‌مانند.")
-        # Deliver the selected title's secure series entry once.
-        db.execute("INSERT OR IGNORE INTO vip_deliveries(user_id,product_id,status,created_at) VALUES(?,?,'pending',?)",
-                   (uid, series_id, stamp()))
-        db.commit()
-        await process_vip_delivery(context, uid, series_id)
-        await show_vip_series_choices(context.bot, uid)
+        else:
+            db.execute(
+                "INSERT OR IGNORE INTO vip_pending_series_selections(period_id,user_id,series_id,selected_at) VALUES(?,?,?,?)",
+                (int(period["id"]), uid, series_id, stamp())
+            )
+            db.commit()
+            episode_count = db.execute(
+                """SELECT COUNT(*) FROM products WHERE parent_id=? AND category='episode'
+                   AND active=1 AND deleted_at IS NULL AND file_id IS NOT NULL""",
+                (series_id,)
+            ).fetchone()[0]
+            if episode_count:
+                try:
+                    await send_secure_access_link(
+                        context.bot, uid, series,
+                        f"👁 پیش‌نمایش موقت سریال (بدون کسر سهمیه)\n{series['name']}", "vip"
+                    )
+                except Exception:
+                    log.exception("VIP temporary preview link failed user=%s series=%s", uid, series_id)
+                    await q.message.reply_text("انتخاب موقت ذخیره شد، اما ارسال لینک پیش‌نمایش ناموفق بود. از فهرست دوباره نام سریال را بزنید.")
+            else:
+                await q.message.reply_text(
+                    f"انتخاب موقت سریال «{series['name']}» ذخیره شد؛ هنوز قسمتی برای نمایش آپلود نشده است."
+                )
+        await show_vip_series_choices(context.bot, uid, page=page, message=q.message)
         return
 
     if action == "series":
@@ -3050,7 +3267,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     sent = await send_stored_media(context.bot, uid, p,
                                                    f"{parent['name']} - {p['name']}")
                     log_delivery_message(uid, p['id'], sent)
-                    if access_type == "vip":
+                    if access_type == "vip" and vip_series_is_selected(uid, parent["id"]):
                         record_vip_series_start(uid, parent["id"], p['id'])
                     log_content_delivery(uid, p['id'], access_type, "episode_access")
                 except Exception:

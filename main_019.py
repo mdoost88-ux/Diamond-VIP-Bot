@@ -821,11 +821,11 @@ def admin_can_callback(user_id, action):
     if role == "viewer":
         return action in ("dashboard", "reports", "catalog_report", "admin_sec_reports")
     if role == "support":
-        return action in ("customers", "customer_lookup", "failed_deliveries", "admin_sec_customers",
+        return action in ("customers", "customer_lookup", "failed_deliveries", "retry_failed", "admin_sec_customers",
                           "admin_sec_delivery") or action.startswith(("customer_", "retry_delivery_attempt_", "resend_"))
     if role == "finance":
-        return action in ("orders", "receipt_archive", "reports", "dashboard", "admin_sec_buyers",
-                          "admin_sec_finance", "admin_sec_reports") or action.startswith(
+        return action in ("orders", "receipt_archive", "reports", "dashboard", "manage_subscriptions", "manualsub",
+                          "admin_sec_buyers", "admin_sec_finance", "admin_sec_reports") or action.startswith(
                               ("receipt_", "approve_", "reject_", "order_"))
     if role == "content":
         return action in ("archive_series", "manage_products", "manage_inactive", "manage_delete",

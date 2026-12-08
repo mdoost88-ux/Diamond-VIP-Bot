@@ -2643,9 +2643,14 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
             try:
                 delivered = await send_stored_media(
                     context.bot, user_id, published,
-                    f"💎 قسمت جدید سریال | {product['name']} - قسمت {_episode_display_number(published):02d} - {published['name']}"
+                    f"💎 قسمت جدید سریال | {product['name']} - قسمت {_episode_display_number(published):02d} - {published['name']}",
+                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                        "✅ دریافت کردم", callback_data=f"delivery_ack_{int(published['id'])}"
+                    )]])
                 )
                 log_delivery_message(user_id, published["id"], delivered)
+                access_type = "purchase" if has_purchase_access(user_id, product) else "vip"
+                record_delivery_attempt(user_id, published, access_type, "new_episode_auto_delivery", "sent", message=delivered)
                 if currently_vip and not has_purchase_access(user_id, product):
                     record_vip_series_start(user_id, product["id"], published["id"], at_time=now())
                 access_type = "purchase" if has_purchase_access(user_id, product) else "vip"
@@ -2657,6 +2662,8 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
                 db.commit()
                 sent += 1
             except Exception as exc:
+                access_type = "purchase" if has_purchase_access(user_id, product) else "vip"
+                record_delivery_attempt(user_id, published, access_type, "new_episode_auto_delivery", "failed", error=exc)
                 db.execute(
                     "UPDATE vip_episode_deliveries SET status='failed',error=? WHERE user_id=? AND episode_id=?",
                     (str(exc)[:500], user_id, int(published["id"]))

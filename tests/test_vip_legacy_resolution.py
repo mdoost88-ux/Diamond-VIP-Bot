@@ -9,6 +9,34 @@ from pathlib import Path
 SOURCE = Path(__file__).resolve().parents[1] / "main.py"
 
 
+def load_preview():
+    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+    node = next(
+        item for item in tree.body
+        if isinstance(item, ast.FunctionDef)
+        and item.name == "preview_vip_migration_review"
+    )
+
+    def parse_date(value):
+        dt = datetime.fromisoformat(value)
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+    def add_calendar_months(value, months):
+        month_index = value.month - 1 + months
+        year = value.year + month_index // 12
+        month = month_index % 12 + 1
+        day = min(value.day, calendar.monthrange(year, month)[1])
+        return value.replace(year=year, month=month, day=day)
+
+    namespace = {
+        "parse_date": parse_date,
+        "add_calendar_months": add_calendar_months,
+        "now": lambda: datetime(2026, 12, 8, tzinfo=timezone.utc),
+    }
+    exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), namespace)
+    return namespace[node.name]
+
+
 def load_resolver():
     tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
     node = next(
@@ -70,12 +98,20 @@ class VipLegacyResolutionTests(unittest.TestCase):
                 id INTEGER PRIMARY KEY AUTOINCREMENT, admin_id INTEGER NOT NULL,
                 action TEXT NOT NULL, details TEXT, created TEXT NOT NULL
             );
+            CREATE TABLE subscriptions(
+                user_id INTEGER PRIMARY KEY, status TEXT NOT NULL,
+                start_date TEXT NOT NULL, end_date TEXT NOT NULL
+            );
         """)
         self.db.execute(
             "INSERT INTO vip_migration_review(user_id,reason,detected_at,blocks_access) VALUES(7,'ambiguous_legacy_subscription_history','2026-01-01',1)"
         )
+        self.db.execute(
+            "INSERT INTO subscriptions(user_id,status,start_date,end_date) VALUES(7,'active','2026-12-01T00:00:00+00:00','2027-01-01T00:00:00+00:00')"
+        )
         self.db.commit()
         self.resolver = load_resolver()
+        self.preview = load_preview()
 
     def tearDown(self):
         self.db.close()
@@ -131,6 +167,35 @@ class VipLegacyResolutionTests(unittest.TestCase):
         self.assertEqual(second["status"], "already_resolved")
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM vip_subscription_periods").fetchone()[0], 1)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM admin_logs").fetchone()[0], 1)
+
+    def test_preview_reports_exact_quota_and_eligible_legacy_selections(self):
+        self.add_selection(10, "2026-12-05T10:00:00+00:00")
+        self.add_selection(20, "2027-01-01T00:00:00+00:00")
+        result = self.preview(
+            self.db, 7, "2026-12-01T00:00:00+00:00",
+            "2027-01-01T00:00:00+00:00", 1
+        )
+        self.assertEqual(result["mapped"], 1)
+        self.assertEqual(result["quota"], 3)
+        self.assertEqual(result["remaining"], 2)
+        self.assertEqual(result["series_ids"], [10])
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM vip_subscription_periods").fetchone()[0], 0)
+
+    def test_preview_rejects_inactive_subscription(self):
+        self.db.execute("UPDATE subscriptions SET status='suspended' WHERE user_id=7")
+        self.db.commit()
+        with self.assertRaises(ValueError):
+            self.preview(
+                self.db, 7, "2026-12-01T00:00:00+00:00",
+                "2027-01-01T00:00:00+00:00", 1
+            )
+
+    def test_preview_rejects_period_outside_subscription_dates(self):
+        with self.assertRaises(ValueError):
+            self.preview(
+                self.db, 7, "2026-11-01T00:00:00+00:00",
+                "2026-12-01T00:00:00+00:00", 1
+            )
 
     def test_requires_audit_note(self):
         with self.assertRaises(ValueError):

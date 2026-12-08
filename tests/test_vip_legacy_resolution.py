@@ -63,6 +63,7 @@ def load_resolver():
         "parse_date": parse_date,
         "add_calendar_months": add_calendar_months,
         "stamp": stamp,
+        "now": lambda: datetime(2026, 12, 8, tzinfo=timezone.utc),
     }
     exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), namespace)
     return namespace[node.name]

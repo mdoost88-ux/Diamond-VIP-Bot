@@ -5894,7 +5894,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         pr=db.execute("SELECT value FROM settings WHERE key=?",(f"vip_{m}",)).fetchone()
         en=db.execute("SELECT value FROM settings WHERE key=?",(f"vip_enabled_{m}",)).fetchone()
         buttons=[[InlineKeyboardButton("✏️ تغییر قیمت",callback_data=f"vip_setprice_{m}")],
-                 [InlineKeyboardButton("🔄 فعال/غیرفعال",callback_data=f"vip_toggle_{m}")],
+                 [InlineKeyboardButton("🔄 فعال/غیرفعال",callback_data=f"vip_plan_toggle_{m}")],
                  [InlineKeyboardButton("🔙 بازگشت",callback_data="back")],
                  [InlineKeyboardButton("⚙️ پنل مدیریت",callback_data="admin")]]
         await q.message.reply_text(f"پلن {m} ماهه\nقیمت: {money(pr['value']) if pr else 'ثبت نشده'}\nوضعیت: {'فعال' if en and en['value']=='1' else 'غیرفعال'}",
@@ -5911,7 +5911,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                                    ], navigation=True))
         return
 
-    if action.startswith("vip_toggle_"):
+    if action.startswith("vip_plan_toggle_"):
         if not is_admin(uid): return
         m=int(action.rsplit('_',1)[1]); row=db.execute("SELECT value FROM settings WHERE key=?",(f"vip_enabled_{m}",)).fetchone()
         new='0' if row and row['value']=='1' else '1'

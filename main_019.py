@@ -4271,7 +4271,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت به ۸ بخش", callback_data="admin")]])
             )
             return
-        rows = [[InlineKeyboardButton(label, callback_data=dest)] for label, dest in entries]
+        rows = [[InlineKeyboardButton(label, callback_data=dest)] for label, dest in entries if admin_can_callback(uid, dest)]
         if section == "roles":
             rows.append([InlineKeyboardButton("ℹ️ راهنمای سطح دسترسی", callback_data="admin_roles_info")])
         elif section == "settings":

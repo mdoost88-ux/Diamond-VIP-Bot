@@ -1452,13 +1452,13 @@ def resolve_vip_migration_review(db, user_id, admin_id, start_date, end_date, mo
             (admin_id, "vip_legacy_migration_resolved",
              f"user={user_id}, {audit_note}", resolved_at)
         )
-        db.execute(
+        review_update = db.execute(
             """UPDATE vip_migration_review
                SET blocks_access=0,resolved_at=?,resolved_by=?,resolution_note=?
                WHERE user_id=? AND resolved_at IS NULL""",
             (resolved_at, admin_id, audit_note, user_id)
         )
-        if db.total_changes < 1:
+        if review_update.rowcount != 1:
             raise RuntimeError("ثبت رفع بررسی انجام نشد.")
         db.commit()
         return {"status": "resolved", "period_id": period_id, "mapped": len(eligible)}

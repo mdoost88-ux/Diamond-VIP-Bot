@@ -892,6 +892,7 @@ def persistent_admin_keyboard(section="admin"):
             [KeyboardButton("👑 مدیریت اشتراک‌ها"), KeyboardButton("➕ تمدید دستی VIP")],
             [KeyboardButton("📋 سفارش‌های در انتظار"), KeyboardButton("🧾 آرشیو رسیدها")],
             [KeyboardButton("👥 مشتریان")],
+            [KeyboardButton("🧩 بررسی اشتراک‌های قدیمی")],
             [KeyboardButton("🔎 جست‌وجو و پرونده مشتری")],
             [KeyboardButton("📊 گزارش فروش"), KeyboardButton("📚 گزارش سریال‌ها")],
             [KeyboardButton("📈 داشبورد مدیریتی"), KeyboardButton("⚠️ ارسال‌های ناموفق")],
@@ -985,7 +986,7 @@ async def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYP
         "➕ افزودن قسمت": "add_episode", "💰 مدیریت قیمت محتوا": "product_prices", "💰 مدیریت قیمت سریال‌ها": "product_prices",
         "👑 قیمت پلن‌های VIP": "prices", "👑 مدیریت اشتراک‌ها": "manage_subscriptions",
         "➕ تمدید دستی VIP": "manualsub", "📋 سفارش‌های در انتظار": "orders",
-        "👥 مشتریان": "customers", "🧾 آرشیو رسیدها": "receipt_archive", "🔎 جست‌وجو و پرونده مشتری": "customer_lookup", "📊 گزارش فروش": "reports",
+        "👥 مشتریان": "customers", "🧩 بررسی اشتراک‌های قدیمی": "vip_migration_review", "🧾 آرشیو رسیدها": "receipt_archive", "🔎 جست‌وجو و پرونده مشتری": "customer_lookup", "📊 گزارش فروش": "reports",
         "📈 داشبورد مدیریتی": "dashboard", "⚠️ ارسال‌های ناموفق": "failed_deliveries",
         "📚 گزارش سریال‌ها": "catalog_report",
     }
@@ -1176,6 +1177,7 @@ def admin_keyboard():
         [InlineKeyboardButton("➕ افزودن/تمدید دستی VIP", callback_data="manualsub")],
         [InlineKeyboardButton("📋 سفارش‌های در انتظار", callback_data="orders")],
         [InlineKeyboardButton("👥 مشتریان", callback_data="customers")],
+        [InlineKeyboardButton("🧩 بررسی اشتراک‌های قدیمی", callback_data="vip_migration_review")],
         [InlineKeyboardButton("🔎 جست‌وجو و پرونده مشتری", callback_data="customer_lookup")],
         [InlineKeyboardButton("📊 گزارش فروش", callback_data="reports")],
         [InlineKeyboardButton("📚 گزارش سریال‌ها", callback_data="catalog_report")],
@@ -3818,7 +3820,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
     nav_actions = {
         "home", "series", "movies", "vip", "my_subscription",
-        "history", "vip_history", "vip_catalog", "admin", "manage_products",
+        "history", "vip_history", "vip_catalog", "admin", "manage_products", "vip_migration_review",
         "manage_inactive", "manage_delete", "manage_subscriptions",
         "archive_admin", "archive_movies", "archive_series", "archive_search", "series_upload_review",
         "series_status_review", "teaser_series", "episode_renumber_menu", "add_series_new",
@@ -3834,7 +3836,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # always returns directly to the customer Home menu.
     admin_root_actions = {
         "dashboard", "reports", "customers", "customer_lookup", "orders", "catalog_report",
-        "failed_deliveries", "manage_subscriptions",
+        "failed_deliveries", "manage_subscriptions", "vip_migration_review",
     }
     # VIP purchase is a real child page: it must be pushed onto history so
     # Back returns to the previous page (normally Home), unlike the simple
@@ -5683,6 +5685,145 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "شناسه عددی کاربر، نام کاربری (با یا بدون @) یا شماره سفارش را وارد کنید.\n"
             "برای جست‌وجوی شماره سفارش، آن را به شکل order:12 بنویسید.\n"
             "این بخش فقط گزارش می‌دهد و هیچ سفارش یا دسترسی‌ای را تغییر نمی‌دهد."
+        )
+        return
+
+    if action == "vip_migration_review":
+        if not is_admin(uid):
+            return
+        rows = db.execute(
+            """SELECT mr.user_id, mr.reason, mr.detected_at, mr.blocks_access,
+                      s.status, u.username
+               FROM vip_migration_review mr
+               LEFT JOIN subscriptions s ON s.user_id=mr.user_id
+               LEFT JOIN users u ON u.id=mr.user_id
+               WHERE mr.resolved_at IS NULL
+               ORDER BY mr.blocks_access DESC, mr.detected_at DESC LIMIT 100"""
+        ).fetchall()
+        if not rows:
+            await q.message.reply_text(
+                "مورد حل‌نشده‌ای برای بررسی اشتراک‌های قدیمی وجود ندارد.",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("پنل مدیریت", callback_data="admin")]])
+            )
+            return
+        lines = ["🧩 پرونده‌های نیازمند بررسی سوابق VIP:", "",
+                 "این صفحه فقط گزارش‌خوانی است و هیچ دسترسی یا سهمیه‌ای را تغییر نمی‌دهد."]
+        buttons = []
+        for row in rows:
+            target_uid = int(row["user_id"])
+            username = ("@" + row["username"]) if row["username"] else "بدون نام کاربری"
+            block_text = "مسدودکننده" if int(row["blocks_access"] or 0) else "غیرمسدودکننده"
+            lines.append(f"کاربر {target_uid} | {username} | {row['reason']} | {block_text}")
+            buttons.append([InlineKeyboardButton(
+                f"جزئیات کاربر {target_uid}", callback_data=f"vip_migration_review_user_{target_uid}"
+            )])
+        buttons.append([InlineKeyboardButton("پنل مدیریت", callback_data="admin")])
+        await q.message.reply_text("\n".join(lines), reply_markup=InlineKeyboardMarkup(buttons))
+        return
+
+    if action.startswith("vip_migration_review_user_"):
+        if not is_admin(uid):
+            return
+        try:
+            target_uid = int(action.rsplit("_", 1)[1])
+        except (ValueError, IndexError):
+            await q.message.reply_text("شناسه کاربر نامعتبر است.")
+            return
+        review = db.execute(
+            """SELECT mr.*, s.status AS subscription_status, s.start_date, s.end_date,
+                      u.username
+               FROM vip_migration_review mr
+               LEFT JOIN subscriptions s ON s.user_id=mr.user_id
+               LEFT JOIN users u ON u.id=mr.user_id
+               WHERE mr.user_id=? AND mr.resolved_at IS NULL""",
+            (target_uid,)
+        ).fetchone()
+        if not review:
+            await q.message.reply_text("این پرونده وجود ندارد یا قبلاً تعیین‌تکلیف شده است.")
+            return
+        username = ("@" + review["username"]) if review["username"] else "بدون نام کاربری"
+        lines = [
+            f"پرونده بررسی VIP کاربر {target_uid}",
+            f"نام کاربری: {username}",
+            f"علت: {review['reason']}",
+            f"مسدودسازی دسترسی: {'بله' if int(review['blocks_access'] or 0) else 'خیر'}",
+            f"وضعیت اشتراک: {review['subscription_status'] or 'ثبت نشده'}",
+            f"شروع ثبت‌شده: {format_jalali_datetime(review['start_date']) if review['start_date'] else 'ثبت نشده'}",
+            f"پایان ثبت‌شده: {format_jalali_datetime(review['end_date']) if review['end_date'] else 'ثبت نشده'}",
+            f"زمان شناسایی: {format_jalali_datetime(review['detected_at'])}",
+            "", "سفارش‌های VIP:"
+        ]
+        orders = db.execute(
+            "SELECT id,product_id,amount,status,created FROM orders WHERE user_id=? AND product_id<0 ORDER BY id DESC LIMIT 20",
+            (target_uid,)
+        ).fetchall()
+        if orders:
+            for item in orders:
+                lines.append(f"سفارش {item['id']} | {abs(int(item['product_id']))} ماه | {money(item['amount'])} | {item['status']} | {format_jalali_datetime(item['created'])}")
+        else:
+            lines.append("سفارش VIP ثبت‌شده‌ای پیدا نشد.")
+        lines.extend(["", "سوابق تمدید دستی:"])
+        manual = db.execute(
+            "SELECT details,created FROM admin_logs WHERE action='manual_vip_grant' AND details LIKE ? ORDER BY id DESC LIMIT 20",
+            (f"user={target_uid},%",)
+        ).fetchall()
+        lines.extend([f"{format_jalali_datetime(x['created'])} | {x['details']}" for x in manual] or ["سابقه تمدید دستی پیدا نشد."])
+        lines.extend(["", "دوره‌های ثبت‌شده:"])
+        periods = db.execute(
+            "SELECT id,start_date,end_date,quota_total,source,order_id FROM vip_subscription_periods WHERE user_id=? ORDER BY start_date,id",
+            (target_uid,)
+        ).fetchall()
+        if periods:
+            for item in periods:
+                lines.append(f"دوره {item['id']} | {format_jalali_datetime(item['start_date'])} تا {format_jalali_datetime(item['end_date'])} | سهمیه {item['quota_total']} | منبع {item['source']} | سفارش {item['order_id'] or 'ندارد'}")
+        else:
+            lines.append("دوره‌ای در دفتر VIP ثبت نشده است.")
+        lines.extend(["", "انتخاب‌های قطعی:"])
+        selections = db.execute(
+            """SELECT v.series_id,v.period_id,v.selected_at,p.name
+               FROM vip_series_selections v LEFT JOIN products p ON p.id=v.series_id
+               WHERE v.user_id=? ORDER BY v.selected_at LIMIT 100""",
+            (target_uid,)
+        ).fetchall()
+        if selections:
+            for item in selections:
+                lines.append(f"{item['name'] or 'سریال حذف‌شده'} (#{item['series_id']}) | دوره {item['period_id']} | {format_jalali_datetime(item['selected_at'])}")
+        else:
+            lines.append("انتخاب قدیمی ثبت‌شده‌ای پیدا نشد.")
+        lines.extend(["", "انتخاب‌های موقت:"])
+        pending = db.execute(
+            """SELECT v.series_id,v.period_id,v.selected_at,p.name
+               FROM vip_pending_series_selections v LEFT JOIN products p ON p.id=v.series_id
+               WHERE v.user_id=? ORDER BY v.selected_at LIMIT 100""",
+            (target_uid,)
+        ).fetchall()
+        if pending:
+            for item in pending:
+                lines.append(f"{item['name'] or 'سریال حذف‌شده'} (#{item['series_id']}) | دوره {item['period_id']} | {format_jalali_datetime(item['selected_at'])}")
+        else:
+            lines.append("انتخاب موقت ثبت‌شده‌ای پیدا نشد.")
+        lines.extend(["", "سوابق شروع/تحویل سریال:"])
+        progress = db.execute(
+            """SELECT v.series_id,v.period_id,v.started_at,v.last_episode_id,p.name
+               FROM vip_series_period_progress v LEFT JOIN products p ON p.id=v.series_id
+               WHERE v.user_id=? ORDER BY v.started_at LIMIT 100""",
+            (target_uid,)
+        ).fetchall()
+        if progress:
+            for item in progress:
+                lines.append(f"{item['name'] or 'سریال حذف‌شده'} (#{item['series_id']}) | دوره {item['period_id']} | شروع {format_jalali_datetime(item['started_at'])} | آخرین قسمت {item['last_episode_id'] or 'ثبت نشده'}")
+        else:
+            lines.append("سابقه شروع/تحویل دوره‌ای پیدا نشد.")
+        lines.extend(["", "این صفحه فقط برای تطبیق مدارک است؛ هنوز هیچ دوره، سهمیه یا دسترسی تغییر نکرده است."])
+        report = "\n".join(lines)
+        for offset in range(0, len(report), 3500):
+            await q.message.reply_text(report[offset:offset + 3500])
+        await q.message.reply_text(
+            "پس از تطبیق مدارک، اصلاح باید جداگانه و با ثبت دلیل انجام شود.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("بازگشت به فهرست بررسی", callback_data="vip_migration_review")],
+                [InlineKeyboardButton("پنل مدیریت", callback_data="admin")]
+            ])
         )
         return
 

@@ -254,6 +254,28 @@ class VipLegacyResolutionTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT period_id FROM vip_series_selections WHERE series_id=10").fetchone()[0], 0)
         self.assertEqual(self.db.execute("SELECT blocks_access FROM vip_migration_review WHERE user_id=7").fetchone()[0], 1)
 
+    def test_in_place_selection_edit_after_preview_aborts_atomically(self):
+        self.add_selection(10, "2026-12-05T10:00:00+00:00")
+        preview = self.preview(
+            self.db, 7, "2026-12-01T00:00:00+00:00",
+            "2027-01-01T00:00:00+00:00", 1
+        )
+        self.db.execute(
+            "UPDATE vip_series_selections SET series_id=99 WHERE id=?",
+            (preview["selection_ids"][0],)
+        )
+        self.db.commit()
+        with self.assertRaisesRegex(ValueError, "جزئیات انتخاب سریال پس از پیش‌نمایش تغییر کرده"):
+            self.resolver(
+                self.db, 7, 99, "2026-12-01T00:00:00+00:00",
+                "2027-01-01T00:00:00+00:00", 1, "مدارک بررسی شد",
+                expected_selection_ids=preview["selection_ids"],
+                expected_selection_snapshot=preview["selection_snapshot"]
+            )
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM vip_subscription_periods").fetchone()[0], 0)
+        self.assertEqual(self.db.execute("SELECT period_id FROM vip_series_selections WHERE series_id=99").fetchone()[0], 0)
+        self.assertEqual(self.db.execute("SELECT blocks_access FROM vip_migration_review WHERE user_id=7").fetchone()[0], 1)
+
     def test_requires_audit_note(self):
         with self.assertRaises(ValueError):
             self.resolver(self.db, 7, 99, "2026-12-01T00:00:00+00:00",
@@ -308,7 +330,9 @@ class VipLegacyHandlerWiringTests(unittest.TestCase):
         self.assertIn("if not is_admin(uid)", code)
         self.assertIn("preview_vip_migration_review", code)
         self.assertIn("preview['selection_ids']", code)
+        self.assertIn("preview['selection_snapshot']", code)
         self.assertIn("expected_selection_ids=form['preview_selection_ids']", code)
+        self.assertIn("expected_selection_snapshot=form['preview_selection_snapshot']", code)
         self.assertIn("resolve_vip_migration_review", code)
 
     def test_cancel_callback_clears_form_and_admin_state_without_resolving(self):

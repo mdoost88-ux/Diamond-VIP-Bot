@@ -4241,6 +4241,29 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ]))
         return
 
+    if action.startswith("delivery_ack_"):
+        try:
+            episode_id = int(action.rsplit("_", 1)[1])
+            message_id = int(q.message.message_id)
+        except (ValueError, AttributeError, IndexError):
+            await q.answer("درخواست تأیید نامعتبر است.", show_alert=True)
+            return
+        sent_row = db.execute(
+            "SELECT 1 FROM content_delivery_messages WHERE user_id=? AND product_id=? "
+            "AND message_id=? AND deleted_at IS NULL LIMIT 1",
+            (int(uid), episode_id, message_id)
+        ).fetchone()
+        if not sent_row:
+            await q.answer("این پیام تحویل برای حساب شما ثبت نشده است.", show_alert=True)
+            return
+        record_delivery_acknowledgement(uid, episode_id, message_id)
+        await q.answer("تأیید دریافت شما ثبت شد.")
+        try:
+            await raw_q.edit_message_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        return
+
     if action.startswith("retry_delivery_attempt_"):
         if not is_admin(uid):
             return

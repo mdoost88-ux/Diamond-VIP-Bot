@@ -1813,33 +1813,12 @@ def vip_series_earned_in_active_period(user_id, series_id, at_time=None):
 
 
 def vip_series_auto_eligible(user_id, series_id, at_time=None):
-    """Auto-deliver only while ongoing, or if completion happened after this VIP period began.
+    """VIP content is never auto-entitled: every series consumes an explicit quota selection.
 
-    Completed-before-start titles remain visible in the selectable catalog but are
-    never auto-delivered, including when completion and purchase share a calendar day.
+    New series remain visible in the catalog. A subscriber must select one during
+    an active period; the resulting period-linked entitlement then survives expiry.
     """
-    at_time = at_time or now()
-    period = current_vip_period(user_id, at_time)
-    if period:
-        start = parse_date(period["start_date"])
-    else:
-        sub = db.execute(
-            "SELECT start_date FROM subscriptions WHERE user_id=? AND status='active'",
-            (int(user_id),)
-        ).fetchone()
-        if not sub:
-            return False
-        start = parse_date(sub["start_date"])
-    if get_series_status(series_id) == "ongoing":
-        return True
-    completed = db.execute(
-        "SELECT completed_at FROM series_completion WHERE series_id=?",
-        (int(series_id),)
-    ).fetchone()
-    if not completed or not completed["completed_at"]:
-        return False
-    # Strict comparison: completion at or before the subscription start is old content.
-    return parse_date(completed["completed_at"]) > start
+    return False
 
 
 def has_vip_series_grace(user_id, series_id):

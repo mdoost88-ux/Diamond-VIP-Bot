@@ -7558,10 +7558,21 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 )
         else:
             lines.append("سابقه ثبت‌شده‌ای وجود ندارد.")
-        ack_count = db.execute(
-            "SELECT COUNT(*) FROM delivery_acknowledgements WHERE user_id=?", (target_uid,)
-        ).fetchone()[0]
-        lines.append(f"✅ تأییدهای دریافت ثبت‌شده توسط مشتری: {ack_count}")
+        ack_rows = db.execute(
+            "SELECT a.product_id,a.acknowledged_at,p.name FROM delivery_acknowledgements a "
+            "LEFT JOIN products p ON p.id=a.product_id WHERE a.user_id=? "
+            "ORDER BY a.acknowledged_at DESC LIMIT 20", (target_uid,)
+        ).fetchall()
+        lines.append("")
+        lines.append("✅ تأییدهای دریافت ثبت‌شده توسط مشتری (۲۰ مورد اخیر):")
+        if ack_rows:
+            for ack in ack_rows:
+                lines.append(
+                    f"{ack['name'] or ('قسمت #' + str(ack['product_id']))} | "
+                    f"{format_jalali_datetime(ack['acknowledged_at'])}"
+                )
+        else:
+            lines.append("تأیید دریافت ثبت نشده است.")
         admin_events = db.execute(
             "SELECT action,details,created FROM admin_logs WHERE details LIKE ? ORDER BY id DESC LIMIT 20",
             (f"%user={target_uid}%",)

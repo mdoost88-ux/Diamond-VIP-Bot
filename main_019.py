@@ -7429,9 +7429,15 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         lines.append("💎 دوره‌های اشتراک VIP:")
         if periods:
             for period in periods:
+                period_used = int(db.execute(
+                    "SELECT COUNT(*) FROM vip_period_selections WHERE period_id=?",
+                    (int(period["id"]),)
+                ).fetchone()[0])
+                period_total = int(period["quota_total"])
                 lines.append(
                     f"دوره #{period['id']} | {format_jalali_date(parse_date(period['start_date']))} تا "
-                    f"{format_jalali_date(parse_date(period['end_date']))} | سهمیه {period['quota_total']} | {period['source']}"
+                    f"{format_jalali_date(parse_date(period['end_date']))} | "
+                    f"سهمیه {period_total} | مصرف‌شده {period_used} | باقی‌مانده {max(0, period_total-period_used)} | {period['source']}"
                 )
         else:
             lines.append("دوره ثبت‌شده‌ای وجود ندارد.")

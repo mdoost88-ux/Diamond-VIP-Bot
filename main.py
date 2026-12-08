@@ -1525,10 +1525,12 @@ def resolve_vip_migration_review(db, user_id, admin_id, start_date, end_date, mo
                    VALUES(?,?,?,?)""",
                 (period_id, user_id, int(row["series_id"]), row["selected_at"])
             )
-            db.execute(
+            selection_update = db.execute(
                 "UPDATE vip_series_selections SET period_id=? WHERE id=? AND COALESCE(period_id,0)=0",
                 (period_id, int(row["id"]))
             )
+            if selection_update.rowcount != 1:
+                raise RuntimeError("یکی از انتخاب‌های قدیمی هنگام ثبت تغییر کرده است؛ کل اصلاح لغو شد.")
 
         resolved_at = stamp()
         audit_note = f"{note} | period_id={period_id} | months={months} | mapped={len(eligible)}"

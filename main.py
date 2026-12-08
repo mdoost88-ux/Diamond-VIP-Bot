@@ -331,6 +331,16 @@ CREATE TABLE IF NOT EXISTS vip_period_selections (
     selected_at TEXT NOT NULL,
     UNIQUE(period_id, series_id)
 );
+CREATE TABLE IF NOT EXISTS vip_pending_series_selections (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    period_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    series_id INTEGER NOT NULL,
+    selected_at TEXT NOT NULL,
+    UNIQUE(period_id, series_id)
+);
+CREATE INDEX IF NOT EXISTS idx_vip_pending_series_user_period
+    ON vip_pending_series_selections(user_id, period_id);
 CREATE TABLE IF NOT EXISTS vip_series_period_progress (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL,
@@ -1800,24 +1810,19 @@ async def show_vip_series_choices(bot, user_id, message=None, notice=None, user_
     used = len(selected)
     quota = max(0, quota_total - used)
 
-    staging = {}
-    if user_data is not None:
-        staging = user_data.get("_vip_series_staging") or {}
-        if int(staging.get("period_id", -1)) != period_id:
-            staging = {"period_id": period_id, "series_ids": []}
-            user_data["_vip_series_staging"] = staging
+    # Pending choices live in SQLite, not only in the in-memory Telegram session.
+    # They survive bot restarts and never consume quota until final confirmation.
+    pending_rows = db.execute(
+        "SELECT series_id FROM vip_pending_series_selections WHERE period_id=? AND user_id=? ORDER BY selected_at,id",
+        (period_id, int(user_id))
+    ).fetchall()
     staged_ids = []
     valid_ids = {int(row["id"]) for row in rows}
-    for sid in (staging.get("series_ids") or []):
-        try:
-            sid = int(sid)
-        except (TypeError, ValueError):
-            continue
+    for pending_row in pending_rows:
+        sid = int(pending_row["series_id"])
         if sid in valid_ids and sid not in selected and sid not in staged_ids:
             staged_ids.append(sid)
     staged_ids = staged_ids[:quota]
-    if user_data is not None:
-        user_data["_vip_series_staging"] = {"period_id": period_id, "series_ids": staged_ids}
 
     page_size = 8
     total_pages = max(1, (len(rows) + page_size - 1) // page_size)
@@ -1904,6 +1909,14 @@ def has_vip_access(user_id, product, at_time=None):
     series_id = int(product["parent_id"]) if product["category"] == "episode" and product["parent_id"] else int(product["id"])
     active_subscription = subscription_is_valid(user_id, at_time)
     active_selected = active_subscription and vip_series_is_selected(user_id, series_id, at_time)
+    # A staged title grants preview access only while this subscription is active.
+    # It does not create grace or post-expiry entitlement until final confirmation.
+    pending_preview = active_subscription and bool(db.execute(
+        "SELECT 1 FROM vip_pending_series_selections WHERE user_id=? AND series_id=? "
+        "AND period_id=(SELECT id FROM vip_subscription_periods WHERE user_id=? "
+        "AND start_date<=? AND end_date>? ORDER BY start_date DESC,id DESC LIMIT 1)",
+        (int(user_id), int(series_id), int(user_id), stamp(at_time), stamp(at_time))
+    ).fetchone())
     # Backfill a missed notification/selection path when the series or one of its
     # episodes was published during the currently active subscription.
     earned_now = (
@@ -1913,7 +1926,7 @@ def has_vip_access(user_id, product, at_time=None):
     )
     if earned_now:
         record_vip_series_start(user_id, series_id, at_time=at_time)
-    return active_selected or earned_now or has_vip_series_grace(user_id, series_id)
+    return active_selected or pending_preview or earned_now or has_vip_series_grace(user_id, series_id)
 
 
 async def deliver_purchased_product(bot, user_id, product, event_type="initial"):
@@ -2387,7 +2400,13 @@ async def resend_vip_content(update: Update, context: ContextTypes.DEFAULT_TYPE,
     """Recover a VIP link for an active series while the subscription is valid."""
     product = db.execute("SELECT * FROM products WHERE id=? AND active=1 AND deleted_at IS NULL AND category='series'",
                          (product_id,)).fetchone()
-    if is_subscription_suspended(user_id) or vip_migration_access_blocked(user_id) or not product or not ((subscription_is_valid(user_id, now()) and vip_series_is_selected(user_id, product_id, now())) or has_vip_series_grace(user_id, product_id)):
+    pending_preview = bool(db.execute(
+        "SELECT 1 FROM vip_pending_series_selections WHERE user_id=? AND series_id=? "
+        "AND period_id=(SELECT id FROM vip_subscription_periods WHERE user_id=? "
+        "AND start_date<=? AND end_date>? ORDER BY start_date DESC,id DESC LIMIT 1)",
+        (int(user_id), int(product_id), int(user_id), stamp(now()), stamp(now()))
+    ).fetchone())
+    if is_subscription_suspended(user_id) or vip_migration_access_blocked(user_id) or not product or not ((subscription_is_valid(user_id, now()) and (vip_series_is_selected(user_id, product_id, now()) or pending_preview)) or has_vip_series_grace(user_id, product_id)):
         await update.callback_query.message.reply_text("برای دریافت این محتوا، اشتراک VIP معتبر یا حق ادامه سریالِ واجد شرایط لازم است.")
         return
     if product["category"] == "series":
@@ -3984,6 +4003,13 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if action == "vip_cancel":
+        period = current_vip_period(uid, now())
+        if period:
+            db.execute(
+                "DELETE FROM vip_pending_series_selections WHERE user_id=? AND period_id=?",
+                (int(uid), int(period["id"]))
+            )
+            db.commit()
         context.user_data.pop("_vip_series_staging", None)
         await show_vip_series_choices(
             context.bot, uid, message=q.message, user_data=context.user_data,
@@ -4035,30 +4061,48 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
             return
 
-        staging = context.user_data.get("_vip_series_staging") or {}
-        if int(staging.get("period_id", -1)) != int(period["id"]):
-            staging = {"period_id": int(period["id"]), "series_ids": []}
-        staged_ids = [int(x) for x in staging.get("series_ids", []) if str(x).isdigit()]
-        if series_id in staged_ids:
-            staged_ids.remove(series_id)
-            notice = f"انتخاب موقت «{series['name']}» برداشته شد."
+        pending = bool(db.execute(
+            "SELECT 1 FROM vip_pending_series_selections WHERE period_id=? AND user_id=? AND series_id=?",
+            (int(period["id"]), int(uid), int(series_id))
+        ).fetchone())
+        if pending:
+            db.execute(
+                "DELETE FROM vip_pending_series_selections WHERE period_id=? AND user_id=? AND series_id=?",
+                (int(period["id"]), int(uid), int(series_id))
+            )
+            db.commit()
+            notice = f"انتخاب موقت «{series['name']}» برداشته شد؛ دسترسی پیش‌نمایش آن نیز متوقف شد."
         else:
             remaining = vip_selection_quota(uid, now())
-            if len(staged_ids) >= remaining:
+            pending_count = int(db.execute(
+                "SELECT COUNT(*) FROM vip_pending_series_selections WHERE period_id=? AND user_id=?",
+                (int(period["id"]), int(uid))
+            ).fetchone()[0])
+            if pending_count >= remaining:
                 await q.answer(f"سهمیه باقی‌مانده شما {remaining} انتخاب است.", show_alert=True)
                 return
-            staged_ids.append(series_id)
+            db.execute(
+                "INSERT INTO vip_pending_series_selections(period_id,user_id,series_id,selected_at) VALUES(?,?,?,?)",
+                (int(period["id"]), int(uid), int(series_id), stamp())
+            )
+            db.commit()
             if series_id in vip_previously_selected_series(uid, int(period["id"])):
                 notice = (
                     f"⚠️ سریال «{series['name']}» در یکی از اشتراک‌های قبلی شما انتخاب شده است. "
-                    "با انتخاب دوباره، یک سهمیه از اشتراک فعلی مصرف می‌شود. "
-                    "اگر از تماشای دوباره مطمئن هستید، پس از مرور فهرست تأیید کنید."
+                    "این انتخاب فعلاً آزمایشی است و فقط پس از تأیید نهایی سهمیه مصرف می‌کند."
                 )
             else:
-                notice = f"«{series['name']}» به فهرست انتخاب‌های در انتظار تأیید اضافه شد."
-        context.user_data["_vip_series_staging"] = {
-            "period_id": int(period["id"]), "series_ids": staged_ids
-        }
+                notice = f"«{series['name']}» به انتخاب‌های موقت اضافه شد؛ سهمیه هنوز کسر نشده است."
+            # Issue a preview link immediately. The access check recognizes only this
+            # active-period pending row; removing it revokes preview access.
+            try:
+                await send_secure_access_link(
+                    context.bot, uid, series,
+                    f"👁 پیش‌نمایش سریال بدون کسر سهمیه\n{series['name']}", "vip"
+                )
+            except Exception:
+                log.exception("VIP staged preview link failed user=%s series=%s", uid, series_id)
+                notice += " ارسال لینک پیش‌نمایش ناموفق بود؛ از فهرست دوباره انتخاب کنید."
         await show_vip_series_choices(
             context.bot, uid, message=q.message, user_data=context.user_data, notice=notice
         )
@@ -4070,16 +4114,14 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.message.reply_text("اشتراک VIP شما منقضی شده است؛ انتخاب‌ها ثبت نشدند.")
             return
         period = current_vip_period(uid, now())
-        staging = context.user_data.get("_vip_series_staging") or {}
         staged_ids = []
-        if period and int(staging.get("period_id", -1)) == int(period["id"]):
-            for value in staging.get("series_ids", []):
-                try:
-                    sid = int(value)
-                except (TypeError, ValueError):
-                    continue
-                if sid not in staged_ids:
-                    staged_ids.append(sid)
+        if period:
+            staged_ids = [
+                int(row["series_id"]) for row in db.execute(
+                    "SELECT series_id FROM vip_pending_series_selections WHERE period_id=? AND user_id=? ORDER BY selected_at,id",
+                    (int(period["id"]), int(uid))
+                ).fetchall()
+            ]
         if not period or not staged_ids:
             await show_vip_series_choices(
                 context.bot, uid, message=q.message, user_data=context.user_data,
@@ -4119,6 +4161,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     (int(period["id"]), uid, sid, stamp())
                 )
                 confirmed_ids.append(sid)
+            db.execute(
+                "DELETE FROM vip_pending_series_selections WHERE period_id=? AND user_id=?",
+                (int(period["id"]), int(uid))
+            )
             db.commit()
         except sqlite3.IntegrityError:
             db.rollback()
@@ -4158,6 +4204,9 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"مجموع انتخاب‌های این اشتراک: {total_used} از {total_quota}\n"
             f"انتخاب باقی‌مانده: {left}"
         )
+        if left == 0:
+            report += "\n🏁 سهمیه انتخاب سریال این اشتراک به‌طور کامل به پایان رسید. "
+            report += "فهرست قسمت‌های سریال‌های تأییدشده همچنان برای مشاهده در دسترس است."
         if names:
             report += "\nسریال‌های ثبت‌شده: " + "، ".join(names)
         await show_vip_series_choices(

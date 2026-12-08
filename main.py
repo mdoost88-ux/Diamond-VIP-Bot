@@ -777,7 +777,7 @@ def clear_transient_flow_state(context, preserve_keys=()):
         "pending_series_price_id", "pending_series_price_value", "manual_user_id", "vip_months",
         "parent_series", "pending_parent_series", "pending_file_product", "pending_episode_number",
         "archive_product_id", "archive_edit_episode_id", "price_months", "waiting_receipt", "customer_lookup_query",
-        "episode_batch_collect", "episode_batch_state", "episode_batch_edit_index", "episode_batch_edit_name_index",
+        "episode_batch_collect", "episode_batch_state", "episode_batch_edit_index", "episode_batch_edit_name_index", "vip_migration_form",
         "pending_single_episode", "new_series_episode_count", "series_flow_chat_id", "series_flow_message_id",
     )
     preserved = set(preserve_keys or ())

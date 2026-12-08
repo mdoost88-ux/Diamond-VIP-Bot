@@ -132,7 +132,7 @@ class VipMultiSeriesCatalogTests(unittest.TestCase):
         catalog_body = ast.get_source_segment(source, catalog)
         self.assertIn('callback_data="vip_confirm"', catalog_body)
         self.assertIn('callback_data="vip_cancel"', catalog_body)
-        self.assertIn('user_data["_vip_series_staging"]', catalog_body)
+        self.assertIn("vip_pending_series_selections", catalog_body)
         self.assertIn("staged_order = {sid: used + index + 1", catalog_body)
 
         handler_start = source.index('    if action == "vip_confirm":')
@@ -164,7 +164,7 @@ class VipMultiSeriesCatalogTests(unittest.TestCase):
         self.assertIn('mark = f"🟩【{staged_order[sid]}】"', source)
         self.assertIn('mark = f"🟦【{selected_order[sid]}】"', source)
         self.assertIn("در یکی از اشتراک‌های قبلی شما انتخاب شده است", source)
-        self.assertIn("با انتخاب دوباره، یک سهمیه از اشتراک فعلی مصرف می‌شود", source)
+        self.assertIn("هر انتخاب مجدد یک سهمیه از اشتراک فعلی مصرف می‌کند", source)
         self.assertIn("سریال زرد را می‌توانید دوباره انتخاب کنید", source)
 
 

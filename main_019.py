@@ -7363,11 +7363,22 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             else:
                 user_row = db.execute("SELECT id,username,created,first_name,last_name FROM users WHERE LOWER(username)=LOWER(?)", (normalized,)).fetchone()
                 if not user_row:
-                    user_row = db.execute(
+                    name_matches = db.execute(
                         "SELECT id,username,created,first_name,last_name FROM users "
                         "WHERE LOWER(TRIM(COALESCE(first_name,'') || ' ' || COALESCE(last_name,'')))=LOWER(?) "
-                        "ORDER BY id LIMIT 1", (normalized,)
-                    ).fetchone()
+                        "ORDER BY id LIMIT 10", (normalized,)
+                    ).fetchall()
+                    if len(name_matches) > 1:
+                        candidates = "\n".join(
+                            f"{' '.join(x for x in (r['first_name'], r['last_name']) if x)} | "
+                            f"@{r['username'] or 'بدون نام کاربری'} | شناسه {r['id']}"
+                            for r in name_matches
+                        )
+                        await update.message.reply_text(
+                            "چند مشتری با این نام پیدا شدند؛ برای جلوگیری از انتخاب اشتباه، با شناسه جست‌وجو کنید:\n" + candidates
+                        )
+                        return
+                    user_row = name_matches[0] if name_matches else None
         if not user_row:
             await update.message.reply_text("مشتری یا سفارش موردنظر پیدا نشد.", reply_markup=persistent_admin_keyboard("admin"))
             return

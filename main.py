@@ -3158,7 +3158,7 @@ def _reschedule_episode_batch(context, user_id, chat_id):
 
 
 def get_vip_migration_history(db, target_uid):
-    """Return confirmed, pending and delivery-progress history for a VIP review case."""
+    """Return period ledger plus confirmed, pending and delivery history for a VIP review case."""
     confirmed = db.execute(
         """SELECT ps.period_id, ps.series_id, COALESCE(p.name, 'سریال #' || ps.series_id) AS series_name,
                   ps.selected_at
@@ -3183,10 +3183,29 @@ def get_vip_migration_history(db, target_uid):
            WHERE sp.user_id=? ORDER BY sp.period_id, sp.started_at, sp.series_id""",
         (int(target_uid),)
     ).fetchall()
+    periods = db.execute(
+        """SELECT id, start_date, end_date, quota_total, source, order_id
+           FROM vip_subscription_periods WHERE user_id=? ORDER BY start_date, id""",
+        (int(target_uid),)
+    ).fetchall()
+    confirmed_rows = [dict(row) for row in confirmed]
+    pending_rows = [dict(row) for row in pending]
+    progress_rows = [dict(row) for row in progress]
+    period_rows = []
+    for row in periods:
+        item = dict(row)
+        period_id = int(item["id"])
+        used = sum(1 for selection in confirmed_rows if int(selection["period_id"]) == period_id)
+        item["confirmed_count"] = used
+        item["pending_count"] = sum(1 for selection in pending_rows if int(selection["period_id"]) == period_id)
+        item["progress_count"] = sum(1 for entry in progress_rows if int(entry["period_id"]) == period_id)
+        item["remaining_quota"] = max(0, int(item["quota_total"] or 0) - used)
+        period_rows.append(item)
     return {
-        "confirmed": [dict(row) for row in confirmed],
-        "pending": [dict(row) for row in pending],
-        "progress": [dict(row) for row in progress],
+        "periods": period_rows,
+        "confirmed": confirmed_rows,
+        "pending": pending_rows,
+        "progress": progress_rows,
     }
 
 
@@ -5775,6 +5794,16 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             lines.append("هیچ دوره‌ای در دفتر VIP ثبت نشده است.")
 
         history = get_vip_migration_history(db, target_uid)
+        lines.extend(["", "خلاصه سهمیه به تفکیک دوره:"])
+        if history["periods"]:
+            for period in history["periods"]:
+                lines.append(
+                    f"دوره {period['id']} | سهمیه کل {period['quota_total']} | "
+                    f"مصرف قطعی {period['confirmed_count']} | باقی‌مانده {period['remaining_quota']} | "
+                    f"موقت {period['pending_count']} | سابقه تحویل {period['progress_count']}"
+                )
+        else:
+            lines.append("دوره‌ای در دفتر سهمیه ثبت نشده است.")
         lines.extend(["", f"انتخاب‌های قطعی سهمیه: {len(history['confirmed'])} مورد"])
         if history["confirmed"]:
             for item in history["confirmed"][:100]:

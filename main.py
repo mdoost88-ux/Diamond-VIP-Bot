@@ -5913,6 +5913,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if action.startswith("vip_migration_confirm_"):
         if not is_admin(uid):
             return
+        target_uid = None
         try:
             target_uid = int(action.rsplit("_", 1)[1])
             form = context.user_data.get("vip_migration_form") or {}
@@ -5938,12 +5939,17 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 ])
             )
         except Exception as exc:
+            recovery_buttons = [
+                [InlineKeyboardButton("بازگشت به فهرست بررسی", callback_data="vip_migration_review")],
+                [InlineKeyboardButton("پنل مدیریت", callback_data="admin")]
+            ]
+            if target_uid is not None:
+                recovery_buttons.insert(
+                    0, [InlineKeyboardButton("بازگشت به پرونده", callback_data=f"vip_migration_review_user_{target_uid}")]
+                )
             await q.message.reply_text(
                 f"اصلاح انجام نشد: {exc}",
-                reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("بازگشت به پرونده", callback_data=f"vip_migration_review_user_{target_uid}")],
-                    [InlineKeyboardButton("پنل مدیریت", callback_data="admin")]
-                ])
+                reply_markup=InlineKeyboardMarkup(recovery_buttons)
             )
         return
 

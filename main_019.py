@@ -1731,11 +1731,14 @@ def vip_series_auto_eligible(user_id, series_id, at_time=None):
 
 
 def has_vip_series_grace(user_id, series_id):
-    """A series earned during a VIP period remains accessible through completion."""
+    """Keep post-expiry access only when a specific subscription period earned it.
+
+    Unscoped legacy progress is not an authorization source; unmatched legacy
+    rows must be reviewed/migrated before they can grant post-expiry access.
+    """
     return bool(db.execute(
-        "SELECT 1 FROM vip_series_progress WHERE user_id=? AND series_id=? "
-        "UNION ALL SELECT 1 FROM vip_series_period_progress WHERE user_id=? AND series_id=? LIMIT 1",
-        (int(user_id), int(series_id), int(user_id), int(series_id))
+        "SELECT 1 FROM vip_series_period_progress WHERE user_id=? AND series_id=? LIMIT 1",
+        (int(user_id), int(series_id))
     ).fetchone())
 
 

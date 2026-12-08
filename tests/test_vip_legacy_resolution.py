@@ -216,11 +216,11 @@ class VipLegacyResolutionTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT blocks_access FROM vip_migration_review WHERE user_id=7").fetchone()[0], 1)
 
     def test_changed_selection_set_since_preview_aborts_atomically(self):
-        self.add_selection(10, "2026-01-05T10:00:00+00:00")
-        with self.assertRaises(ValueError):
+        self.add_selection(10, "2026-12-05T10:00:00+00:00")
+        with self.assertRaisesRegex(ValueError, "پس از پیش‌نمایش تغییر کرده"):
             self.resolver(
-                self.db, 7, 99, "2026-01-01T00:00:00+00:00",
-                "2026-02-01T00:00:00+00:00", 1, "مدارک بررسی شد",
+                self.db, 7, 99, "2026-12-01T00:00:00+00:00",
+                "2027-01-01T00:00:00+00:00", 1, "مدارک بررسی شد",
                 expected_selection_ids=[]
             )
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM vip_subscription_periods").fetchone()[0], 0)

@@ -1370,7 +1370,7 @@ def vip_catalog_requires_selection():
     return True
 
 
-async def send_vip_episode_menu(bot, user_id, series_id, page=0):
+async def send_vip_episode_menu(bot, user_id, series_id, page=0, message=None):
     """Open the complete, paginated episode menu for a confirmed or previewed series."""
     series = db.execute(
         "SELECT * FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
@@ -1406,19 +1406,24 @@ async def send_vip_episode_menu(bot, user_id, series_id, page=0):
     )])
     nav = []
     if page > 0:
-        nav.append(InlineKeyboardButton("⬅️ صفحه قبل", callback_data=f"episode_page_{series_id}_{page-1}"))
+        nav.append(InlineKeyboardButton("⬅️ صفحه قبل", callback_data=f"vip_episode_page_{series_id}_{page-1}"))
     if page + 1 < pages:
-        nav.append(InlineKeyboardButton("صفحه بعد ➡️", callback_data=f"episode_page_{series_id}_{page+1}"))
+        nav.append(InlineKeyboardButton("صفحه بعد ➡️", callback_data=f"vip_episode_page_{series_id}_{page+1}"))
     if nav:
         buttons.append(nav)
     buttons.append([InlineKeyboardButton("🔙 بازگشت به فهرست سریال‌های VIP", callback_data="vip_catalog")])
-    await bot.send_message(
-        user_id,
+    menu_text = (
         f"📺 قسمت‌های سریال «{series['name']}»\nصفحه {page + 1} از {pages} | مجموع قسمت‌های موجود: {len(episodes)}\n"
-        "برای مشاهده، شماره قسمت موردنظر را انتخاب کنید:",
-        reply_markup=TelegramInlineKeyboardMarkup(buttons),
-        protect_content=int(user_id) != int(ADMIN_ID)
+        "برای مشاهده، شماره قسمت موردنظر را انتخاب کنید:"
     )
+    markup = TelegramInlineKeyboardMarkup(buttons)
+    if message is not None:
+        await message.edit_text(menu_text, reply_markup=markup)
+    else:
+        await bot.send_message(
+            user_id, menu_text, reply_markup=markup,
+            protect_content=int(user_id) != int(ADMIN_ID)
+        )
 
 
 async def show_vip_series_choices(bot, user_id, page=0, message=None):
@@ -3165,24 +3170,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 (int(period["id"]), uid, series_id, stamp())
             )
             db.commit()
-            episode_count = db.execute(
-                """SELECT COUNT(*) FROM products WHERE parent_id=? AND category='episode'
-                   AND active=1 AND deleted_at IS NULL AND file_id IS NOT NULL""",
-                (series_id,)
-            ).fetchone()[0]
-            if episode_count:
-                try:
-                    await send_secure_access_link(
-                        context.bot, uid, series,
-                        f"👁 پیش‌نمایش موقت سریال (بدون کسر سهمیه)\n{series['name']}", "vip"
-                    )
-                except Exception:
-                    log.exception("VIP temporary preview link failed user=%s series=%s", uid, series_id)
-                    await q.message.reply_text("انتخاب موقت ذخیره شد، اما ارسال لینک پیش‌نمایش ناموفق بود. از فهرست دوباره نام سریال را بزنید.")
-            else:
-                await q.message.reply_text(
-                    f"انتخاب موقت سریال «{series['name']}» ذخیره شد؛ هنوز قسمتی برای نمایش آپلود نشده است."
-                )
+            # Open the episode list immediately; this preview does not deduct quota.
+            await send_vip_episode_menu(context.bot, uid, series_id)
         await show_vip_series_choices(context.bot, uid, page=page, message=q.message)
         return
 
@@ -3199,6 +3188,14 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
             return
         await show_catalog(q, "series")
+        return
+
+    if action.startswith("vip_episode_page_"):
+        try:
+            _, _, _, series_id, page = action.split("_")
+            await send_vip_episode_menu(context.bot, uid, int(series_id), int(page), message=q.message)
+        except (TypeError, ValueError):
+            await q.answer("درخواست صفحه نامعتبر است.", show_alert=True)
         return
 
     if action.startswith("episode_page_"):

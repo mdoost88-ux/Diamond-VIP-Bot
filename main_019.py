@@ -210,6 +210,14 @@ CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS admin_users (
+ user_id INTEGER PRIMARY KEY,
+ role TEXT NOT NULL CHECK(role IN ('viewer','support','finance','content','full')),
+ is_active INTEGER NOT NULL DEFAULT 1,
+ created_by INTEGER NOT NULL,
+ created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS admin_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     admin_id INTEGER NOT NULL,
@@ -787,8 +795,58 @@ for _sel in db.execute(
 db.commit()
 
 
+def admin_role_for(user_id):
+    try:
+        if int(user_id) == int(ADMIN_ID):
+            return "owner"
+    except (TypeError, ValueError):
+        pass
+    row = db.execute(
+        "SELECT role FROM admin_users WHERE user_id=? AND is_active=1",
+        (int(user_id),)
+    ).fetchone()
+    return str(row["role"]) if row else None
+
+
 def is_admin(user_id):
-    return user_id == ADMIN_ID
+    return admin_role_for(user_id) is not None
+
+
+def admin_can_callback(user_id, action):
+    role = admin_role_for(user_id)
+    if role == "owner" or role == "full":
+        return True
+    if action in ("home", "back", "admin", "admin_sec_roles", "admin_roles_info"):
+        return True
+    if role == "viewer":
+        return action in ("dashboard", "reports", "catalog_report", "admin_sec_reports")
+    if role == "support":
+        return action in ("customers", "customer_lookup", "failed_deliveries", "admin_sec_customers",
+                          "admin_sec_delivery") or action.startswith(("customer_", "retry_delivery_attempt_", "resend_"))
+    if role == "finance":
+        return action in ("orders", "receipt_archive", "reports", "dashboard", "admin_sec_buyers",
+                          "admin_sec_finance", "admin_sec_reports") or action.startswith(
+                              ("receipt_", "approve_", "reject_", "order_"))
+    if role == "content":
+        return action in ("archive_series", "manage_products", "manage_inactive", "manage_delete",
+                          "add_series", "add_episode", "product_prices", "prices", "admin_sec_series",
+                          "admin_sec_settings") or action.startswith(
+                              ("archive_", "episode_", "series_", "deactivate_", "activate_", "delete_"))
+    return False
+
+
+def admin_can_text_state(user_id, state):
+    role = admin_role_for(user_id)
+    if role in ("owner", "full"):
+        return True
+    if role == "content":
+        return str(state or "").startswith(("episode_", "series_", "archive_", "product_", "price_"))
+    if role == "finance":
+        return str(state or "").startswith(("receipt_", "order_", "vip_", "manualsub"))
+    if role == "support":
+        return str(state or "").startswith(("customer_", "manual_user_"))
+    return False
+
 
 
 def clear_transient_flow_state(context, preserve_keys=()):

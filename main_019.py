@@ -2126,16 +2126,35 @@ async def deliver_purchased_product(bot, user_id, product, event_type="initial")
         raise RuntimeError("برای این سریال هنوز قسمتی ثبت نشده است.")
     await bot.send_message(
         chat_id=user_id,
-        text=(f"✅ خرید شما ثبت شد: {product['name']}\n"
-              f"قسمت‌های منتشرشده و قابل دریافت: {len(episodes)}\n"
-              "می‌توانید همه قسمت‌ها را مرحله‌ای دریافت کنید یا از فهرست سریال، هر قسمت را جداگانه بگیرید."),
-        reply_markup=InlineKeyboardMarkup([
-            [InlineKeyboardButton("📥 دریافت همه قسمت‌ها", callback_data=f"download_all_{product['id']}")],
-            [InlineKeyboardButton("🎞 دریافت تکی قسمت‌ها", callback_data=f"episodes_{product['id']}")]
-        ]),
+        text=(f"✅ خرید دائمی سریال «{product['name']}» ثبت شد.\n"
+              f"ارسال {len(episodes)} قسمت منتشرشده آغاز می‌شود. قسمت‌های آینده نیز پس از انتشار ارسال خواهند شد."),
         protect_content=int(user_id) != int(ADMIN_ID)
     )
+    sent_count = 0
+    for episode in episodes:
+        try:
+            sent = await send_stored_media(
+                bot, int(user_id), episode,
+                f"{product['name']} - قسمت {_episode_display_number(episode):02d} - {episode['name']}"
+            )
+            log_delivery_message(int(user_id), int(episode["id"]), sent)
+            log_content_delivery(int(user_id), int(episode["id"]), "purchase", "initial_episode_delivery")
+            sent_count += 1
+            await asyncio.sleep(0.35)
+        except Exception:
+            log.exception("Initial permanent-purchase episode delivery failed user=%s episode=%s",
+                          user_id, episode["id"])
+            await bot.send_message(
+                chat_id=user_id,
+                text=(f"⚠️ ارسال در قسمت {_episode_display_number(episode)} متوقف شد. "
+                      "از فهرست سریال‌های من می‌توانید دریافت قسمت‌های باقی‌مانده را ادامه دهید.")
+            )
+            break
     log_content_delivery(user_id, product["id"], "purchase", event_type)
+    await bot.send_message(
+        chat_id=user_id,
+        text=f"📦 تعداد قسمت‌های ارسال‌شده در این نوبت: {sent_count} از {len(episodes)}"
+    )
 
 
 async def deliver_series_batch(update, context, series_id, start_index=0):
@@ -2337,12 +2356,14 @@ async def notify_purchased_series_episode(context, user_id, series, episode):
         caption = (
             f"🔔 قسمت جدید سریال خریداری‌شده شما منتشر شد.\n"
             f"سریال: {series['name']}\n"
-            f"قسمت جدید: {_episode_display_number(episode):02d} - {episode['name']}\n\n"
-            "برای مشاهده فهرست به‌روز قسمت‌ها از لینک اختصاصی زیر استفاده کنید."
+            f"قسمت جدید: {_episode_display_number(episode):02d} - {episode['name']}"
         )
-        # The file is not pushed automatically to permanent buyers; the fresh
-        # secure link opens the current episode catalog, including this episode.
-        await send_secure_access_link(context.bot, int(user_id), series, caption, "purchase")
+        # Permanent purchase grants delivery of every newly published episode.
+        sent_message = await send_stored_media(
+            context.bot, int(user_id), episode,
+            f"{series['name']} - قسمت {_episode_display_number(episode):02d} - {episode['name']}"
+        )
+        log_delivery_message(int(user_id), int(episode["id"]), sent_message)
         db.execute(
             "UPDATE vip_episode_deliveries SET status='sent',sent_at=?,error=NULL WHERE user_id=? AND episode_id=?",
             (stamp(), int(user_id), int(episode["id"]))

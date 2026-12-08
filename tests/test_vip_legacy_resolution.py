@@ -1,0 +1,140 @@
+"""Regression tests for transactional VIP legacy migration resolution."""
+import ast
+import calendar
+import sqlite3
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+SOURCE = Path(__file__).resolve().parents[1] / "main.py"
+
+
+def load_resolver():
+    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+    node = next(
+        item for item in tree.body
+        if isinstance(item, ast.FunctionDef)
+        and item.name == "resolve_vip_migration_review"
+    )
+
+    def parse_date(value):
+        dt = datetime.fromisoformat(value)
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+    def add_calendar_months(value, months):
+        month_index = value.month - 1 + months
+        year = value.year + month_index // 12
+        month = month_index % 12 + 1
+        day = min(value.day, calendar.monthrange(year, month)[1])
+        return value.replace(year=year, month=month, day=day)
+
+    def stamp(value=None):
+        return (value or datetime(2026, 12, 8, tzinfo=timezone.utc)).isoformat()
+
+    namespace = {
+        "parse_date": parse_date,
+        "add_calendar_months": add_calendar_months,
+        "stamp": stamp,
+    }
+    exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), namespace)
+    return namespace[node.name]
+
+
+class VipLegacyResolutionTests(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript("""
+            CREATE TABLE vip_migration_review(
+                user_id INTEGER PRIMARY KEY, reason TEXT NOT NULL, detected_at TEXT NOT NULL,
+                blocks_access INTEGER NOT NULL DEFAULT 1, resolved_at TEXT,
+                resolved_by INTEGER, resolution_note TEXT
+            );
+            CREATE TABLE vip_subscription_periods(
+                id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
+                start_date TEXT NOT NULL, end_date TEXT NOT NULL, quota_total INTEGER NOT NULL,
+                created_at TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'migration', order_id INTEGER
+            );
+            CREATE TABLE vip_series_selections(
+                id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
+                series_id INTEGER NOT NULL, period_id INTEGER NOT NULL,
+                selected_at TEXT NOT NULL, subscription_end TEXT NOT NULL,
+                UNIQUE(period_id,series_id)
+            );
+            CREATE TABLE vip_period_selections(
+                id INTEGER PRIMARY KEY AUTOINCREMENT, period_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL, series_id INTEGER NOT NULL, selected_at TEXT NOT NULL,
+                UNIQUE(period_id,series_id)
+            );
+            CREATE TABLE admin_logs(
+                id INTEGER PRIMARY KEY AUTOINCREMENT, admin_id INTEGER NOT NULL,
+                action TEXT NOT NULL, details TEXT, created TEXT NOT NULL
+            );
+        """)
+        self.db.execute(
+            "INSERT INTO vip_migration_review(user_id,reason,detected_at,blocks_access) VALUES(7,'ambiguous','2026-01-01',1)"
+        )
+        self.resolver = load_resolver()
+
+    def tearDown(self):
+        self.db.close()
+
+    def add_selection(self, series_id, selected_at):
+        self.db.execute(
+            "INSERT INTO vip_series_selections(user_id,series_id,period_id,selected_at,subscription_end) VALUES(7,?,0,?,'2026-02-01T00:00:00+00:00')",
+            (series_id, selected_at),
+        )
+
+    def resolve(self, months=1, end="2026-02-01T00:00:00+00:00"):
+        return self.resolver(
+            self.db, 7, 99, "2026-01-01T00:00:00+00:00", end, months, "مدارک سفارش بررسی شد"
+        )
+
+    def test_maps_only_selections_inside_explicit_period_and_preserves_delivery_history(self):
+        self.add_selection(10, "2026-01-05T10:00:00+00:00")
+        self.add_selection(20, "2026-02-01T00:00:00+00:00")
+        result = self.resolve()
+
+        self.assertEqual(result["status"], "resolved")
+        self.assertEqual(result["mapped"], 1)
+        self.assertEqual(self.db.execute("SELECT period_id FROM vip_series_selections WHERE series_id=10").fetchone()[0], result["period_id"])
+        self.assertEqual(self.db.execute("SELECT period_id FROM vip_series_selections WHERE series_id=20").fetchone()[0], 0)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM vip_period_selections").fetchone()[0], 1)
+        self.assertEqual(self.db.execute("SELECT blocks_access FROM vip_migration_review WHERE user_id=7").fetchone()[0], 0)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM admin_logs WHERE action='vip_legacy_migration_resolved'").fetchone()[0], 1)
+
+    def test_excess_selection_quota_rolls_back_everything(self):
+        for series_id in (10, 20, 30, 40):
+            self.add_selection(series_id, "2026-01-05T10:00:00+00:00")
+        with self.assertRaises(ValueError):
+            self.resolve(months=1)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM vip_subscription_periods").fetchone()[0], 0)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM vip_period_selections").fetchone()[0], 0)
+        self.assertEqual(self.db.execute("SELECT blocks_access FROM vip_migration_review WHERE user_id=7").fetchone()[0], 1)
+
+    def test_overlapping_existing_period_aborts(self):
+        self.db.execute(
+            "INSERT INTO vip_subscription_periods(user_id,start_date,end_date,quota_total,created_at) VALUES(7,'2026-01-15','2026-02-15',3,'2026-01-15')"
+        )
+        with self.assertRaises(ValueError):
+            self.resolve()
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM vip_subscription_periods").fetchone()[0], 1)
+        self.assertEqual(self.db.execute("SELECT blocks_access FROM vip_migration_review WHERE user_id=7").fetchone()[0], 1)
+
+    def test_second_resolution_is_idempotent(self):
+        first = self.resolve()
+        second = self.resolve()
+        self.assertEqual(first["status"], "resolved")
+        self.assertEqual(second["status"], "already_resolved")
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM vip_subscription_periods").fetchone()[0], 1)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM admin_logs").fetchone()[0], 1)
+
+    def test_requires_audit_note(self):
+        with self.assertRaises(ValueError):
+            self.resolver(self.db, 7, 99, "2026-01-01T00:00:00+00:00",
+                          "2026-02-01T00:00:00+00:00", 1, "")
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM vip_subscription_periods").fetchone()[0], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

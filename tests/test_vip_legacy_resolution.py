@@ -72,7 +72,7 @@ class VipLegacyResolutionTests(unittest.TestCase):
             );
         """)
         self.db.execute(
-            "INSERT INTO vip_migration_review(user_id,reason,detected_at,blocks_access) VALUES(7,'ambiguous','2026-01-01',1)"
+            "INSERT INTO vip_migration_review(user_id,reason,detected_at,blocks_access) VALUES(7,'ambiguous_legacy_subscription_history','2026-01-01',1)"
         )
         self.resolver = load_resolver()
 

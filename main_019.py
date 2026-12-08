@@ -7112,6 +7112,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update.effective_user.id):
         return
     state = context.user_data.get("admin_state")
+    text_value = (update.message.text or "").strip()
     if not admin_can_text_state(update.effective_user.id, state):
         await update.message.reply_text("سطح دسترسی شما برای این عملیات کافی نیست.")
         return
@@ -7138,7 +7139,6 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔐 مدیریت مدیران", callback_data="admin_roles_info")]])
         )
         return
-    text_value = (update.message.text or "").strip()
     if state in ('receipt_customer','receipt_dates','receipt_amount','receipt_status'):
         f = _receipt_filters(context)
         try:

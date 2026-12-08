@@ -2155,10 +2155,12 @@ async def deliver_purchased_product(bot, user_id, product, event_type="initial")
                 )]])
             )
             log_delivery_message(int(user_id), int(episode["id"]), sent)
+            record_delivery_attempt(int(user_id), episode, "purchase", "initial_episode_delivery", "sent", message=sent)
             log_content_delivery(int(user_id), int(episode["id"]), "purchase", "initial_episode_delivery")
             sent_count += 1
             await asyncio.sleep(0.35)
-        except Exception:
+        except Exception as delivery_error:
+            record_delivery_attempt(int(user_id), episode, "purchase", "initial_episode_delivery", "failed", error=delivery_error)
             log.exception("Initial permanent-purchase episode delivery failed user=%s episode=%s",
                           user_id, episode["id"])
             await bot.send_message(
@@ -2208,11 +2210,14 @@ async def deliver_series_batch(update, context, series_id, start_index=0):
                 )]]))
             log_delivery_message(uid, episode['id'], sent)
             access = "purchase" if has_purchase_access(uid, series) else "vip"
+            record_delivery_attempt(uid, episode, access, "series_batch_download", "sent", message=sent)
             if access == "vip":
                 record_vip_series_start(uid, series_id, episode['id'])
             log_content_delivery(uid, episode['id'], access, "series_batch_download")
             sent_count += 1
-        except Exception:
+        except Exception as delivery_error:
+            access = "purchase" if has_purchase_access(uid, series) else "vip"
+            record_delivery_attempt(uid, episode, access, "series_batch_download", "failed", error=delivery_error)
             log.exception("Series batch delivery failed user=%s episode=%s", uid, episode['id'])
             await update.callback_query.message.reply_text(
                 f"ارسال در قسمت {_episode_display_number(episode)} متوقف شد. برای ادامه، دوباره دریافت همه را بزنید.")

@@ -1183,6 +1183,9 @@ async def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYP
         # must still reach the original admin input state machine.
         await admin_text(update, context)
         return
+    if is_admin(update.effective_user.id) and not admin_can_callback(update.effective_user.id, action):
+        await update.message.reply_text("⛔ سطح دسترسی شما اجازه ورود به این بخش را نمی‌دهد.")
+        return
     # A navigation tap must never be consumed as the answer to an unfinished
     # price/name/ID prompt. Preserve nav_history/current_page/bottom_menu.
     if action in ("back", "home", "admin", "series", "vip", "my_subscription",

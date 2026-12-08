@@ -1415,7 +1415,7 @@ def preview_vip_migration_review(db, user_id, start_date, end_date, months):
             "remaining": months * 3 - len(eligible), "series_ids": series_ids}
 
 
-def resolve_vip_migration_review(db, user_id, admin_id, start_date, end_date, months, note):
+def resolve_vip_migration_review(db, user_id, admin_id, start_date, end_date, months, note, expected_selection_ids=None):
     """Resolve one ambiguous legacy VIP case using explicit admin-supplied dates.
 
     Only unassigned legacy selections inside the declared half-open period are
@@ -1479,6 +1479,8 @@ def resolve_vip_migration_review(db, user_id, admin_id, start_date, end_date, mo
         series_ids = [int(row["series_id"]) for row in eligible]
         if len(series_ids) != len(set(series_ids)):
             raise ValueError("برای یک سریال چند انتخاب قدیمی در این بازه وجود دارد؛ نیازمند بررسی دستی جداگانه است.")
+        if expected_selection_ids is not None and sorted(series_ids) != sorted(int(x) for x in expected_selection_ids):
+            raise ValueError("سوابق انتخاب سریال پس از پیش‌نمایش تغییر کرده است؛ پیش‌نمایش را دوباره انجام دهید.")
         if len(series_ids) > months * 3:
             raise ValueError("تعداد انتخاب‌های قدیمی از سهمیه این دوره بیشتر است؛ هیچ تغییری انجام نشد.")
 
@@ -5916,8 +5918,11 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             preview = preview_vip_migration_review(
                 db, target_uid, form["start"], form["end"], form["months"]
             )
+            if sorted(preview["series_ids"]) != sorted(form.get("preview_series_ids") or []):
+                raise ValueError("سوابق انتخاب سریال پس از پیش‌نمایش تغییر کرده است؛ دوباره فرم را تکمیل کنید.")
             result = resolve_vip_migration_review(
-                db, target_uid, uid, form["start"], form["end"], form["months"], form["note"]
+                db, target_uid, uid, form["start"], form["end"], form["months"], form["note"],
+                expected_selection_ids=form["preview_series_ids"]
             )
             context.user_data.pop("vip_migration_form", None)
             context.user_data.pop("admin_state", None)

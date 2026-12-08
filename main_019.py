@@ -3489,6 +3489,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if action == "series" and is_admin(uid):
         action = "archive_series"
 
+    if is_admin(uid) and not admin_can_callback(uid, action):
+        await q.answer("سطح دسترسی شما اجازه انجام این عملیات را نمی‌دهد.", show_alert=True)
+        return
+
     # DVB-004: process receipt deletion confirmation before navigation and other
     # callback routing. This destructive action must never be swallowed by a
     # generic page handler.
@@ -7035,6 +7039,9 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update.effective_user.id):
         return
     state = context.user_data.get("admin_state")
+    if not admin_can_text_state(update.effective_user.id, state):
+        await update.message.reply_text("سطح دسترسی شما برای این عملیات کافی نیست.")
+        return
     text_value = (update.message.text or "").strip()
     if state in ('receipt_customer','receipt_dates','receipt_amount','receipt_status'):
         f = _receipt_filters(context)

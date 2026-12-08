@@ -4271,15 +4271,80 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                                   reply_markup=InlineKeyboardMarkup(rows))
         return
 
+    if action == "admin_role_add":
+        if int(uid) != int(ADMIN_ID):
+            await q.answer("فقط مدیر ارشد می‌تواند مدیر جدید اضافه کند.", show_alert=True)
+            return
+        context.user_data["admin_state"] = "admin_role_user_id"
+        await q.message.reply_text("شناسه عددی تلگرام مدیر جدید را ارسال کنید. دسترسی اولیه او فقط مشاهده گزارش‌ها خواهد بود.")
+        return
+
+    if action.startswith("admin_role_set_"):
+        if int(uid) != int(ADMIN_ID):
+            await q.answer("فقط مدیر ارشد می‌تواند سطح دسترسی را تغییر دهد.", show_alert=True)
+            return
+        parts = action.split("_")
+        try:
+            target_id = int(parts[-2])
+            role_name = parts[-1]
+        except (ValueError, IndexError):
+            await q.answer("درخواست نامعتبر است.", show_alert=True)
+            return
+        if role_name not in ("viewer", "support", "finance", "content", "full") or target_id == int(ADMIN_ID):
+            await q.answer("نقش یا شناسه نامعتبر است.", show_alert=True)
+            return
+        db.execute("UPDATE admin_users SET role=?,updated_at=? WHERE user_id=?",
+                   (role_name, stamp(), target_id))
+        db.commit()
+        db.execute("INSERT INTO admin_logs(admin_id,action,details,created) VALUES(?,?,?,?)",
+                   (int(uid), "admin_role_changed", f"user={target_id};role={role_name}", stamp()))
+        db.commit()
+        await q.answer("سطح دسترسی ثبت شد.")
+        await q.edit_message_text("🔐 سطح دسترسی مدیر به‌روزرسانی شد.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 فهرست مدیران", callback_data="admin_roles_info")]]))
+        return
+
+    if action.startswith("admin_role_disable_"):
+        if int(uid) != int(ADMIN_ID):
+            await q.answer("فقط مدیر ارشد می‌تواند مدیر را غیرفعال کند.", show_alert=True)
+            return
+        try:
+            target_id = int(action.rsplit("_", 1)[1])
+        except ValueError:
+            await q.answer("شناسه نامعتبر است.", show_alert=True)
+            return
+        db.execute("UPDATE admin_users SET is_active=0,updated_at=? WHERE user_id=?",
+                   (stamp(), target_id))
+        db.commit()
+        db.execute("INSERT INTO admin_logs(admin_id,action,details,created) VALUES(?,?,?,?)",
+                   (int(uid), "admin_disabled", f"user={target_id}", stamp()))
+        db.commit()
+        await q.answer("مدیر غیرفعال شد.")
+        await q.edit_message_text("مدیر غیرفعال شد.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 فهرست مدیران", callback_data="admin_roles_info")]]))
+        return
+
     if action == "admin_roles_info":
         if not is_admin(uid):
             return
-        await q.edit_message_text(
-            "🔐 سطح دسترسی مدیران\n\nدر نسخه فعلی فقط مدیر ارشدِ تعریف‌شده با ADMIN_ID مجوز مدیریتی دارد. "
-            "نقش‌های چندسطحی و افزودن مدیران دیگر هنوز در پایگاه داده و کنترل همه عملیات پیاده‌سازی نشده‌اند؛ "
-            "برای جلوگیری از اعطای دسترسی ناامن، این صفحه فعلاً فقط اطلاع‌رسانی است.",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت", callback_data="admin_sec_roles")]])
-        )
+        rows = db.execute("SELECT user_id,role,is_active FROM admin_users ORDER BY created_at DESC").fetchall()
+        lines = ["🔐 مدیران و سطح دسترسی", f"مدیر ارشد: {ADMIN_ID} (دسترسی کامل)"]
+        buttons = [[InlineKeyboardButton("➕ افزودن مدیر با دسترسی محدود", callback_data="admin_role_add")]]
+        role_labels = {"viewer":"مشاهده‌گر", "support":"پشتیبانی", "finance":"مالی", "content":"محتوا", "full":"مدیر کامل"}
+        for row in rows:
+            lines.append(f"شناسه {row['user_id']} | {role_labels.get(row['role'], row['role'])} | {'فعال' if row['is_active'] else 'غیرفعال'}")
+            if row["is_active"]:
+                for role_key, label in role_labels.items():
+                    buttons.append([InlineKeyboardButton(
+                        f"شناسه {row['user_id']} ← {label}",
+                        callback_data=f"admin_role_set_{int(row['user_id'])}_{role_key}"
+                    )])
+                buttons.append([InlineKeyboardButton(
+                    f"⛔ غیرفعال‌سازی {row['user_id']}",
+                    callback_data=f"admin_role_disable_{int(row['user_id'])}"
+                )])
+        buttons.append([InlineKeyboardButton("🔙 بازگشت", callback_data="admin_sec_roles")])
+        await q.edit_message_text("\n".join(lines), reply_markup=InlineKeyboardMarkup(buttons))
         return
 
     if action == "admin_settings_info":
@@ -7041,6 +7106,29 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     state = context.user_data.get("admin_state")
     if not admin_can_text_state(update.effective_user.id, state):
         await update.message.reply_text("سطح دسترسی شما برای این عملیات کافی نیست.")
+        return
+    if state == "admin_role_user_id":
+        try:
+            target_id = int(text_value.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")))
+            if target_id <= 0 or target_id == int(ADMIN_ID):
+                raise ValueError("شناسه مدیر جدید معتبر نیست.")
+        except Exception:
+            await update.message.reply_text("شناسه عددی معتبر تلگرام را وارد کنید.")
+            return
+        db.execute(
+            "INSERT INTO admin_users(user_id,role,is_active,created_by,created_at,updated_at) "
+            "VALUES(?,'viewer',1,?,?,?) ON CONFLICT(user_id) DO UPDATE SET is_active=1,updated_at=excluded.updated_at",
+            (target_id, int(update.effective_user.id), stamp(), stamp())
+        )
+        db.commit()
+        db.execute("INSERT INTO admin_logs(admin_id,action,details,created) VALUES(?,?,?,?)",
+                   (int(update.effective_user.id), "admin_added", f"user={target_id};role=viewer", stamp()))
+        db.commit()
+        context.user_data.pop("admin_state", None)
+        await update.message.reply_text(
+            f"مدیر {target_id} با دسترسی اولیه «مشاهده‌گر» اضافه شد. برای تغییر سطح دسترسی از پنل مدیران استفاده کنید.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔐 مدیریت مدیران", callback_data="admin_roles_info")]])
+        )
         return
     text_value = (update.message.text or "").strip()
     if state in ('receipt_customer','receipt_dates','receipt_amount','receipt_status'):

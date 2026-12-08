@@ -1165,24 +1165,16 @@ async def dispatch_bottom_action(update, context, action):
 
 
 def admin_keyboard():
+    """Eight-section Diamond VIP admin home; all destinations are server-guarded."""
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("➕ افزودن سریال", callback_data="add_series")],
-        [InlineKeyboardButton("➕ افزودن قسمت", callback_data="add_episode")],
-        [InlineKeyboardButton("🗂 مدیریت محتوا", callback_data="manage_products")],
-        [InlineKeyboardButton("🏁 آرشیو و اعلام پایان سریال", callback_data="archive_series")],
-        [InlineKeyboardButton("🔢 تغییر شماره قسمت", callback_data="episode_renumber_menu")],
-        [InlineKeyboardButton("💰 مدیریت قیمت سریال‌ها", callback_data="product_prices")],
-        [InlineKeyboardButton("👑 قیمت و پلن‌های VIP", callback_data="prices")],
-        [InlineKeyboardButton("👑 مدیریت اشتراک‌ها", callback_data="manage_subscriptions")],
-        [InlineKeyboardButton("➕ افزودن/تمدید دستی VIP", callback_data="manualsub")],
-        [InlineKeyboardButton("📋 سفارش‌های در انتظار", callback_data="orders")],
-        [InlineKeyboardButton("👥 مشتریان", callback_data="customers")],
-        [InlineKeyboardButton("🧩 بررسی اشتراک‌های قدیمی", callback_data="vip_migration_review")],
-        [InlineKeyboardButton("🔎 جست‌وجو و پرونده مشتری", callback_data="customer_lookup")],
-        [InlineKeyboardButton("📊 گزارش فروش", callback_data="reports")],
-        [InlineKeyboardButton("📚 گزارش سریال‌ها", callback_data="catalog_report")],
-        [InlineKeyboardButton("📈 داشبورد مدیریتی", callback_data="dashboard")],
-        [InlineKeyboardButton("⚠️ ارسال‌های ناموفق", callback_data="failed_deliveries")],
+        [InlineKeyboardButton("👥 ۱. مشتریان", callback_data="admin_sec_customers"),
+         InlineKeyboardButton("🛒 ۲. خریداران", callback_data="admin_sec_buyers")],
+        [InlineKeyboardButton("💰 ۳. امور مالی و فروش", callback_data="admin_sec_finance")],
+        [InlineKeyboardButton("🎬 ۴. مدیریت سریال و قسمت‌ها", callback_data="admin_sec_series")],
+        [InlineKeyboardButton("📨 ۵. کنترل ارسال و رسیدها", callback_data="admin_sec_delivery")],
+        [InlineKeyboardButton("📊 ۶. گزارش‌های مدیریتی", callback_data="admin_sec_reports")],
+        [InlineKeyboardButton("🔐 ۷. مدیران و سطح دسترسی", callback_data="admin_sec_roles")],
+        [InlineKeyboardButton("⚙️ ۸. تنظیمات ربات", callback_data="admin_sec_settings")],
         [InlineKeyboardButton("🔙 منوی اصلی", callback_data="home")]
     ])
 
@@ -4102,7 +4094,87 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not is_admin(uid):
             return
         context.user_data["bottom_menu"] = "admin"
-        await q.edit_message_text("⚙️ پنل مدیریت Diamond؛ گزینه موردنظر را از منوی ثابت پایین انتخاب کنید.")
+        context.user_data["current_page"] = "admin"
+        await q.edit_message_text("💎 Diamond VIP | پنل مدیر ارشد\n\nیکی از ۸ بخش مدیریتی را انتخاب کنید:",
+                                  reply_markup=admin_keyboard())
+        return
+
+    if action.startswith("admin_sec_"):
+        if not is_admin(uid):
+            return
+        section = action[len("admin_sec_"):]
+        sections = {
+            "customers": ("👥 مشتریان", [
+                ("🔎 جست‌وجو و پرونده مشتری", "customer_lookup"),
+                ("👥 آمار مشتریان", "customers"),
+            ]),
+            "buyers": ("🛒 خریداران و اشتراک‌ها", [
+                ("📋 سفارش‌های در انتظار", "orders"),
+                ("👑 مدیریت اشتراک‌های VIP", "manage_subscriptions"),
+                ("➕ افزودن/تمدید دستی VIP", "manualsub"),
+                ("🧩 بررسی سوابق قدیمی VIP", "vip_migration_review"),
+            ]),
+            "finance": ("💰 امور مالی و فروش", [
+                ("🧾 آرشیو رسیدها", "receipt_archive"),
+                ("📊 گزارش فروش", "reports"),
+                ("📈 داشبورد مالی", "dashboard"),
+            ]),
+            "series": ("🎬 مدیریت سریال و قسمت‌ها", [
+                ("➕ افزودن سریال", "add_series"),
+                ("➕ افزودن قسمت", "add_episode"),
+                ("🗂 مدیریت محتوا", "manage_products"),
+                ("🗃 آرشیو و پایان سریال", "archive_series"),
+                ("🔢 تغییر شماره قسمت", "episode_renumber_menu"),
+                ("💰 قیمت سریال‌ها", "product_prices"),
+                ("👑 قیمت پلن‌های VIP", "prices"),
+            ]),
+            "delivery": ("📨 کنترل ارسال و رسیدها", [
+                ("⚠️ ارسال‌های ناموفق", "failed_deliveries"),
+                ("🧾 آرشیو رسیدها", "receipt_archive"),
+            ]),
+            "reports": ("📊 گزارش‌های مدیریتی", [
+                ("📈 داشبورد مدیریتی", "dashboard"),
+                ("📊 گزارش فروش", "reports"),
+                ("📚 گزارش سریال‌ها", "catalog_report"),
+                ("⚠️ ارسال‌های ناموفق", "failed_deliveries"),
+            ]),
+            "roles": ("🔐 مدیران و سطح دسترسی", []),
+            "settings": ("⚙️ تنظیمات ربات", []),
+        }
+        if section not in sections:
+            await q.answer("بخش نامعتبر است.", show_alert=True)
+            return
+        title, entries = sections[section]
+        rows = [[InlineKeyboardButton(label, callback_data=dest)] for label, dest in entries]
+        if section == "roles":
+            rows.append([InlineKeyboardButton("ℹ️ راهنمای سطح دسترسی", callback_data="admin_roles_info")])
+        elif section == "settings":
+            rows.append([InlineKeyboardButton("ℹ️ وضعیت تنظیمات", callback_data="admin_settings_info")])
+        rows.append([InlineKeyboardButton("🔙 بازگشت به ۸ بخش", callback_data="admin")])
+        await q.edit_message_text(f"💎 Diamond VIP\n{title}\n\nبخش موردنظر را انتخاب کنید:",
+                                  reply_markup=InlineKeyboardMarkup(rows))
+        return
+
+    if action == "admin_roles_info":
+        if not is_admin(uid):
+            return
+        await q.edit_message_text(
+            "🔐 سطح دسترسی مدیران\n\nدر نسخه فعلی فقط مدیر ارشدِ تعریف‌شده با ADMIN_ID مجوز مدیریتی دارد. "
+            "نقش‌های چندسطحی و افزودن مدیران دیگر هنوز در پایگاه داده و کنترل همه عملیات پیاده‌سازی نشده‌اند؛ "
+            "برای جلوگیری از اعطای دسترسی ناامن، این صفحه فعلاً فقط اطلاع‌رسانی است.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت", callback_data="admin_sec_roles")]])
+        )
+        return
+
+    if action == "admin_settings_info":
+        if not is_admin(uid):
+            return
+        await q.edit_message_text(
+            "⚙️ تنظیمات ربات\n\nتنظیمات موجود در نسخه فعلی پراکنده و وابسته به بخش‌های مربوط هستند. "
+            "صفحه تنظیمات یکپارچه و ویرایش امن تنظیمات عمومی هنوز تکمیل نشده است؛ "
+            "در این صفحه هیچ مقدار یا تنظیمی بدون ثبت و کنترل تغییر داده نمی‌شود.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت", callback_data="admin_sec_settings")]])
+        )
         return
 
     if action.startswith("download_all_"):

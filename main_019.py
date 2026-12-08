@@ -7412,6 +7412,16 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             status_label = status_map.get(o["status"], o["status"])
             receipt_label = ("رسید: " + str(o["receipt_type"] or "ثبت‌شده")) if o["receipt_file_id"] else "بدون فایل رسید"
             lines.append(f"سفارش {o['id']} | {item_name} | {money(o['amount'])} | {status_label} | {receipt_label} | {format_jalali_datetime(o['created'])}")
+        financial = db.execute(
+            "SELECT COALESCE(SUM(CASE WHEN status='approved' THEN amount ELSE 0 END),0) AS approved_total, "
+            "COALESCE(SUM(CASE WHEN status='pending' THEN amount ELSE 0 END),0) AS pending_total, "
+            "COUNT(*) AS order_count FROM orders WHERE user_id=?", (target_uid,)
+        ).fetchone()
+        lines.append("")
+        lines.append(
+            f"💰 جمع پرداخت‌های تأییدشده: {money(financial['approved_total'])} | "
+            f"مبالغ در انتظار: {money(financial['pending_total'])} | تعداد سفارش: {financial['order_count']}"
+        )
         approved_products = db.execute("""SELECT DISTINCT p.id,p.name FROM orders o JOIN products p ON p.id=o.product_id
             WHERE o.user_id=? AND o.status='approved' AND o.product_id>0 ORDER BY p.name""", (target_uid,)).fetchall()
         lines.append("")

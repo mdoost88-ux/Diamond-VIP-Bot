@@ -307,15 +307,15 @@ class VipLegacyHandlerWiringTests(unittest.TestCase):
         code = self.source(branch)
         self.assertIn("if not is_admin(uid)", code)
         self.assertIn("preview_vip_migration_review", code)
-        self.assertIn("preview[\"selection_ids\"]", code)
-        self.assertIn("expected_selection_ids=form[\"preview_selection_ids\"]", code)
+        self.assertIn("preview['selection_ids']", code)
+        self.assertIn("expected_selection_ids=form['preview_selection_ids']", code)
         self.assertIn("resolve_vip_migration_review", code)
 
     def test_cancel_callback_clears_form_and_admin_state_without_resolving(self):
         branch = self.callback_branch("vip_migration_cancel")
         code = self.source(branch)
-        self.assertIn('context.user_data.pop("vip_migration_form", None)', code)
-        self.assertIn('context.user_data.pop("admin_state", None)', code)
+        self.assertIn("context.user_data.pop('vip_migration_form', None)", code)
+        self.assertIn("context.user_data.pop('admin_state', None)", code)
         self.assertNotIn("resolve_vip_migration_review", code)
 
     def test_text_handler_routes_all_four_migration_input_states(self):

@@ -255,6 +255,20 @@ CREATE TABLE IF NOT EXISTS content_delivery_logs (
     event_type TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS delivery_attempts (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ user_id INTEGER NOT NULL,
+ product_id INTEGER NOT NULL,
+ access_type TEXT NOT NULL,
+ event_type TEXT NOT NULL,
+ status TEXT NOT NULL,
+ telegram_message_id INTEGER,
+ telegram_file_id TEXT,
+ error_text TEXT,
+ attempted_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_delivery_attempts_user_product ON delivery_attempts(user_id,product_id,attempted_at);
+
 CREATE TABLE IF NOT EXISTS secure_access_links (
     token_hash TEXT PRIMARY KEY,
     user_id INTEGER NOT NULL,
@@ -1630,6 +1644,21 @@ def resend_keyboard(product_id, access_type="vip"):
 def record_delivery_acknowledgement(user_id, product_id, message_id):
     """Record explicit customer receipt acknowledgement, not proof of viewing."""
     db.execute("INSERT OR IGNORE INTO delivery_acknowledgements(user_id,product_id,message_id,acknowledged_at) VALUES(?,?,?,?)", (int(user_id), int(product_id), int(message_id), stamp()))
+    db.commit()
+
+
+def record_delivery_attempt(user_id, product, access_type, event_type, status, message=None, error=None):
+    """Append one immutable per-attempt delivery event for later support and retry."""
+    file_id = None
+    try:
+        file_id = product["file_id"]
+    except Exception:
+        pass
+    message_id = getattr(message, "message_id", None) if message else None
+    db.execute(
+        "INSERT INTO delivery_attempts(user_id,product_id,access_type,event_type,status,telegram_message_id,telegram_file_id,error_text,attempted_at) VALUES(?,?,?,?,?,?,?,?,?)",
+        (int(user_id), int(product["id"]), str(access_type), str(event_type), str(status), message_id, file_id, str(error)[:1000] if error else None, stamp())
+    )
     db.commit()
 
 

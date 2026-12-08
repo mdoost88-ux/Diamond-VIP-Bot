@@ -4445,8 +4445,6 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not attempt:
             await q.answer("این تلاش ناموفق دیگر قابل retry نیست.", show_alert=True)
             return
-        db.execute("UPDATE delivery_attempts SET status='retry_attempted' WHERE id=? AND status='failed'", (attempt_id,))
-        db.commit()
         product = db.execute(
             "SELECT * FROM products WHERE id=? AND category='episode' AND active=1 "
             "AND deleted_at IS NULL AND file_id IS NOT NULL", (int(attempt["product_id"]),)
@@ -4460,6 +4458,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not allowed:
             await q.answer("دسترسی فعلی مشتری معتبر نیست؛ ارسال انجام نشد.", show_alert=True)
             return
+        db.execute("UPDATE delivery_attempts SET status='retry_attempted' WHERE id=? AND status='failed'", (attempt_id,))
+        db.commit()
         try:
             sent = await send_stored_media(
                 context.bot, target, product,

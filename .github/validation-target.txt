@@ -1,0 +1,4 @@
+Deployment compatibility validation target
+Python: 3.13 (matches the reported FadeHost runtime)
+Dependencies: requirements.txt (python-telegram-bot[job-queue]>=21,<22; Pillow>=10)
+This file exists only to trigger validation on the updated workflow. It does not change application runtime behavior.

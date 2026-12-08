@@ -8113,6 +8113,9 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update.effective_user.id):
         return
+    if not admin_can_text_state(update.effective_user.id, context.user_data.get("admin_state")):
+        await update.message.reply_text("سطح دسترسی شما اجازه بارگذاری این فایل را نمی‌دهد.")
+        return
     msg = update.message
     if context.user_data.get("admin_state") == "episode_batch_collect":
         collecting = context.user_data.get("episode_batch_collect")

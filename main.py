@@ -1445,6 +1445,16 @@ def resolve_vip_migration_review(db, user_id, admin_id, start_date, end_date, mo
             return {"status": "already_resolved", "period_id": None, "mapped": 0}
         if review["reason"] != "ambiguous_legacy_subscription_history" or not int(review["blocks_access"] or 0):
             raise ValueError("این پرونده از نوع مسدودکننده و قابل اصلاح با این روش نیست.")
+        subscription = db.execute(
+            "SELECT status,start_date,end_date FROM subscriptions WHERE user_id=?",
+            (user_id,)
+        ).fetchone()
+        if not subscription or subscription["status"] != "active":
+            raise ValueError("اشتراک کاربر فعال نیست؛ رفع مسدودسازی مجاز نیست.")
+        subscription_start = parse_date(subscription["start_date"])
+        subscription_end = parse_date(subscription["end_date"])
+        if start < subscription_start or end > subscription_end or subscription_end <= now():
+            raise ValueError("بازه اصلاح باید داخل محدوده اشتراک فعال و هنوز معتبر باشد.")
 
         existing_periods = db.execute(
             "SELECT start_date,end_date FROM vip_subscription_periods WHERE user_id=?",

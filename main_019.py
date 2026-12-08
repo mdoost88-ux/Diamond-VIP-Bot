@@ -4262,6 +4262,12 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.answer("بخش نامعتبر است.", show_alert=True)
             return
         title, entries = sections[section]
+        if section == "roles" and int(uid) != int(ADMIN_ID):
+            await q.edit_message_text(
+                "🔐 مدیریت مدیران و سطح دسترسی فقط در اختیار مدیر ارشد است.",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت به ۸ بخش", callback_data="admin")]])
+            )
+            return
         rows = [[InlineKeyboardButton(label, callback_data=dest)] for label, dest in entries]
         if section == "roles":
             rows.append([InlineKeyboardButton("ℹ️ راهنمای سطح دسترسی", callback_data="admin_roles_info")])

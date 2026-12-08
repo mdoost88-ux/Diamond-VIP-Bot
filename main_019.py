@@ -1961,7 +1961,7 @@ def vip_catalog_requires_selection():
 
 
 async def show_vip_series_choices(bot, user_id, message=None, notice=None, user_data=None, page=0):
-    """Render a paginated VIP series catalog with staged multi-selection."""
+    """Render the VIP series catalog; each tap is committed immediately."""
     if not subscription_is_valid(user_id, now()):
         if message:
             try:
@@ -1994,40 +1994,21 @@ async def show_vip_series_choices(bot, user_id, message=None, notice=None, user_
     used = len(selected)
     quota = max(0, quota_total - used)
 
-    staging = {}
+    # Each selection is committed immediately by its callback transaction.
     if user_data is not None:
-        staging = user_data.get("_vip_series_staging") or {}
-        if int(staging.get("period_id", -1)) != period_id:
-            staging = {"period_id": period_id, "series_ids": []}
-            user_data["_vip_series_staging"] = staging
-    staged_ids = []
-    valid_ids = {int(row["id"]) for row in rows}
-    for sid in (staging.get("series_ids") or []):
-        try:
-            sid = int(sid)
-        except (TypeError, ValueError):
-            continue
-        if sid in valid_ids and sid not in selected and sid not in staged_ids:
-            staged_ids.append(sid)
-    staged_ids = staged_ids[:quota]
-    if user_data is not None:
-        user_data["_vip_series_staging"] = {"period_id": period_id, "series_ids": staged_ids}
+        user_data.pop("_vip_series_staging", None)
 
     page_size = 8
     total_pages = max(1, (len(rows) + page_size - 1) // page_size)
     page = max(0, min(int(page or 0), total_pages - 1))
     start = page * page_size
     visible_rows = rows[start:start + page_size]
-    staged_order = {sid: used + index + 1 for index, sid in enumerate(staged_ids)}
     buttons = []
     for row in visible_rows:
         sid = int(row["id"])
         if sid in selected_order:
             mark = f"🟦【{selected_order[sid]}】"
             suffix = " ✓ ثبت‌شده"
-        elif sid in staged_order:
-            mark = f"🟩【{staged_order[sid]}】"
-            suffix = " ✓ در انتظار تأیید"
         elif sid in previous_selected:
             mark = "🟨【↻】"
             suffix = " قبلاً در اشتراک قبلی انتخاب شده"
@@ -2044,23 +2025,14 @@ async def show_vip_series_choices(bot, user_id, message=None, notice=None, user_
     if page + 1 < total_pages:
         nav.append(InlineKeyboardButton("صفحه بعد ➡️", callback_data=f"vip_page_{page+1}"))
     buttons.append(nav)
-    if staged_ids:
-        buttons.append([InlineKeyboardButton(
-            f"✅ تأیید {len(staged_ids)} انتخاب جدید", callback_data="vip_confirm"
-        )])
-        buttons.append([InlineKeyboardButton("↩️ لغو انتخاب‌های در حال انجام", callback_data="vip_cancel")])
     buttons.append([InlineKeyboardButton("🔄 به‌روزرسانی فهرست", callback_data=f"vip_page_{page}")])
 
     text = (
         f"📚 انتخاب سریال‌های VIP\n"
         f"سهمیه این اشتراک: {quota_total} | ثبت نهایی: {used} | باقی‌مانده: {quota}\n"
-        f"انتخاب‌های در انتظار تأیید: {len(staged_ids)}"
-        f" | پس از تأیید باقی‌مانده: {max(0, quota-len(staged_ids))}\n"
-        "برای انتخاب، روی نام سریال بزنید؛ شماره هر انتخاب در مربع کنار نام قرار می‌گیرد. "
-        "🟦 ثبت‌شده در این اشتراک | 🟩 انتخاب موقت | 🟨 انتخاب‌شده در اشتراک قبلی | ⬜ انتخاب‌نشده. "
-        "سریال زرد را می‌توانید دوباره انتخاب کنید؛ هر انتخاب مجدد یک سهمیه از اشتراک فعلی مصرف می‌کند. "
-        "انتخاب‌ها تا زمان تأیید نهایی قطعی نمی‌شوند.\n"
-        "پس از تأیید، قسمت‌های موجود از قسمت اول و قسمت‌های آینده همان سریال در دسترس خواهند بود."
+        "با انتخاب هر سریال، سهمیه همان لحظه کسر و انتخاب قطعی می‌شود؛ امکان تعویض یا لغو وجود ندارد.\n"
+        "🟦 ثبت‌شده در این اشتراک | 🟨 انتخاب‌شده در اشتراک قبلی | ⬜ انتخاب‌نشده.\n"
+        "سریال انتخاب‌شده از قسمت اول تا آخرین قسمت و قسمت‌های آینده در دسترس خواهد بود."
     )
     if notice:
         text = f"{notice}\n\n{text}"

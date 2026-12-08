@@ -227,6 +227,33 @@ class VipLegacyResolutionTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT period_id FROM vip_series_selections WHERE series_id=10").fetchone()[0], 0)
         self.assertEqual(self.db.execute("SELECT blocks_access FROM vip_migration_review WHERE user_id=7").fetchone()[0], 1)
 
+    def test_preview_tracks_selection_record_ids_not_only_series_ids(self):
+        self.add_selection(10, "2026-12-05T10:00:00+00:00")
+        preview = self.preview(
+            self.db, 7, "2026-12-01T00:00:00+00:00",
+            "2027-01-01T00:00:00+00:00", 1
+        )
+        self.assertEqual(preview["series_ids"], [10])
+        self.assertEqual(len(preview["selection_ids"]), 1)
+        original_id = preview["selection_ids"][0]
+
+        self.db.execute("DELETE FROM vip_series_selections WHERE id=?", (original_id,))
+        self.add_selection(10, "2026-12-05T10:00:00+00:00")
+        replacement_id = self.db.execute(
+            "SELECT id FROM vip_series_selections WHERE series_id=10"
+        ).fetchone()[0]
+        self.assertNotEqual(original_id, replacement_id)
+
+        with self.assertRaisesRegex(ValueError, "پس از پیش‌نمایش تغییر کرده"):
+            self.resolver(
+                self.db, 7, 99, "2026-12-01T00:00:00+00:00",
+                "2027-01-01T00:00:00+00:00", 1, "مدارک بررسی شد",
+                expected_selection_ids=preview["selection_ids"]
+            )
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM vip_subscription_periods").fetchone()[0], 0)
+        self.assertEqual(self.db.execute("SELECT period_id FROM vip_series_selections WHERE series_id=10").fetchone()[0], 0)
+        self.assertEqual(self.db.execute("SELECT blocks_access FROM vip_migration_review WHERE user_id=7").fetchone()[0], 1)
+
     def test_requires_audit_note(self):
         with self.assertRaises(ValueError):
             self.resolver(self.db, 7, 99, "2026-12-01T00:00:00+00:00",

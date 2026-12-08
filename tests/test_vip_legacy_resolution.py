@@ -103,16 +103,9 @@ class VipLegacyResolutionTests(unittest.TestCase):
                 user_id INTEGER PRIMARY KEY, status TEXT NOT NULL,
                 start_date TEXT NOT NULL, end_date TEXT NOT NULL
             );
-            CREATE TABLE subscriptions(
-                user_id INTEGER PRIMARY KEY, status TEXT NOT NULL,
-                start_date TEXT NOT NULL, end_date TEXT NOT NULL
-            );
         """)
         self.db.execute(
             "INSERT INTO vip_migration_review(user_id,reason,detected_at,blocks_access) VALUES(7,'ambiguous_legacy_subscription_history','2026-01-01',1)"
-        )
-        self.db.execute(
-            "INSERT INTO subscriptions(user_id,status,start_date,end_date) VALUES(7,'active','2026-12-01T00:00:00+00:00','2027-01-01T00:00:00+00:00')"
         )
         self.db.execute(
             "INSERT INTO subscriptions(user_id,status,start_date,end_date) VALUES(7,'active','2026-12-01T00:00:00+00:00','2027-01-01T00:00:00+00:00')"
@@ -126,7 +119,7 @@ class VipLegacyResolutionTests(unittest.TestCase):
 
     def add_selection(self, series_id, selected_at):
         self.db.execute(
-            "INSERT INTO vip_series_selections(user_id,series_id,period_id,selected_at,subscription_end) VALUES(7,?,0,?,'2026-02-01T00:00:00+00:00')",
+            "INSERT INTO vip_series_selections(user_id,series_id,period_id,selected_at,subscription_end) VALUES(7,?,0,?,'2027-01-01T00:00:00+00:00')",
             (series_id, selected_at),
         )
         self.db.commit()
@@ -151,7 +144,7 @@ class VipLegacyResolutionTests(unittest.TestCase):
 
     def test_excess_selection_quota_rolls_back_everything(self):
         for series_id in (10, 20, 30, 40):
-            self.add_selection(series_id, "2026-01-05T10:00:00+00:00")
+            self.add_selection(series_id, "2026-12-05T10:00:00+00:00")
         with self.assertRaises(ValueError):
             self.resolve(months=1)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM vip_subscription_periods").fetchone()[0], 0)

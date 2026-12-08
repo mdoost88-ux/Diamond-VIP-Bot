@@ -1407,12 +1407,14 @@ def preview_vip_migration_review(db, user_id, start_date, end_date, months):
     ).fetchall()
     eligible = [row for row in legacy if start <= parse_date(row["selected_at"]) < end]
     series_ids = [int(row["series_id"]) for row in eligible]
+    selection_ids = [int(row["id"]) for row in eligible]
     if len(series_ids) != len(set(series_ids)):
         raise ValueError("برای یک سریال چند انتخاب قدیمی در این بازه وجود دارد؛ نیازمند بررسی دستی جداگانه است.")
     if len(series_ids) > months * 3:
         raise ValueError("تعداد انتخاب‌های قدیمی از سهمیه این دوره بیشتر است؛ هیچ تغییری انجام نمی‌شود.")
     return {"mapped": len(eligible), "quota": months * 3,
-            "remaining": months * 3 - len(eligible), "series_ids": series_ids}
+            "remaining": months * 3 - len(eligible), "series_ids": series_ids,
+            "selection_ids": selection_ids}
 
 
 def resolve_vip_migration_review(db, user_id, admin_id, start_date, end_date, months, note, expected_selection_ids=None):
@@ -1477,9 +1479,10 @@ def resolve_vip_migration_review(db, user_id, admin_id, start_date, end_date, mo
                 eligible.append(row)
 
         series_ids = [int(row["series_id"]) for row in eligible]
+        selection_ids = [int(row["id"]) for row in eligible]
         if len(series_ids) != len(set(series_ids)):
             raise ValueError("برای یک سریال چند انتخاب قدیمی در این بازه وجود دارد؛ نیازمند بررسی دستی جداگانه است.")
-        if expected_selection_ids is not None and sorted(series_ids) != sorted(int(x) for x in expected_selection_ids):
+        if expected_selection_ids is not None and sorted(selection_ids) != sorted(int(x) for x in expected_selection_ids):
             raise ValueError("سوابق انتخاب سریال پس از پیش‌نمایش تغییر کرده است؛ پیش‌نمایش را دوباره انجام دهید.")
         if len(series_ids) > months * 3:
             raise ValueError("تعداد انتخاب‌های قدیمی از سهمیه این دوره بیشتر است؛ هیچ تغییری انجام نشد.")
@@ -5918,11 +5921,11 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             preview = preview_vip_migration_review(
                 db, target_uid, form["start"], form["end"], form["months"]
             )
-            if sorted(preview["series_ids"]) != sorted(form.get("preview_series_ids") or []):
+            if sorted(preview["selection_ids"]) != sorted(form.get("preview_selection_ids") or []):
                 raise ValueError("سوابق انتخاب سریال پس از پیش‌نمایش تغییر کرده است؛ دوباره فرم را تکمیل کنید.")
             result = resolve_vip_migration_review(
                 db, target_uid, uid, form["start"], form["end"], form["months"], form["note"],
-                expected_selection_ids=form["preview_series_ids"]
+                expected_selection_ids=form["preview_selection_ids"]
             )
             context.user_data.pop("vip_migration_form", None)
             context.user_data.pop("admin_state", None)
@@ -6803,7 +6806,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             preview = preview_vip_migration_review(
                 db, int(form["user_id"]), form["start"], form["end"], int(form["months"])
             )
-            form["preview_series_ids"] = preview["series_ids"]
+            form["preview_selection_ids"] = preview["selection_ids"]
             context.user_data["vip_migration_form"] = form
             context.user_data["admin_state"] = None
             await update.message.reply_text(

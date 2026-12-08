@@ -1,0 +1,17 @@
+name: Validate Diamond VIP source
+
+on:
+  push:
+    branches:
+      - vip-quota-preview-20261208
+
+jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Compile Python source
+        run: python -m py_compile main.py

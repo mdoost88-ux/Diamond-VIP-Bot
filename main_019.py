@@ -1828,7 +1828,10 @@ def has_vip_series_grace(user_id, series_id):
     rows must be reviewed/migrated before they can grant post-expiry access.
     """
     return bool(db.execute(
-        "SELECT 1 FROM vip_series_period_progress WHERE user_id=? AND series_id=? LIMIT 1",
+        "SELECT 1 FROM vip_series_period_progress v "
+        "JOIN vip_period_selections s ON s.user_id=v.user_id "
+        "AND s.period_id=v.period_id AND s.series_id=v.series_id "
+        "WHERE v.user_id=? AND v.series_id=? LIMIT 1",
         (int(user_id), int(series_id))
     ).fetchone())
 
@@ -2385,7 +2388,9 @@ async def deliver_catalog_to_vip(context, user_id):
     for product in ongoing:
         if not subscription_is_valid(user_id, now()):
             break
-        # The ongoing series is earned independently of the monthly selections.
+        # Catalog reconciliation may deliver only series explicitly selected in this period.
+        if not vip_series_is_selected(user_id, int(product["id"]), now()):
+            continue
         record_vip_series_start(user_id, int(product["id"]), at_time=now())
         db.execute("""INSERT OR IGNORE INTO vip_deliveries
             (user_id,product_id,status,created_at) VALUES(?,?,'pending',?)""",
@@ -5406,6 +5411,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             # Backfill this newly-confirmed ongoing title for every currently active subscriber.
             for subscriber_id in current_vip_user_ids():
                 if is_subscription_suspended(subscriber_id):
+                    continue
+                if not vip_series_is_selected(subscriber_id, series_id, now()):
                     continue
                 record_vip_series_start(subscriber_id, series_id, at_time=now())
                 db.execute("INSERT OR IGNORE INTO vip_deliveries(user_id,product_id,status,created_at) VALUES(?,?,'pending',?)",

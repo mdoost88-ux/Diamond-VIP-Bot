@@ -821,9 +821,11 @@ def is_admin(user_id):
 
 def admin_can_callback(user_id, action):
     role = admin_role_for(user_id)
+    if action == "admin_roles_info":
+        return role == "owner"
     if role == "owner" or role == "full":
         return True
-    if action in ("home", "back", "admin", "admin_sec_roles", "admin_roles_info"):
+    if action in ("home", "back", "admin", "admin_sec_roles"):
         return True
     if role == "viewer":
         return action in ("dashboard", "reports", "catalog_report", "admin_sec_reports")

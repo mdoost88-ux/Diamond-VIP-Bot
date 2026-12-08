@@ -102,9 +102,16 @@ class VipLegacyResolutionTests(unittest.TestCase):
                 user_id INTEGER PRIMARY KEY, status TEXT NOT NULL,
                 start_date TEXT NOT NULL, end_date TEXT NOT NULL
             );
+            CREATE TABLE subscriptions(
+                user_id INTEGER PRIMARY KEY, status TEXT NOT NULL,
+                start_date TEXT NOT NULL, end_date TEXT NOT NULL
+            );
         """)
         self.db.execute(
             "INSERT INTO vip_migration_review(user_id,reason,detected_at,blocks_access) VALUES(7,'ambiguous_legacy_subscription_history','2026-01-01',1)"
+        )
+        self.db.execute(
+            "INSERT INTO subscriptions(user_id,status,start_date,end_date) VALUES(7,'active','2026-12-01T00:00:00+00:00','2027-01-01T00:00:00+00:00')"
         )
         self.db.execute(
             "INSERT INTO subscriptions(user_id,status,start_date,end_date) VALUES(7,'active','2026-12-01T00:00:00+00:00','2027-01-01T00:00:00+00:00')"
@@ -123,14 +130,14 @@ class VipLegacyResolutionTests(unittest.TestCase):
         )
         self.db.commit()
 
-    def resolve(self, months=1, end="2026-02-01T00:00:00+00:00"):
+    def resolve(self, months=1, end="2027-01-01T00:00:00+00:00"):
         return self.resolver(
-            self.db, 7, 99, "2026-01-01T00:00:00+00:00", end, months, "مدارک سفارش بررسی شد"
+            self.db, 7, 99, "2026-12-01T00:00:00+00:00", end, months, "مدارک سفارش بررسی شد"
         )
 
     def test_maps_only_selections_inside_explicit_period_and_preserves_delivery_history(self):
-        self.add_selection(10, "2026-01-05T10:00:00+00:00")
-        self.add_selection(20, "2026-02-01T00:00:00+00:00")
+        self.add_selection(10, "2026-12-05T10:00:00+00:00")
+        self.add_selection(20, "2027-01-01T00:00:00+00:00")
         result = self.resolve()
 
         self.assertEqual(result["status"], "resolved")
@@ -152,7 +159,7 @@ class VipLegacyResolutionTests(unittest.TestCase):
 
     def test_overlapping_existing_period_aborts(self):
         self.db.execute(
-            "INSERT INTO vip_subscription_periods(user_id,start_date,end_date,quota_total,created_at) VALUES(7,'2026-01-15','2026-02-15',3,'2026-01-15')"
+            "INSERT INTO vip_subscription_periods(user_id,start_date,end_date,quota_total,created_at) VALUES(7,'2026-12-15','2027-01-15',3,'2026-12-15')"
         )
         self.db.commit()
         with self.assertRaises(ValueError):
@@ -199,8 +206,8 @@ class VipLegacyResolutionTests(unittest.TestCase):
 
     def test_requires_audit_note(self):
         with self.assertRaises(ValueError):
-            self.resolver(self.db, 7, 99, "2026-01-01T00:00:00+00:00",
-                          "2026-02-01T00:00:00+00:00", 1, "")
+            self.resolver(self.db, 7, 99, "2026-12-01T00:00:00+00:00",
+                          "2027-01-01T00:00:00+00:00", 1, "")
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM vip_subscription_periods").fetchone()[0], 0)
 
 

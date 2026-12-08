@@ -37,6 +37,10 @@ class VipMigrationReviewHistoryTests(unittest.TestCase):
                 id INTEGER PRIMARY KEY, user_id INTEGER, series_id INTEGER,
                 period_id INTEGER, started_at TEXT, last_episode_id INTEGER
             );
+            CREATE TABLE vip_subscription_periods(
+                id INTEGER PRIMARY KEY, user_id INTEGER, start_date TEXT, end_date TEXT,
+                quota_total INTEGER, source TEXT, order_id INTEGER
+            );
         """)
         self.get_history = load_history_helper()
 
@@ -57,6 +61,9 @@ class VipMigrationReviewHistoryTests(unittest.TestCase):
         self.db.execute(
             "INSERT INTO vip_series_period_progress VALUES(3,7,10,101,'2026-01-02T10:05:00+00:00',501)"
         )
+        self.db.execute(
+            "INSERT INTO vip_subscription_periods VALUES(101,7,'2026-01-01T00:00:00+00:00','2026-02-01T00:00:00+00:00',3,'purchase',55)"
+        )
         # A different user's rows must never leak into this customer's report.
         self.db.execute(
             "INSERT INTO vip_period_selections VALUES(4,999,8,10,'2026-03-01T00:00:00+00:00')"
@@ -64,6 +71,12 @@ class VipMigrationReviewHistoryTests(unittest.TestCase):
 
         result = self.get_history(self.db, 7)
 
+        self.assertEqual(len(result["periods"]), 1)
+        self.assertEqual(result["periods"][0]["id"], 101)
+        self.assertEqual(result["periods"][0]["confirmed_count"], 1)
+        self.assertEqual(result["periods"][0]["pending_count"], 0)
+        self.assertEqual(result["periods"][0]["progress_count"], 1)
+        self.assertEqual(result["periods"][0]["remaining_quota"], 2)
         self.assertEqual(len(result["confirmed"]), 1)
         self.assertEqual(result["confirmed"][0]["period_id"], 101)
         self.assertEqual(result["confirmed"][0]["series_name"], "سریال الف")
@@ -87,7 +100,7 @@ class VipMigrationReviewHistoryTests(unittest.TestCase):
     def test_empty_history_returns_three_empty_collections(self):
         self.assertEqual(
             self.get_history(self.db, 7),
-            {"confirmed": [], "pending": [], "progress": []},
+            {"periods": [], "confirmed": [], "pending": [], "progress": []},
         )
 
 

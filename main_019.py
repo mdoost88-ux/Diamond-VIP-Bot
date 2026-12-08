@@ -4332,6 +4332,26 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 فهرست مدیران", callback_data="admin_roles_info")]]))
         return
 
+    if action.startswith("admin_role_enable_"):
+        if int(uid) != int(ADMIN_ID):
+            await q.answer("فقط مدیر ارشد می‌تواند مدیر را فعال کند.", show_alert=True)
+            return
+        try:
+            target_id = int(action.rsplit("_", 1)[1])
+        except ValueError:
+            await q.answer("شناسه نامعتبر است.", show_alert=True)
+            return
+        db.execute("UPDATE admin_users SET is_active=1,updated_at=? WHERE user_id=?",
+                   (stamp(), target_id))
+        db.commit()
+        db.execute("INSERT INTO admin_logs(admin_id,action,details,created) VALUES(?,?,?,?)",
+                   (int(uid), "admin_enabled", f"user={target_id}", stamp()))
+        db.commit()
+        await q.answer("مدیر دوباره فعال شد.")
+        await q.edit_message_text("مدیر دوباره فعال شد.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 فهرست مدیران", callback_data="admin_roles_info")]]))
+        return
+
     if action == "admin_roles_info":
         if not is_admin(uid):
             return
@@ -4350,6 +4370,11 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 buttons.append([InlineKeyboardButton(
                     f"⛔ غیرفعال‌سازی {row['user_id']}",
                     callback_data=f"admin_role_disable_{int(row['user_id'])}"
+                )])
+            else:
+                buttons.append([InlineKeyboardButton(
+                    f"✅ فعال‌سازی مجدد {row['user_id']}",
+                    callback_data=f"admin_role_enable_{int(row['user_id'])}"
                 )])
         buttons.append([InlineKeyboardButton("🔙 بازگشت", callback_data="admin_sec_roles")])
         await q.edit_message_text("\n".join(lines), reply_markup=InlineKeyboardMarkup(buttons))

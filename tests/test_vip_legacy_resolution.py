@@ -215,6 +215,18 @@ class VipLegacyResolutionTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM vip_subscription_periods").fetchone()[0], 0)
         self.assertEqual(self.db.execute("SELECT blocks_access FROM vip_migration_review WHERE user_id=7").fetchone()[0], 1)
 
+    def test_changed_selection_set_since_preview_aborts_atomically(self):
+        self.add_selection(10, "2026-01-05T10:00:00+00:00")
+        with self.assertRaises(ValueError):
+            self.resolver(
+                self.db, 7, 99, "2026-01-01T00:00:00+00:00",
+                "2026-02-01T00:00:00+00:00", 1, "مدارک بررسی شد",
+                expected_selection_ids=[]
+            )
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM vip_subscription_periods").fetchone()[0], 0)
+        self.assertEqual(self.db.execute("SELECT period_id FROM vip_series_selections WHERE series_id=10").fetchone()[0], 0)
+        self.assertEqual(self.db.execute("SELECT blocks_access FROM vip_migration_review WHERE user_id=7").fetchone()[0], 1)
+
     def test_requires_audit_note(self):
         with self.assertRaises(ValueError):
             self.resolver(self.db, 7, 99, "2026-12-01T00:00:00+00:00",

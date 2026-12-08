@@ -2386,9 +2386,13 @@ async def notify_purchased_series_episode(context, user_id, series, episode):
         # Permanent purchase grants delivery of every newly published episode.
         sent_message = await send_stored_media(
             context.bot, int(user_id), episode,
-            f"{series['name']} - قسمت {_episode_display_number(episode):02d} - {episode['name']}"
+            f"{series['name']} - قسمت {_episode_display_number(episode):02d} - {episode['name']}",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                "✅ دریافت کردم", callback_data=f"delivery_ack_{int(episode['id'])}"
+            )]])
         )
         log_delivery_message(int(user_id), int(episode["id"]), sent_message)
+        record_delivery_attempt(int(user_id), episode, "purchase", "new_episode_notification", "sent", message=sent_message)
         db.execute(
             "UPDATE vip_episode_deliveries SET status='sent',sent_at=?,error=NULL WHERE user_id=? AND episode_id=?",
             (stamp(), int(user_id), int(episode["id"]))
@@ -2397,6 +2401,7 @@ async def notify_purchased_series_episode(context, user_id, series, episode):
         log_content_delivery(int(user_id), int(episode["id"]), "purchase", "new_episode_notification")
         return "sent"
     except Exception as exc:
+        record_delivery_attempt(int(user_id), episode, "purchase", "new_episode_notification", "failed", error=exc)
         db.execute(
             "UPDATE vip_episode_deliveries SET status='failed',error=? WHERE user_id=? AND episode_id=?",
             (str(exc)[:500], int(user_id), int(episode["id"]))
@@ -4802,7 +4807,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # and looks like a duplicate navigation menu.
         try:
             if q.message and q.message.reply_markup:
-                await q.edit_message_reply_markup(reply_markup=None)
+                await raw_q.edit_message_reply_markup(reply_markup=None)
         except Exception:
             log.debug("Could not clear previous inline navigation keyboard", exc_info=True)
         rows = db.execute("SELECT * FROM orders WHERE user_id=? ORDER BY id DESC LIMIT 30", (uid,)).fetchall()

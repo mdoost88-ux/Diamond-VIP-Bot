@@ -159,7 +159,7 @@ class CompletedSeriesBackfillTests(unittest.IsolatedAsyncioTestCase):
 
 
 class VipAccessTimingGateTests(unittest.TestCase):
-    def access(self, auto_eligible, migration_blocked=False, grace=False):
+    def access(self, auto_eligible, migration_blocked=False, grace=False, pending_preview=False):
         tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
         node = next(
             item for item in tree.body
@@ -177,6 +177,12 @@ class VipAccessTimingGateTests(unittest.TestCase):
             "vip_series_auto_eligible": lambda user_id, series_id, at_time=None: auto_eligible,
             "record_vip_series_start": lambda user_id, series_id, at_time=None: recorded.append(series_id),
             "has_vip_series_grace": lambda user_id, series_id: grace,
+            "stamp": lambda value=None: (value or datetime.fromisoformat("2026-12-08T12:00:00+00:00")).isoformat(),
+            "db": type("PreviewDB", (), {
+                "execute": lambda self, *args, **kwargs: type(
+                    "PreviewResult", (), {"fetchone": lambda self: ({"ok": 1} if pending_preview else None)}
+                )()
+            })(),
         }
         exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), namespace)
         product = {"category": "series", "id": 7, "active": 1, "deleted_at": None}
@@ -184,6 +190,11 @@ class VipAccessTimingGateTests(unittest.TestCase):
             42, product, datetime.fromisoformat("2026-12-08T12:00:00+00:00")
         )
         return result, recorded
+
+    def test_staged_selection_allows_preview_only_during_active_subscription(self):
+        result, recorded = self.access(auto_eligible=False, pending_preview=True)
+        self.assertTrue(result)
+        self.assertEqual(recorded, [])
 
     def test_completed_before_start_cannot_bypass_timing_rule_via_access_check(self):
         result, recorded = self.access(auto_eligible=False)

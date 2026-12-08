@@ -4363,7 +4363,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if action == "admin_roles_info":
         if not is_admin(uid):
             return
-        rows = db.execute("SELECT user_id,role,is_active FROM admin_users ORDER BY created_at DESC").fetchall()
+        rows = db.execute("SELECT user_id,role,is_active FROM admin_users ORDER BY created_at DESC LIMIT 10").fetchall()
         lines = ["🔐 مدیران و سطح دسترسی", f"مدیر ارشد: {ADMIN_ID} (دسترسی کامل)"]
         buttons = [[InlineKeyboardButton("➕ افزودن مدیر با دسترسی محدود", callback_data="admin_role_add")]]
         role_labels = {"viewer":"مشاهده‌گر", "support":"پشتیبانی", "finance":"مالی", "content":"محتوا", "full":"مدیر کامل"}

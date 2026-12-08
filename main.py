@@ -588,6 +588,12 @@ for _sel in db.execute("SELECT user_id,series_id,selected_at FROM vip_series_sel
     if _p:
         db.execute("INSERT OR IGNORE INTO vip_period_selections(period_id,user_id,series_id,selected_at) VALUES(?,?,?,?)",
                    (int(_p["id"]), int(_sel["user_id"]), int(_sel["series_id"]), _sel["selected_at"]))
+# Preserve post-expiry access for all previously confirmed legacy selections.
+# Temporary preview selections are stored separately and are deliberately excluded.
+db.execute(
+    """INSERT OR IGNORE INTO vip_series_progress(user_id,series_id,started_at,last_episode_id)
+       SELECT user_id,series_id,selected_at,NULL FROM vip_period_selections"""
+)
 db.commit()
 
 

@@ -4172,7 +4172,11 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 ("⚠️ ارسال‌های ناموفق", "failed_deliveries"),
             ]),
             "roles": ("🔐 مدیران و سطح دسترسی", []),
-            "settings": ("⚙️ تنظیمات ربات", []),
+            "settings": ("⚙️ تنظیمات ربات", [
+                ("👑 قیمت و وضعیت پلن‌های VIP", "prices"),
+                ("🎬 قیمت پیش‌فرض سریال‌ها", "product_prices"),
+                ("🗃 مدیریت سریال‌ها و قیمت هر سریال", "archive_series"),
+            ]),
         }
         if section not in sections:
             await q.answer("بخش نامعتبر است.", show_alert=True)
@@ -4202,34 +4206,22 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if action == "admin_settings_info":
         if not is_admin(uid):
             return
-        await q.edit_message_text(
-            "⚙️ تنظیمات ربات\n\nتنظیمات موجود در نسخه فعلی پراکنده و وابسته به بخش‌های مربوط هستند. "
-            "صفحه تنظیمات یکپارچه و ویرایش امن تنظیمات عمومی هنوز تکمیل نشده است؛ "
-            "در این صفحه هیچ مقدار یا تنظیمی بدون ثبت و کنترل تغییر داده نمی‌شود.",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت", callback_data="admin_sec_settings")]])
-        )
-        return
-
-    if action.startswith("delivery_ack_"):
-        try:
-            episode_id = int(action.rsplit("_", 1)[1])
-            message_id = int(q.message.message_id)
-        except (ValueError, AttributeError, IndexError):
-            await q.answer("درخواست تأیید نامعتبر است.", show_alert=True)
-            return
-        sent_row = db.execute(
-            "SELECT 1 FROM content_delivery_messages WHERE user_id=? AND product_id=? AND message_id=? AND deleted_at IS NULL LIMIT 1",
-            (int(uid), episode_id, message_id)
-        ).fetchone()
-        if not sent_row:
-            await q.answer("این پیام تحویل برای حساب شما ثبت نشده است.", show_alert=True)
-            return
-        record_delivery_acknowledgement(uid, episode_id, message_id)
-        await q.answer("تأیید دریافت شما ثبت شد.")
-        try:
-            await q.edit_message_reply_markup(reply_markup=None)
-        except Exception:
-            pass
+        base_row = db.execute("SELECT value FROM settings WHERE key='vip_base_price'").fetchone()
+        series_row = db.execute("SELECT value FROM settings WHERE key='default_series_price'").fetchone()
+        episode_row = db.execute("SELECT value FROM settings WHERE key='default_episode_price'").fetchone()
+        lines = [
+            "⚙️ وضعیت تنظیمات قابل مشاهده",
+            f"قیمت پایه VIP: {int(base_row['value']) if base_row else 0:,} تومان",
+            f"قیمت پیش‌فرض سریال: {int(series_row['value']) if series_row else 0:,} تومان",
+            f"قیمت پیش‌فرض قسمت: {int(episode_row['value']) if episode_row else 0:,} تومان",
+            "",
+            "برای تغییر قیمت‌ها از گزینه‌های زیر استفاده کنید. اطلاعات محرمانه و توکن ربات در این صفحه نمایش داده نمی‌شود."
+        ]
+        await q.edit_message_text("\n".join(lines), reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("👑 مدیریت پلن‌های VIP", callback_data="prices")],
+            [InlineKeyboardButton("🎬 مدیریت قیمت سریال‌ها", callback_data="product_prices")],
+            [InlineKeyboardButton("🔙 بازگشت", callback_data="admin_sec_settings")]
+        ]))
         return
 
     if action.startswith("download_all_"):

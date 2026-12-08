@@ -198,6 +198,23 @@ class VipLegacyResolutionTests(unittest.TestCase):
                 "2026-12-01T00:00:00+00:00", 1
             )
 
+    def test_resolver_rejects_inactive_subscription_without_changes(self):
+        self.db.execute("UPDATE subscriptions SET status='suspended' WHERE user_id=7")
+        self.db.commit()
+        with self.assertRaises(ValueError):
+            self.resolve()
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM vip_subscription_periods").fetchone()[0], 0)
+        self.assertEqual(self.db.execute("SELECT blocks_access FROM vip_migration_review WHERE user_id=7").fetchone()[0], 1)
+
+    def test_resolver_rejects_period_outside_active_subscription(self):
+        with self.assertRaises(ValueError):
+            self.resolver(
+                self.db, 7, 99, "2026-11-01T00:00:00+00:00",
+                "2026-12-01T00:00:00+00:00", 1, "مدارک بررسی شد"
+            )
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM vip_subscription_periods").fetchone()[0], 0)
+        self.assertEqual(self.db.execute("SELECT blocks_access FROM vip_migration_review WHERE user_id=7").fetchone()[0], 1)
+
     def test_requires_audit_note(self):
         with self.assertRaises(ValueError):
             self.resolver(self.db, 7, 99, "2026-12-01T00:00:00+00:00",

@@ -7406,7 +7406,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else:
             normalized = query.lstrip("@").strip()
             if normalized.isdigit():
-                user_row = db.execute("SELECT id,username,created FROM users WHERE id=?", (int(normalized),)).fetchone()
+                user_row = db.execute("SELECT id,username,created,first_name,last_name FROM users WHERE id=?", (int(normalized),)).fetchone()
             else:
                 user_row = db.execute("SELECT id,username,created,first_name,last_name FROM users WHERE LOWER(username)=LOWER(?)", (normalized,)).fetchone()
                 if not user_row:

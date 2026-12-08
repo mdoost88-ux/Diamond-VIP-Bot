@@ -276,6 +276,24 @@ class VipLegacyResolutionTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT period_id FROM vip_series_selections WHERE series_id=99").fetchone()[0], 0)
         self.assertEqual(self.db.execute("SELECT blocks_access FROM vip_migration_review WHERE user_id=7").fetchone()[0], 1)
 
+    def test_selection_mapping_that_updates_zero_rows_rolls_back_everything(self):
+        self.add_selection(10, "2026-12-05T10:00:00+00:00")
+        self.db.execute("""
+            CREATE TRIGGER ignore_legacy_selection_mapping
+            BEFORE UPDATE OF period_id ON vip_series_selections
+            BEGIN
+                SELECT RAISE(IGNORE);
+            END
+        """)
+        self.db.commit()
+        with self.assertRaisesRegex(RuntimeError, "یکی از انتخاب‌های قدیمی"):
+            self.resolve()
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM vip_subscription_periods").fetchone()[0], 0)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM vip_period_selections").fetchone()[0], 0)
+        self.assertEqual(self.db.execute("SELECT period_id FROM vip_series_selections WHERE series_id=10").fetchone()[0], 0)
+        self.assertEqual(self.db.execute("SELECT blocks_access FROM vip_migration_review WHERE user_id=7").fetchone()[0], 1)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM admin_logs").fetchone()[0], 0)
+
     def test_requires_audit_note(self):
         with self.assertRaises(ValueError):
             self.resolver(self.db, 7, 99, "2026-12-01T00:00:00+00:00",

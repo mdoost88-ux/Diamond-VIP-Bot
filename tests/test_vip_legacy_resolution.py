@@ -288,7 +288,7 @@ class VipLegacyHandlerWiringTests(unittest.TestCase):
             if not isinstance(node, ast.If):
                 continue
             test = self.source(node.test)
-            if f'startswith("{prefix}")' in test or f"== '{prefix}'" in test:
+            if f"startswith({prefix!r})" in test or f"== {prefix!r}" in test:
                 return node
         self.fail(f"callback branch not found: {prefix}")
 

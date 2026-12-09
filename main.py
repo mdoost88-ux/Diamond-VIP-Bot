@@ -3548,6 +3548,15 @@ def _normalize_episode_filename(value):
     """Normalize Telegram filenames for duplicate checks without changing stored names."""
     name = str(value or "").replace("\\", "/").rsplit("/", 1)[-1]
     name = unicodedata.normalize("NFKC", name).casefold()
+    # Treat common Persian/Arabic keyboard variants as the same filename.
+    name = name.translate(str.maketrans({"ي": "ی", "ى": "ی", "ك": "ک", "ۀ": "ه", "ة": "ه"}))
+    # Strip file extension, diacritics, tatweel and invisible direction/joining marks.
+    name = re.sub(r"\.[^.]+$", "", name)
+    name = name.replace("ـ", "")
+    name = "".join(ch for ch in unicodedata.normalize("NFKD", name)
+                   if unicodedata.category(ch) != "Mn")
+    name = "".join(ch for ch in name if ch not in "\u200c\u200d\u200e\u200f\u202a\u202b\u202c\u202d\u202e\ufeff")
+    name = re.sub(r"[\W_]+", " ", name, flags=re.UNICODE)
     return " ".join(name.split())
 
 
@@ -6057,11 +6066,9 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not product or product["category"] not in ("series", "episode"):
             await q.message.reply_text("محتوا یا فایل موردنظر در آرشیو پیدا نشد."); return
 
-        status = "فعال" if product["active"] else "غیرفعال"
         price_text = money(product["price"]) if product["category"] != "episode" else "جزو قیمت کل سریال"
         lines = [f"🗂 {product['name']}", f"شناسه: {pid}", f"نوع: {product['category']}",
-                 f"قیمت: {price_text}", f"وضعیت محتوا: {status}",
-                 f"فایل ثبت‌شده: {'بله' if product['file_id'] else 'خیر'}"]
+                 f"قیمت: {price_text}", f"فایل ثبت‌شده: {'بله' if product['file_id'] else 'خیر'}"]
         inline_rows = []
 
         if product["category"] == "series":
@@ -6172,8 +6179,6 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     for ep in rows_for_number:
                         epid = int(ep["id"])
                         ep_status = "فایل موجود" if ep["file_id"] else "رکورد بدون فایل"
-                        if not ep["active"]:
-                            ep_status += " | غیرفعال"
                         original_name = ep["file_name"] or "نام فایل ثبت نشده"
                         if len(original_name) > 160:
                             original_name = original_name[:157] + "…"
@@ -6361,7 +6366,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     reply_markup=TelegramInlineKeyboardMarkup(buttons))
                 return
         if action == "add_episode":
-            series = db.execute("SELECT id,name FROM products WHERE category='series' AND active=1 ORDER BY id DESC").fetchall()
+            series = db.execute("SELECT id,name FROM products WHERE category='series' AND deleted_at IS NULL ORDER BY id DESC").fetchall()
             if not series:
                 await q.message.reply_text("ابتدا یک سریال ثبت کنید.")
                 return

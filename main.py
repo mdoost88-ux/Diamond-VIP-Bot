@@ -5844,23 +5844,41 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if action == "archive_search":
         if not is_admin(uid): return
         context.user_data["admin_state"] = "archive_search"
-        await q.message.reply_text("نام کامل یا بخشی از نام سریال را ارسال کنید.",
+        await q.message.reply_text("نام کامل یا بخشی از نام سریال یا قسمت را بنویسید؛ جست‌وجو با بخشی از نام هم انجام می‌شود.",
                                    reply_markup=persistent_back_only_keyboard())
         return
 
     if action == "archive_search_results":
         if not is_admin(uid): return
         search_term = str(context.user_data.get("archive_search_term") or "").strip()
-        rows = db.execute(
-            "SELECT id,name,category,price,active FROM products "
-            "WHERE category='series' AND deleted_at IS NULL AND name LIKE ? "
-            "ORDER BY id DESC LIMIT 40",
-            (f"%{search_term}%",),
-        ).fetchall() if search_term else []
-        buttons = [[f"📺 #{row['id']} | {row['name'][:32]} | {'فعال' if row['active'] else 'غیرفعال'}"]
-                   for row in rows]
-        result_text = (f"نتایج جست‌وجو برای «{search_term}»:\nبرای بازکردن مورد، دکمه پایین را بزنید."
-                       if rows else f"موردی با نام «{search_term or '---'}» پیدا نشد.")
+        def _search_key(value):
+            value = unicodedata.normalize("NFKC", str(value or "")).casefold()
+            value = value.replace("ي", "ی").replace("ى", "ی").replace("ك", "ک")
+            value = re.sub(r"[\u064b-\u065f\u0670\u200c\u200d\u200e\u200f\ufeff]", "", value)
+            return " ".join(value.split())
+
+        needle = _search_key(search_term)
+        candidates = db.execute(
+            "SELECT p.id,p.name,p.category,p.active,p.parent_id, parent.name AS series_name "
+            "FROM products p LEFT JOIN products parent ON parent.id=p.parent_id "
+            "WHERE p.category IN ('series','episode') AND p.deleted_at IS NULL "
+            "ORDER BY p.id DESC"
+        ).fetchall() if needle else []
+        rows = []
+        for row in candidates:
+            searchable = _search_key(row["name"])
+            if row["category"] == "episode":
+                searchable += " " + _search_key(row["series_name"])
+            if needle in searchable:
+                rows.append(row)
+                if len(rows) >= 40:
+                    break
+        buttons = [[
+            (f"📺 #{row['id']} | {str(row['name'])[:32]}" if row["category"] == "series"
+             else f"🎞 #{row['id']} | {str(row['series_name'] or 'سریال')[:16]} / {str(row['name'])[:24]}")
+        ] for row in rows]
+        result_text = (f"نتایج جست‌وجو برای «{search_term}» (سریال و قسمت):\nبرای بازکردن مورد، دکمه پایین را بزنید."
+                       if rows else f"سریال یا قسمتی با نام «{search_term or '---'}» پیدا نشد.")
         await q.message.reply_text(result_text, reply_markup=archive_reply_keyboard(buttons))
         return
 

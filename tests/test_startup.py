@@ -86,6 +86,53 @@ class StartupSmokeTests(unittest.TestCase):
             ))
             db.close()
 
+    def test_restart_recovery_reconciles_known_success_and_marks_ambiguous_unknown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "interrupted.db"
+            db = sqlite3.connect(path)
+            old = "2026-12-08T10:00:00+00:00"
+            db.executescript("""
+                CREATE TABLE vip_episode_deliveries (
+                    user_id INTEGER NOT NULL, episode_id INTEGER NOT NULL,
+                    status TEXT NOT NULL, sent_at TEXT, error TEXT,
+                    created_at TEXT NOT NULL, last_attempt_at TEXT,
+                    PRIMARY KEY(user_id,episode_id)
+                );
+                CREATE TABLE delivery_attempts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
+                    product_id INTEGER NOT NULL, access_type TEXT NOT NULL,
+                    event_type TEXT NOT NULL, status TEXT NOT NULL,
+                    telegram_message_id INTEGER, telegram_file_id TEXT,
+                    error_text TEXT, attempted_at TEXT NOT NULL
+                );
+                CREATE TABLE content_delivery_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
+                    product_id INTEGER NOT NULL, message_id INTEGER NOT NULL,
+                    sent_at TEXT NOT NULL, deleted_at TEXT, delete_error TEXT
+                );
+            """)
+            db.executemany(
+                "INSERT INTO vip_episode_deliveries(user_id,episode_id,status,created_at,last_attempt_at) "
+                "VALUES(7,?,'sending',?,?)",
+                [(101, old, old), (102, old, old)],
+            )
+            db.execute(
+                "INSERT INTO delivery_attempts(user_id,product_id,access_type,event_type,status,attempted_at) "
+                "VALUES(7,101,'purchase','old_send','sent',?)", (old,)
+            )
+            db.commit()
+            db.close()
+
+            result = import_bot_with_database(path)
+            self.assertEqual(result.returncode, 0, result.stdout + "\\n" + result.stderr)
+
+            db = sqlite3.connect(path)
+            states = dict(db.execute(
+                "SELECT episode_id,status FROM vip_episode_deliveries ORDER BY episode_id"
+            ).fetchall())
+            self.assertEqual(states, {101: "sent", 102: "unknown"})
+            db.close()
+
     def test_legacy_receipt_and_completion_schemas_upgrade_without_data_loss(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "legacy.db"

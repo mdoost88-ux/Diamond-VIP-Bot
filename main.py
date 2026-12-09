@@ -4545,7 +4545,11 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
              if any(entry == prefix or entry.startswith(prefix) for prefix in back_anchor_prefixes)),
             None,
         )
-        if back_anchor:
+        if current_page.startswith("admin_section_page_"):
+            section_parts = current_page.split("_")
+            section_name = section_parts[3] if len(section_parts) > 3 else "series"
+            action = f"admin_sec_{section_name}"
+        elif back_anchor:
             anchor_index = len(history_stack) - 1 - history_stack[::-1].index(back_anchor)
             del history_stack[anchor_index:]
             action = back_anchor
@@ -4678,6 +4682,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 del history_stack[target_index:]
             elif current_page:
                 history_stack.append(current_page)
+            context.user_data["current_page"] = action
+        elif action.startswith("admin_section_page_"):
+            # A paginated section is still the same menu heading, but retain
+            # the page marker so Back can restore page one of that section.
             context.user_data["current_page"] = action
 
     # Keep a contextual navigation bar pinned at the bottom on every non-home page.

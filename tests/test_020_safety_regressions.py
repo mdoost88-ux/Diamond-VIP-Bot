@@ -212,6 +212,7 @@ class AdminAndReceipt020Tests(unittest.TestCase):
 
     def test_restart_recovery_keeps_ambiguous_episode_sends_out_of_auto_retry_queue(self):
         source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn("UPDATE vip_episode_deliveries SET status='sent',sent_at=COALESCE(sent_at,?)", source)
         self.assertIn("UPDATE vip_episode_deliveries SET status='unknown'", source)
         self.assertNotIn("UPDATE vip_episode_deliveries SET status='failed',error=COALESCE(error,'ارسال در زمان توقف ربات ناتمام ماند')", source)
         start = source.index("async def retry_all_failed(")

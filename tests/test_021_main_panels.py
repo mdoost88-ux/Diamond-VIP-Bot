@@ -279,5 +279,20 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn("idx_file_replacement_product", schema)
 
 
+    def test_archive_series_actions_are_grouped_compactly(self):
+        start = self.source.index('if action.startswith("archive_open_"):')
+        end = self.source.index('if action.startswith("archive_editnumber_")', start)
+        archive = self.source[start:end]
+        self.assertIn('InlineKeyboardButton("🔄 تازه‌سازی"', archive)
+        self.assertIn('InlineKeyboardButton("✏️ تغییر نام"', archive)
+        self.assertIn('InlineKeyboardButton("🗑 حذف سریال"', archive)
+        self.assertIn('InlineKeyboardButton("🔄 جایگزینی فایل"', archive)
+        self.assertIn('InlineKeyboardButton("🔄 جایگزینی"', archive)
+
+    def test_vip_and_series_price_lists_use_two_columns(self):
+        self.assertIn("buttons = [plan_buttons[i:i + 2] for i in range(0, len(plan_buttons), 2)]", self.source)
+        self.assertIn("buttons = [price_buttons[i:i + 2] for i in range(0, len(price_buttons), 2)]", self.source)
+
+
 if __name__ == "__main__":
     unittest.main()

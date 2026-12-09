@@ -5759,12 +5759,17 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data.pop("episode_batch_state", None)
         context.user_data.pop("episode_batch_collect", None)
         context.user_data["pending_parent_series"] = series_id
-        unfinished = db.execute("SELECT id,expected_count,(SELECT COUNT(*) FROM episode_batch_items i WHERE i.session_id=s.id) AS received FROM episode_batch_sessions s WHERE parent_id=? AND status='collecting' ORDER BY id DESC LIMIT 1", (series_id,)).fetchone()
+        unfinished = db.execute(
+            "SELECT id,expected_count,(SELECT COUNT(*) FROM episode_batch_items i WHERE i.session_id=s.id) AS received "
+            "FROM episode_batch_sessions s WHERE parent_id=? AND status='collecting' ORDER BY id DESC",
+            (series_id,)
+        ).fetchall()
         buttons = []
-        if unfinished:
+        for pending_session in unfinished:
             buttons.append([InlineKeyboardButton(
-                f"▶️ ادامه آپلود قبلی ({unfinished['received']} از {unfinished['expected_count']})",
-                callback_data=f"episode_batch_resume_{unfinished['id']}")])
+                f"▶️ ادامه صف #{pending_session['id']} ({pending_session['received']} از {pending_session['expected_count']})",
+                callback_data=f"episode_batch_resume_{pending_session['id']}"
+            )])
         buttons.append([InlineKeyboardButton("🔙 بازگشت", callback_data="back")])
         context.user_data["admin_state"] = "episode_batch_count_input"
         await q.message.reply_text(

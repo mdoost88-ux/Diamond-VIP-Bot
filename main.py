@@ -934,7 +934,7 @@ def main_keyboard(admin=False):
          InlineKeyboardButton("📅 وضعیت اشتراک", callback_data="my_subscription")],
     ]
     # Navigation lives in the persistent bottom keyboard, not inside page content.
-    return InlineKeyboardMarkup(rows, navigation=False)
+    return InlineKeyboardMarkup(rows)
 
 def home_menu_button_rows(admin=False):
     """Show purchase/history destinations only to customers, never to the owner."""
@@ -1312,7 +1312,7 @@ def admin_keyboard():
         [InlineKeyboardButton("🧾 پیگیری درخواست خریداران", callback_data="admin_sec_buyer_requests")],
         [InlineKeyboardButton("📊 گزارش‌ها", callback_data="admin_sec_reports"),
          InlineKeyboardButton("⚙️ تنظیمات", callback_data="admin_sec_settings")],
-    ], navigation=False)
+    ])
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):

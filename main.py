@@ -2981,7 +2981,7 @@ async def render_receipt_archive(message, context, edit=False):
     total_pages = max(1, (int(total) + page_size - 1) // page_size)
     page = max(0, min(int(context.user_data.get('receipt_archive_page', 0)), total_pages - 1))
     context.user_data['receipt_archive_page'] = page
-    sql = ("SELECT o.order_id AS id,o.user_id,o.amount,o.status,o.created,o.receipt_type,"
+    sql = ("SELECT o.order_id AS id,o.user_id,o.product_id,o.amount,o.status,o.created,o.receipt_type,"
            "o.receipt_file_id,u.username FROM payment_receipts o "
            "LEFT JOIN users u ON u.id=o.user_id WHERE " + where_sql +
            " ORDER BY o.order_id DESC LIMIT ? OFFSET ?")
@@ -2995,7 +2995,8 @@ async def render_receipt_archive(message, context, edit=False):
     for r in rows:
         who = ('@'+r['username']) if r['username'] else str(r['user_id'])
         receipt_kind = 'سند' if r['receipt_type'] == 'document' else ('تصویر' if r['receipt_type'] == 'photo' else str(r['receipt_type'] or 'نوع نامشخص'))
-        lines.append(f"\n#{r['id']} | {who} | {money(r['amount'])}\n{status_names.get(r['status'],r['status'])} | {receipt_kind} | {format_jalali_datetime(r['created'])}")
+        order_kind = (f"اشتراک VIP ({abs(int(r['product_id']))} ماه)" if int(r['product_id'] or 0) < 0 else "خرید تکی سریال")
+        lines.append(f"\n#{r['id']} | {who} | {order_kind} | {money(r['amount'])}\n{status_names.get(r['status'],r['status'])} | {receipt_kind} | {format_jalali_datetime(r['created'])}")
         buttons.append([
             InlineKeyboardButton(f"👁 رسید #{r['id']} | {r['user_id']}", callback_data=f"receipt_view_{r['id']}"),
             InlineKeyboardButton("🗑 حذف سفارش و رسید", callback_data=f"receipt_delete_{r['id']}")

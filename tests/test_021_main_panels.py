@@ -163,6 +163,14 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('callback_data=f"product_{int(row[\'id\'])}"', body)
         self.assertIn('بازگشت به فهرست سریال‌ها', body)
 
+    def test_archive_detail_does_not_offer_series_deactivation(self):
+        start = self.source.index('if action.startswith("archive_open_")')
+        end = self.source.index('if action.startswith("archive_editnumber_")', start)
+        body = self.source[start:end]
+        self.assertNotIn("غیرفعال‌سازی", body)
+        self.assertNotIn('callback_data=f"deactivate_', body)
+        self.assertIn("جایگزینی فایل", self.source)
+
     def test_admin_panel_remains_owner_only(self):
         node = next(n for n in self.tree.body
                     if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "callbacks")

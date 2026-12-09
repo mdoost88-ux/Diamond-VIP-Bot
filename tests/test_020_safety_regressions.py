@@ -244,7 +244,7 @@ class AdminDeliveryUiRegressionTests(unittest.TestCase):
     def test_delivery_review_queue_includes_unknown_episode_sends_and_manual_retry(self):
         source = SOURCE.read_text(encoding="utf-8")
         start = source.index("async def show_failed_deliveries(")
-        end = source.index("\\n\\nasync def retry_all_failed(", start)
+        end = source.index("\n\nasync def retry_all_failed(", start)
         body = source[start:end]
         self.assertIn("d.status IN ('failed','pending','unknown')", body)
         self.assertIn('status in ("unknown", "failed")', body)

@@ -4491,13 +4491,6 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "receipt_filter_customer", "receipt_filter_dates", "receipt_filter_amount", "receipt_filter_status",
     }
     is_back = action == "back"
-    # Top-level Admin dashboard entries are views within the same Admin root.
-    # They must not create an extra history level; the single Admin Back key
-    # always returns directly to the customer Home menu.
-    admin_root_actions = {
-        "dashboard", "reports", "delivery_report_purchase", "delivery_report_vip", "customers", "customer_lookup", "orders", "catalog_report",
-        "failed_deliveries", "manage_subscriptions", "vip_migration_review",
-    }
     # VIP purchase is a real child page: it must be pushed onto history so
     # Back returns to the previous page (normally Home), unlike the simple
     # root shortcuts that only replace the content of the Home screen.
@@ -4535,28 +4528,39 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # Back from Admin can reopen the page the user just left.
         context.user_data["nav_history"] = ["home"]
         context.user_data["current_page"] = "admin"
-    elif action in admin_root_actions and is_admin(uid):
-        # Dashboard/report/list screens exposed directly on the Admin keyboard
-        # are part of that same page, not child pages with another Back step.
-        context.user_data["nav_history"] = ["home"]
-        context.user_data["current_page"] = "admin"
+    elif action.startswith("admin_sec_") and is_admin(uid):
+        # A section is a stable menu heading. If a child explicitly navigates
+        # back to an already-recorded heading, trim the stack to its parent
+        # instead of recording the same heading again (which creates a loop).
+        target_page = action
+        history_stack = context.user_data.setdefault("nav_history", [])
+        if target_page in history_stack:
+            target_index = len(history_stack) - 1 - history_stack[::-1].index(target_page)
+            del history_stack[target_index:]
+        else:
+            current_page = context.user_data.get("current_page", "admin")
+            if current_page and current_page != target_page:
+                history_stack.append(current_page)
+        context.user_data["current_page"] = target_page
     elif action == "series":
         # The customer series catalog is a root destination. "Back to series"
         # from a product/episode page must not push that page onto the stack,
         # or the next Back would reopen the page the user just left.
         context.user_data["nav_history"] = ["home"]
         context.user_data["current_page"] = "series"
-    elif action == "archive_series" and is_admin(uid):
-        # The archive is a nested admin root. A return-to-archive link from
-        # review/teaser pages must not create a loop back to the page just left.
-        parent_page = "archive_admin" if context.user_data.get("current_page") == "archive_admin" else "admin"
-        context.user_data["nav_history"] = [parent_page]
-        context.user_data["current_page"] = "archive_series"
-    elif action == "archive_admin" and is_admin(uid):
-        # Archive management is a nested root inside Admin; its Back destination
-        # is always the Admin panel, not an arbitrary archive detail screen.
-        context.user_data["nav_history"] = ["admin"]
-        context.user_data["current_page"] = "archive_admin"
+    elif action in ("archive_series", "archive_admin") and is_admin(uid):
+        # Archive screens retain the actual menu that opened them. Returning
+        # from an archive detail/review page trims to the existing archive
+        # heading instead of adding a duplicate heading to the history.
+        target_page = action
+        history_stack = context.user_data.setdefault("nav_history", [])
+        current_page = context.user_data.get("current_page", "admin")
+        if target_page in history_stack:
+            target_index = len(history_stack) - 1 - history_stack[::-1].index(target_page)
+            del history_stack[target_index:]
+        elif current_page and current_page != target_page:
+            history_stack.append(current_page)
+        context.user_data["current_page"] = target_page
     elif action == "episode_renumber_menu" and is_admin(uid):
         # Returning from a selected-series/episode screen to this chooser
         # consumes the chooser entry already on the stack. A fresh entry

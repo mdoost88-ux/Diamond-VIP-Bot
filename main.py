@@ -830,9 +830,12 @@ def is_admin(user_id):
 
 def admin_can_callback(user_id, action):
     role = admin_role_for(user_id)
+    # The configured owner is never restricted by staff-role or hidden-menu guards.
+    if role == "owner":
+        return True
     if action == "admin_roles_info" or action == "admin_sec_roles" or action.startswith("admin_role_"):
         return False
-    if role == "owner" or role == "full":
+    if role == "full":
         return True
     if action in ("home", "back", "admin", "admin_sec_roles"):
         return True

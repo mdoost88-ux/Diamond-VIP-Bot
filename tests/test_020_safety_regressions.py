@@ -173,8 +173,10 @@ class AdminAndReceipt020Tests(unittest.TestCase):
         start = source.index("def persistent_admin_keyboard(")
         end = source.index("\ndef ", start + 5)
         body = source[start:end]
-        self.assertNotIn('[KeyboardButton("⚙️ پنل مدیریت")]', body.split("else:", 1)[1])
-        self.assertIn('KeyboardButton("⚙️ پنل مدیریت")', body.split('if section == "content":', 1)[1].split("else:", 1)[0])
+        self.assertNotIn('[KeyboardButton("⚙️ پنل مدیریت")]', body)
+        self.assertIn('KeyboardButton("🏠 منوی اصلی")', body)
+        self.assertIn('KeyboardButton("⚙️ پنل مدیریت")', body)
+        self.assertIn('KeyboardButton("🔙 بازگشت")', body)
 
     def test_pending_order_expiry_preserves_every_order_with_a_receipt(self):
         db = sqlite3.connect(":memory:")

@@ -2860,14 +2860,21 @@ async def deliver_series_batch(update, context, series_id, start_index=0, round_
             db.execute("UPDATE delivery_rounds SET status='incomplete' WHERE id=?", (round_id,))
             db.commit()
             await refresh_delivery_round_admin_report(context.bot, round_id)
-            await query.edit_message_text(
-                f"⚠️ ارسال در قسمت {_episode_display_number(episode)} متوقف شد. "
-                "قسمت‌های ارسال‌نشده را می‌توانید از همین نوبت دوباره دریافت کنید.",
-                reply_markup=TelegramInlineKeyboardMarkup([[
-                    InlineKeyboardButton("🔄 تلاش دوباره برای ادامه",
-                                         callback_data=f"download_all_{int(series_id)}_{index}_{round_id}")
-                ]])
-            )
+            if delivery_status == "unknown":
+                await query.edit_message_text(
+                    f"⚠️ نتیجه ارسال قسمت {_episode_display_number(episode)} نامشخص است. "
+                    "برای جلوگیری از ارسال تکراری، تلاش دوباره خودکار ارائه نمی‌شود؛ "
+                    "این مورد در گزارش مدیر ثبت شد."
+                )
+            else:
+                await query.edit_message_text(
+                    f"⚠️ ارسال قسمت {_episode_display_number(episode)} ناموفق بود. "
+                    "می‌توانید ادامه همین نوبت را دوباره امتحان کنید.",
+                    reply_markup=TelegramInlineKeyboardMarkup([[
+                        InlineKeyboardButton("🔄 تلاش دوباره برای ادامه",
+                                             callback_data=f"download_all_{int(series_id)}_{index}_{round_id}")
+                    ]])
+                )
             return
         await asyncio.sleep(0.35)
     if end_index < len(episodes):

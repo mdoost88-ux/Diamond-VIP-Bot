@@ -2887,6 +2887,8 @@ async def show_failed_deliveries(update: Update, context: ContextTypes.DEFAULT_T
 
 
 async def retry_all_failed(context: ContextTypes.DEFAULT_TYPE):
+    # Interrupted Telegram sends become unknown and are never retried automatically.
+    mark_stale_episode_deliveries_unknown()
     rows = db.execute("SELECT user_id,product_id FROM vip_deliveries WHERE status IN ('pending','failed') AND retry_count<8 ORDER BY created_at LIMIT 100").fetchall()
     for row in rows:
         await process_vip_delivery(context, row["user_id"], row["product_id"])

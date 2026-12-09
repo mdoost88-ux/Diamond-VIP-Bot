@@ -1,0 +1,40 @@
+name: Validate 020 rebased source
+on:
+  push:
+    branches:
+      - fix/020-rebase-review
+  pull_request:
+    branches:
+      - main
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Compile source
+        run: python -m py_compile main.py
+      - name: Run regression tests
+        run: python -m unittest discover -s tests -p "test_*.py" -v
+
+      - name: Package version 020 candidate
+        run: |
+          mkdir -p dist
+          cp main.py requirements.txt teaser_from_archive.py dist/
+          cd dist
+          zip -r ../Diamond_VIP_Bot_020_FINAL.zip .
+          cd ..
+          sha256sum Diamond_VIP_Bot_020_FINAL.zip > Diamond_VIP_Bot_020_FINAL.sha256
+          cat Diamond_VIP_Bot_020_FINAL.sha256
+      - name: Upload ZIP and checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diamond-VIP-Bot-020-FINAL
+          path: |
+            Diamond_VIP_Bot_020_FINAL.zip
+            Diamond_VIP_Bot_020_FINAL.sha256
+          retention-days: 14

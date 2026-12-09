@@ -3219,8 +3219,11 @@ async def render_pending_orders(message, offset=0, edit=False):
     page_size = 15
     total = db.execute("SELECT COUNT(*) FROM orders WHERE status='pending'").fetchone()[0]
     rows = db.execute(
-        "SELECT id,user_id,product_id,amount,status,receipt_file_id,receipt_type,created FROM orders "
-        "WHERE status='pending' ORDER BY id DESC LIMIT ? OFFSET ?",
+        "SELECT o.id,o.user_id,o.product_id,o.amount,o.status,"
+        "COALESCE(o.receipt_file_id,r.receipt_file_id) AS receipt_file_id,"
+        "COALESCE(o.receipt_type,r.receipt_type) AS receipt_type,o.created "
+        "FROM orders o LEFT JOIN payment_receipts r ON r.order_id=o.id "
+        "WHERE o.status='pending' ORDER BY o.id DESC LIMIT ? OFFSET ?",
         (page_size, offset)
     ).fetchall()
     if not rows:
@@ -6788,7 +6791,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         cutoff = stamp(now() - timedelta(hours=24))
         eligible_where = ("status='pending' AND "
-                          "(receipt_file_id IS NULL OR TRIM(receipt_file_id)='') AND (receipt_type IS NULL OR TRIM(receipt_type)='') AND created<=?")
+                          "(receipt_file_id IS NULL OR TRIM(receipt_file_id)='') "
+                          "AND (receipt_type IS NULL OR TRIM(receipt_type)='') "
+                          "AND NOT EXISTS (SELECT 1 FROM payment_receipts r WHERE r.order_id=orders.id) "
+                          "AND created<=?")
         total = db.execute(f"SELECT COUNT(*) FROM orders WHERE {eligible_where}", (cutoff,)).fetchone()[0]
         if not total:
             await raw_q.message.edit_text(
@@ -6826,7 +6832,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             ids = [int(row["id"]) for row in db.execute(
                 "SELECT id FROM orders WHERE status='pending' "
                 "AND (receipt_file_id IS NULL OR TRIM(receipt_file_id)='') "
-                "AND (receipt_type IS NULL OR TRIM(receipt_type)='') AND created<=?",
+                "AND (receipt_type IS NULL OR TRIM(receipt_type)='') "
+                "AND NOT EXISTS (SELECT 1 FROM payment_receipts r WHERE r.order_id=orders.id) AND created<=?",
                 (cutoff,)
             ).fetchall()]
             if ids:
@@ -6835,7 +6842,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 cur = db.execute(
                     "DELETE FROM orders WHERE id IN (" + placeholders + ") AND status='pending' "
                     "AND (receipt_file_id IS NULL OR TRIM(receipt_file_id)='') "
-                    "AND (receipt_type IS NULL OR TRIM(receipt_type)='') AND created<=?",
+                    "AND (receipt_type IS NULL OR TRIM(receipt_type)='') "
+                    "AND NOT EXISTS (SELECT 1 FROM payment_receipts r WHERE r.order_id=orders.id) AND created<=?",
                     (*ids, cutoff)
                 )
             else:

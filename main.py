@@ -959,22 +959,34 @@ def money(value):
 
 
 def main_keyboard(admin=False):
-    """Customer panel: single-series purchase and VIP remain separate workflows."""
-    rows = [
-        [InlineKeyboardButton("🛒 خرید تکی سریال", callback_data="series"),
-         InlineKeyboardButton("👁 مشاهده سریال‌ها", callback_data="view_series")],
-        [InlineKeyboardButton("💎 خرید اشتراک VIP", callback_data="vip"),
-         InlineKeyboardButton("🔢 انتخاب سریال‌های VIP", callback_data="vip_catalog")],
-        [InlineKeyboardButton("📦 سفارش‌های من", callback_data="history"),
-         InlineKeyboardButton("📅 وضعیت اشتراک", callback_data="my_subscription")],
-        [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")],
-    ]
+    """Keep purchase and personal-account actions customer-only."""
+    if admin:
+        rows = [
+            [InlineKeyboardButton("👁 مشاهده سریال‌ها", callback_data="view_series")],
+            [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
+            [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")],
+        ]
+    else:
+        rows = [
+            [InlineKeyboardButton("🛒 خرید تکی سریال", callback_data="series"),
+             InlineKeyboardButton("👁 مشاهده سریال‌ها", callback_data="view_series")],
+            [InlineKeyboardButton("💎 خرید اشتراک VIP", callback_data="vip"),
+             InlineKeyboardButton("🔢 انتخاب سریال‌های VIP", callback_data="vip_catalog")],
+            [InlineKeyboardButton("📦 سفارش‌های من", callback_data="history"),
+             InlineKeyboardButton("📅 وضعیت اشتراک", callback_data="my_subscription")],
+            [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")],
+        ]
     return InlineKeyboardMarkup(rows)
 
 
 def home_menu_button_rows(admin=False):
-    """Root destinations kept available on root screens without Back/Home controls."""
-    rows = [
+    """Show purchase/history destinations only to customers, never to the owner."""
+    if admin:
+        return [
+            [InlineKeyboardButton("👁 مشاهده سریال‌ها", callback_data="view_series")],
+            [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
+        ]
+    return [
         [InlineKeyboardButton("🛒 خرید تکی", callback_data="series"),
          InlineKeyboardButton("👁 مشاهده سریال‌ها", callback_data="view_series")],
         [InlineKeyboardButton("💎 خرید VIP", callback_data="vip"),
@@ -982,9 +994,6 @@ def home_menu_button_rows(admin=False):
         [InlineKeyboardButton("🧾 خریدهای تکی", callback_data="history"),
          InlineKeyboardButton("💎 سوابق VIP", callback_data="vip_history")],
     ]
-    if admin:
-        rows.append([InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")])
-    return rows
 
 
 def persistent_home_keyboard(admin=False):
@@ -998,14 +1007,16 @@ def persistent_home_keyboard(admin=False):
 
 
 def persistent_main_keyboard(admin=False):
-    """Compact customer navigation with separate purchase, viewing and VIP routes."""
-    rows = [
-        [KeyboardButton("🛒 خرید تکی سریال"), KeyboardButton("👁 مشاهده سریال‌ها")],
-        [KeyboardButton("💎 خرید اشتراک VIP"), KeyboardButton("🔢 انتخاب سریال‌های VIP")],
-        [KeyboardButton("📦 سفارش‌های من"), KeyboardButton("📅 وضعیت اشتراک من")],
-    ]
+    """Compact customer navigation; admin sees catalog access, not purchase/account menus."""
     if admin:
-        rows.append([KeyboardButton("⚙️ پنل مدیریت")])
+        rows = [[KeyboardButton("👁 مشاهده سریال‌ها")],
+                [KeyboardButton("⚙️ پنل مدیریت")]]
+    else:
+        rows = [
+            [KeyboardButton("🛒 خرید تکی سریال"), KeyboardButton("👁 مشاهده سریال‌ها")],
+            [KeyboardButton("💎 خرید اشتراک VIP"), KeyboardButton("🔢 انتخاب سریال‌های VIP")],
+            [KeyboardButton("📦 سفارش‌های من"), KeyboardButton("📅 وضعیت اشتراک من")],
+        ]
     rows.append([KeyboardButton("🔙 بازگشت"), KeyboardButton("🏠 منوی اصلی")])
     return ReplyKeyboardMarkup(rows, resize_keyboard=True, is_persistent=True,
                                one_time_keyboard=False,

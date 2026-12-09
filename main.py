@@ -1013,7 +1013,8 @@ def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "🔙 بازگشت": "back",
         "📺 سریال‌ها": "series",
         "👑 اشتراک VIP": "vip", "📅 اشتراک من": "my_subscription",
-        "🧾 گزارش خرید تکی سریال": "history", "🧾 سوابق خرید": "history", "🏠 منوی اصلی": "home", "🔙 بازگشت": "back",
+        "🧾 گزارش خرید تکی سریال": "history", "🧾 سوابق خرید": "history",
+        "💎 گزارش اشتراک VIP": "vip_history", "🏠 منوی اصلی": "home",
         "⚙️ پنل مدیریت": "admin",
     }
     admin_routes = {

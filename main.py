@@ -6600,14 +6600,59 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         today = now()
         month_start = today.replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat()
         year_start = today.replace(month=1, day=1, hour=0, minute=0, second=0, microsecond=0).isoformat()
-        month = db.execute("SELECT COUNT(*) n, COALESCE(SUM(amount),0) total FROM orders WHERE status='approved' AND created>=?", (month_start,)).fetchone()
-        year = db.execute("SELECT COUNT(*) n, COALESCE(SUM(amount),0) total FROM orders WHERE status='approved' AND created>=?", (year_start,)).fetchone()
+        month_single = db.execute(
+            "SELECT COUNT(*) n,COALESCE(SUM(amount),0) total FROM orders "
+            "WHERE status='approved' AND product_id>0 AND created>=?", (month_start,)
+        ).fetchone()
+        month_vip = db.execute(
+            "SELECT COUNT(*) n,COALESCE(SUM(amount),0) total FROM orders "
+            "WHERE status='approved' AND product_id<0 AND created>=?", (month_start,)
+        ).fetchone()
+        year_single = db.execute(
+            "SELECT COUNT(*) n,COALESCE(SUM(amount),0) total FROM orders "
+            "WHERE status='approved' AND product_id>0 AND created>=?", (year_start,)
+        ).fetchone()
+        year_vip = db.execute(
+            "SELECT COUNT(*) n,COALESCE(SUM(amount),0) total FROM orders "
+            "WHERE status='approved' AND product_id<0 AND created>=?", (year_start,)
+        ).fetchone()
         context.user_data["bottom_menu"] = "admin"
         await q.message.reply_text(
-            f"📊 گزارش فروش\n" 
-            f"دوره          تعداد سفارش       مبلغ فروش\n"
-            f"این ماه       {month['n']}                 {money(month['total'])}\n"
-            f"امسال         {year['n']}                 {money(year['total'])}",
+            "📊 گزارش فروش تفکیک‌شده\n"
+            f"این ماه — خرید تکی سریال: {month_single['n']} سفارش | {money(month_single['total'])}\n"
+            f"این ماه — اشتراک VIP: {month_vip['n']} سفارش | {money(month_vip['total'])}\n"
+            f"امسال — خرید تکی سریال: {year_single['n']} سفارش | {money(year_single['total'])}\n"
+            f"امسال — اشتراک VIP: {year_vip['n']} سفارش | {money(year_vip['total'])}",
+            reply_markup=persistent_admin_keyboard("admin")
+        )
+        return
+
+    if action in ("delivery_report_purchase", "delivery_report_vip"):
+        if not is_admin(uid):
+            return
+        access_type = "purchase" if action == "delivery_report_purchase" else "vip"
+        label = "خرید تکی سریال" if access_type == "purchase" else "اشتراک VIP"
+        status_rows = db.execute(
+            "SELECT status,COUNT(*) AS total FROM delivery_attempts "
+            "WHERE access_type=? GROUP BY status ORDER BY status", (access_type,)
+        ).fetchall()
+        total_attempts = sum(int(row["total"] or 0) for row in status_rows)
+        sent_attempts = sum(int(row["total"] or 0) for row in status_rows if row["status"] in ("sent", "confirmed"))
+        failed_attempts = sum(int(row["total"] or 0) for row in status_rows if row["status"] == "failed")
+        customer_count = int(db.execute(
+            "SELECT COUNT(DISTINCT user_id) FROM delivery_attempts WHERE access_type=?", (access_type,)
+        ).fetchone()[0])
+        confirmed_count = int(db.execute(
+            "SELECT COUNT(*) FROM delivery_acknowledgements a "
+            "JOIN delivery_attempts d ON d.user_id=a.user_id AND d.product_id=a.product_id "
+            "WHERE d.access_type=?", (access_type,)
+        ).fetchone()[0])
+        status_text = "\n".join(f"• {row['status']}: {row['total']}" for row in status_rows) or "• هنوز تلاشی ثبت نشده است."
+        await q.message.reply_text(
+            f"📨 گزارش تحویل — {label}\n"
+            f"مجموع تلاش‌ها: {total_attempts}\nارسال موفق ثبت‌شده: {sent_attempts}\n"
+            f"ناموفق: {failed_attempts}\nمشتریان دارای سابقه ارسال: {customer_count}\n"
+            f"تأیید دریافت ثبت‌شده: {confirmed_count}\n\nوضعیت‌ها:\n{status_text}",
             reply_markup=persistent_admin_keyboard("admin")
         )
         return

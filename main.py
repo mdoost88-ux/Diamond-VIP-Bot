@@ -6743,9 +6743,9 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "SELECT COUNT(DISTINCT user_id) FROM delivery_attempts WHERE access_type=?", (access_type,)
         ).fetchone()[0])
         confirmed_count = int(db.execute(
-            "SELECT COUNT(*) FROM delivery_acknowledgements a "
-            "JOIN delivery_attempts d ON d.user_id=a.user_id AND d.product_id=a.product_id "
-            "WHERE d.access_type=?", (access_type,)
+            "SELECT COUNT(*) FROM delivery_acknowledgements a WHERE EXISTS ("
+            "SELECT 1 FROM delivery_attempts d WHERE d.user_id=a.user_id "
+            "AND d.product_id=a.product_id AND d.access_type=?)", (access_type,)
         ).fetchone()[0])
         status_text = "\n".join(f"• {row['status']}: {row['total']}" for row in status_rows) or "• هنوز تلاشی ثبت نشده است."
         await q.message.reply_text(

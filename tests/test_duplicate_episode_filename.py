@@ -88,5 +88,20 @@ class DuplicateEpisodeFilenameTests(unittest.TestCase):
         self.assertEqual(normalize("  EPISODE   01.MP4 "), normalize("episode 01.mp4"))
 
 
+    def test_current_batch_can_exclude_its_own_queue_but_detect_other_batches(self):
+        self.db.execute("INSERT INTO episode_batch_sessions VALUES(3,10,'collecting')")
+        self.db.execute("INSERT INTO episode_batch_sessions VALUES(4,10,'collecting')")
+        self.db.execute(
+            "INSERT INTO episode_batch_items VALUES(5,3,'own-id','own-unique','episode 04.mp4',7,99)"
+        )
+        self.db.execute(
+            "INSERT INTO episode_batch_items VALUES(6,4,'other-id','other-unique','episode 05.mp4',7,100)"
+        )
+        self.db.commit()
+        helper = self.helpers["_find_episode_duplicate"]
+        self.assertIsNone(helper(10, "own-id", "own-unique", "episode 04.mp4", exclude_session_id=3))
+        self.assertIsNotNone(helper(10, "other-id", "other-unique", "episode 05.mp4", exclude_session_id=3))
+
+
 if __name__ == "__main__":
     unittest.main()

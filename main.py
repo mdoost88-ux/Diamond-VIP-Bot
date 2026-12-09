@@ -927,16 +927,32 @@ async def update_series_flow_prompt(update, context, text_value, reply_markup=No
     if chat_id and message_id:
         try:
             await context.bot.edit_message_text(chat_id=chat_id, message_id=message_id,
-                                                text=text_value, reply_markup=reply_markup)
+                                                text=clean_user_message_text(text_value), reply_markup=reply_markup)
             return
         except Exception as exc:
             if "message is not modified" in str(exc).lower():
                 return
     target = getattr(update, "effective_message", None) or getattr(update, "message", None)
     if target:
-        sent = await target.reply_text(text_value, reply_markup=reply_markup)
+        sent = await target.reply_text(clean_user_message_text(text_value), reply_markup=reply_markup)
         context.user_data["series_flow_chat_id"] = sent.chat_id
         context.user_data["series_flow_message_id"] = sent.message_id
+
+
+def clean_user_message_text(value):
+    """Keep Telegram status text plain, readable, and free of decorative emoji clutter."""
+    text = str(value or "")
+    # Remove emoji/pictographs and decorative dingbats from message bodies.
+    text = re.sub(
+        "[\\U0001F000-\\U0001FAFF\\U00002600-\\U000027BF\\U0000FE0F\\U000020E3]",
+        "",
+        text,
+    )
+    # Remove repeated decorative separators while preserving useful punctuation.
+    text = re.sub(r"^[\\s|=*_~—–·•]+", "", text, flags=re.MULTILINE)
+    text = re.sub(r"[ \\t]{2,}", " ", text)
+    text = re.sub(r"\\n{3,}", "\\n\\n", text)
+    return text.strip()
 
 
 def money(value):
@@ -3840,7 +3856,7 @@ async def _edit_episode_batch_status(bot, collecting, chat_id, text_value, marku
             # Telegram rejects no-op edits and edits to deleted/old messages.
             if "message is not modified" not in str(exc).lower():
                 log.warning("Could not edit episode batch status message: %s", exc)
-    sent = await bot.send_message(chat_id=chat_id, text=text_value, reply_markup=markup)
+    sent = await bot.send_message(chat_id=chat_id, text=clean_user_message_text(text_value), reply_markup=markup)
     collecting["status_message_id"] = sent.message_id
     collecting["status_chat_id"] = sent.chat_id
     return sent
@@ -3867,12 +3883,12 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # does not allow them on editMessageText.
         if markup is None or isinstance(markup, TelegramInlineKeyboardMarkup):
             try:
-                return await raw_q.edit_message_text(text=text, *args, **kwargs)
+                return await raw_q.edit_message_text(text=clean_user_message_text(text), *args, **kwargs)
             except Exception as exc:
                 if "message is not modified" in str(exc).lower():
                     return None
                 log.warning("Inline page edit failed; sending replacement message: %s", exc)
-        return await raw_q.message.reply_text(text, *args, **kwargs)
+        return await raw_q.message.reply_text(clean_user_message_text(text), *args, **kwargs)
     q = SimpleNamespace(answer=raw_q.answer, from_user=raw_q.from_user, data=raw_q.data,
                         message=raw_q.message, edit_message_text=bottom_reply)
     uid, action = q.from_user.id, q.data

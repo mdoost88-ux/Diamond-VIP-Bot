@@ -39,6 +39,16 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn("خرید اشتراک VIP", body)
         self.assertNotIn("پنل مدیریت", body)
 
+    def test_persistent_customer_navigation_matches_customer_panel(self):
+        node = next(n for n in self.tree.body
+                    if isinstance(n, ast.FunctionDef) and n.name == "persistent_main_keyboard")
+        body = ast.get_source_segment(self.source, node)
+        for label in ("خرید تکی سریال", "مشاهده سریال‌ها", "خرید اشتراک VIP",
+                      "انتخاب سریال‌های VIP", "سفارش‌های من", "وضعیت اشتراک من"):
+            self.assertIn(label, body)
+        self.assertIn('"👁 مشاهده سریال‌ها": "view_series"', self.source)
+        self.assertIn('"🔢 انتخاب سریال‌های VIP": "vip_catalog"', self.source)
+
     def test_read_only_series_viewer_is_present_and_separate(self):
         node = next(n for n in self.tree.body
                     if isinstance(n, ast.FunctionDef) and n.name == "main_keyboard")

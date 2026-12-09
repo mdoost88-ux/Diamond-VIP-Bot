@@ -4725,6 +4725,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if section not in sections:
             await q.answer("بخش نامعتبر است.", show_alert=True)
             return
+        # Each admin section is a child of the Admin root. Keep Back pointed
+        # to that root even when the section is opened from an older inline page.
+        context.user_data["nav_history"] = ["home", "admin"]
+        context.user_data["current_page"] = f"admin_section_{section}"
         title, entries = sections[section]
         allowed_entries = [(label, dest) for label, dest in entries if admin_can_callback(uid, dest)]
         page_size = 4

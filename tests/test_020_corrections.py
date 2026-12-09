@@ -193,7 +193,8 @@ class AdminCorrectionWiringTests(unittest.TestCase):
         self.assertIn("history_page_", self.source)
         self.assertIn("vip_history_page_", self.source)
         for table in ("orders", "payment_receipts", "vip_subscription_periods",
-                      "vip_period_selections", "delivery_attempts", "delivery_acknowledgements"):
+                      "vip_period_selections", "delivery_attempts", "vip_episode_deliveries",
+                      "vip_deliveries", "delivery_acknowledgements"):
             self.assertIn(table, self.source)
 
     def test_vip_catalog_requires_explicit_ongoing_status(self):

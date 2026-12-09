@@ -139,6 +139,13 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn("set_series_ongoing(int(parent_for_status[\"id\"]))", delivery)
         self.assertIn('parent_status == "ongoing"', delivery)
 
+    def test_admin_authorization_is_primary_owner_only(self):
+        start = self.source.index("def is_admin(")
+        end = self.source.index("\\ndef ", start + 10)
+        body = self.source[start:end]
+        self.assertIn("int(user_id) == int(ADMIN_ID)", body)
+        self.assertNotIn("admin_role_for(user_id) is not None", body)
+
     def test_admin_panel_remains_owner_only(self):
         node = next(n for n in self.tree.body
                     if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "callbacks")

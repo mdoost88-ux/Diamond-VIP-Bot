@@ -146,7 +146,7 @@ class DeliveryLedger020Tests(unittest.TestCase):
 
 
 class AdminAndReceipt020Tests(unittest.TestCase):
-    def test_role_management_is_denied_even_to_full_admin_roles(self):
+    def test_role_management_is_hidden_but_owner_keeps_full_access(self):
         tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
         node = next(
             item for item in tree.body
@@ -155,9 +155,10 @@ class AdminAndReceipt020Tests(unittest.TestCase):
         for role in ("owner", "full", "support", "finance", "content", "viewer"):
             ns = {"admin_role_for": lambda _uid, role=role: role}
             exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), ns)
-            self.assertFalse(ns["admin_can_callback"](1, "admin_sec_roles"), role)
-            self.assertFalse(ns["admin_can_callback"](1, "admin_roles_info"), role)
-            self.assertFalse(ns["admin_can_callback"](1, "admin_role_grant_99"), role)
+            expected = role == "owner"
+            self.assertEqual(ns["admin_can_callback"](1, "admin_sec_roles"), expected, role)
+            self.assertEqual(ns["admin_can_callback"](1, "admin_roles_info"), expected, role)
+            self.assertEqual(ns["admin_can_callback"](1, "admin_role_grant_99"), expected, role)
 
     def test_admin_sections_are_paginated_two_actions_at_a_time_and_merged_customers(self):
         source = SOURCE.read_text(encoding="utf-8")

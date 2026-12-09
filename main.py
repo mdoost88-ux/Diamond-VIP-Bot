@@ -8090,12 +8090,42 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 # The per-episode ledger retains the failed/unknown delivery
                 # state for a safe retry without changing the approved order.
                 log.exception("Purchased media delivery failed after payment approval")
+                try:
+                    await context.bot.send_message(
+                        ADMIN_ID,
+                        f"📊 گزارش تأیید خرید #{oid}\\nنوع خرید: خرید تکی سریال\\n"
+                        f"مشتری: {order['user_id']}\\nمبلغ: {money(order['amount'])}\\n"
+                        f"سریال: {p['name']}\\nوضعیت پرداخت: تأییدشده\\n"
+                        "وضعیت تحویل: با خطا روبه‌رو شد؛ در صف ارسال ناموفق ثبت شد."
+                    )
+                except Exception:
+                    log.exception("Could not send approved purchase failure report to admin order_id=%s", oid)
                 await q.message.reply_text(
                     "✅ پرداخت و خرید تأیید شد و وضعیت مالی سفارش محفوظ ماند. "
                     "تحویل محتوا با خطا روبه‌رو شد؛ وضعیت هر قسمت در صف ارسال‌های ناموفق ثبت می‌شود "
                     "و می‌توان آن را جداگانه پیگیری کرد."
                 )
                 return
+        order_kind = (f"اشتراک VIP ({abs(int(order['product_id']))} ماه)"
+                      if int(order["product_id"] or 0) < 0 else "خرید تکی سریال")
+        if int(order["product_id"] or 0) < 0:
+            item_label = f"اعتبار تا {format_jalali_date(end_date)}"
+        else:
+            item_label = p["name"]
+        try:
+            await context.bot.send_message(
+                ADMIN_ID,
+                f"📊 گزارش تأیید خرید #{oid}\\n"
+                f"نوع خرید: {order_kind}\\n"
+                f"مشتری: {order['user_id']}\\n"
+                f"مبلغ: {money(order['amount'])}\\n"
+                f"مورد خرید: {item_label}\\n"
+                f"وضعیت پرداخت: تأییدشده\\n"
+                f"تاریخ: {format_jalali_datetime(order['created'])}"
+                f"{admin_delivery_warning}"
+            )
+        except Exception:
+            log.exception("Could not send approved purchase report to admin order_id=%s", oid)
         await raw_q.message.reply_text(
             f"✅ رسید سفارش {oid} تأیید شد و وضعیت مالی ثبت شد.{admin_delivery_warning}"
         )
@@ -8133,7 +8163,29 @@ async def receipt(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.pop("waiting_receipt", None)
     buttons = [[InlineKeyboardButton("✅ تأیید", callback_data=f"approve_{oid}"),
                 InlineKeyboardButton("❌ رد", callback_data=f"reject_{oid}")]]
-    caption = f"🧾 رسید سفارش {oid}\nمشتری: {order['user_id']}\nمبلغ: {money(order['amount'])}"
+    buyer = update.effective_user
+    buyer_label = (buyer.full_name or "بدون نام") if buyer else "نامشخص"
+    buyer_username = (f"@{buyer.username}" if buyer and buyer.username else "ندارد")
+    if int(order["product_id"] or 0) < 0:
+        order_kind = f"اشتراک VIP — {abs(int(order['product_id']))} ماه"
+        order_item = "پلن اشتراک VIP"
+    else:
+        order_kind = "خرید تکی سریال"
+        purchased_series = db.execute(
+            "SELECT name FROM products WHERE id=? AND category='series'",
+            (int(order["product_id"]),)
+        ).fetchone()
+        order_item = purchased_series["name"] if purchased_series else f"شناسه سریال {order['product_id']}"
+    caption = (
+        f"🧾 گزارش سفارش و رسید #{oid}\\n"
+        f"نوع خرید: {order_kind}\\n"
+        f"مورد خرید: {order_item}\\n"
+        f"مشتری: {buyer_label} ({buyer_username})\\n"
+        f"شناسه مشتری: {order['user_id']}\\n"
+        f"مبلغ: {money(order['amount'])}\\n"
+        f"زمان ثبت: {format_jalali_datetime(order['created'])}\\n"
+        "وضعیت: در انتظار بررسی"
+    )
     if file_type == "photo":
         await context.bot.send_photo(ADMIN_ID, file_id, caption=caption)
     else:

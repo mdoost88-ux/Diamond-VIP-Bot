@@ -4512,7 +4512,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         elif current_page.startswith(("archive_open_", "archive_preview_", "archive_editname_",
                                       "archive_editnumber_", "archive_editprice_", "archive_replace_",
                                       "archive_dups_", "series_finish_", "series_reopen_")):
-            back_anchor_prefixes = ("archive_series", "manage_products", "manage_inactive", "manage_delete")
+            back_anchor_prefixes = (
+                "archive_series", "manage_products", "manage_inactive", "manage_delete",
+                "series_upload_review", "series_status_review",
+            )
         elif current_page.startswith(("vip_edit_", "vip_setprice_")):
             back_anchor_prefixes = ("prices",)
         elif current_page.startswith("vip_toggle_"):

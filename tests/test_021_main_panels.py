@@ -39,6 +39,23 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn("خرید اشتراک VIP", body)
         self.assertNotIn("پنل مدیریت", body)
 
+    def test_read_only_series_viewer_is_present_and_separate(self):
+        node = next(n for n in self.tree.body
+                    if isinstance(n, ast.FunctionDef) and n.name == "main_keyboard")
+        body = ast.get_source_segment(self.source, node)
+        self.assertIn('callback_data="view_series"', body)
+        self.assertIn("مشاهده سریال‌ها", body)
+
+        catalog = next(n for n in self.tree.body
+                       if isinstance(n, ast.AsyncFunctionDef) and n.name == "show_catalog")
+        catalog_body = ast.get_source_segment(self.source, catalog)
+        self.assertIn('category == "view_series"', catalog_body)
+        self.assertIn('category == "view_episode"', catalog_body)
+        self.assertIn("page_size = 40", catalog_body)
+        self.assertIn('callback_data=f"product_{int(row[\'id\'])}"', catalog_body)
+        self.assertIn("has_purchase_access(uid, parent) or has_vip_access(uid, parent)", catalog_body)
+        self.assertIn("view_episode_page_", self.source)
+
     def test_admin_panel_remains_owner_only(self):
         node = next(n for n in self.tree.body
                     if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "callbacks")

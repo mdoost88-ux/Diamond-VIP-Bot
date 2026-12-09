@@ -297,6 +297,16 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('and not is_pagination', body)
         self.assertIn('"vip_migration_review_user_"', body)
 
+    def test_new_series_wizard_back_returns_to_its_entry_menu(self):
+        callbacks = next(n for n in self.tree.body
+                         if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
+        body = ast.get_source_segment(self.source, callbacks)
+        for route in ("series_name_prompt", "series_episode_count_prompt",
+                      "series_price_choice", "series_price_manual"):
+            self.assertIn(f'"{route}"', body)
+        self.assertIn('back_anchor_prefixes = ("add_series_new", "add_series")', body)
+        self.assertIn('("add_series_new", ("series_name_prompt", "series_episode_count_prompt", "series_price_choice", "series_price_manual"))', body)
+
     def test_back_jumps_to_workflow_heading_from_deep_pages(self):
         callbacks = next(n for n in self.tree.body
                          if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")

@@ -875,10 +875,9 @@ def admin_can_callback(user_id, action):
                                       "vip_plan_toggle_", "admin_section_page_finance_", "admin_section_page_reports_")))
     if role == "content":
         return (action in ("archive_series", "manage_products", "manage_inactive", "manage_delete",
-                           "add_series", "add_episode", "product_prices", "admin_sec_series",
-                           "admin_sec_settings", "admin_settings_info")
+                           "add_series", "add_episode", "product_prices", "admin_sec_series")
                 or action.startswith(("archive_", "episode_", "series_", "deactivate_", "activate_", "delete_",
-                                      "admin_section_page_series_", "admin_section_page_settings_")))
+                                      "admin_section_page_series_")))
     return False
 
 
@@ -1335,14 +1334,14 @@ async def dispatch_bottom_action(update, context, action):
 
 
 def admin_keyboard():
-    """Six-section admin home; customer/buyer entries are unified."""
+    """Admin home; each operational area has its own section."""
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("👥 مشتریان", callback_data="admin_sec_customers"),
          InlineKeyboardButton("💰 امور مالی", callback_data="admin_sec_finance")],
         [InlineKeyboardButton("🎬 سریال‌ها و قسمت‌ها", callback_data="admin_sec_series"),
          InlineKeyboardButton("📨 کنترل ارسال", callback_data="admin_sec_delivery")],
         [InlineKeyboardButton("📊 گزارش‌ها", callback_data="admin_sec_reports"),
-         InlineKeyboardButton("⚙️ تنظیمات", callback_data="admin_sec_settings")],
+         InlineKeyboardButton("🛟 پشتیبان‌گیری", callback_data="admin_sec_maintenance")],
         [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")]
     ])
 
@@ -4721,11 +4720,9 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 ("📈 داشبورد", "dashboard"),
                 ("📚 گزارش سریال‌ها", "catalog_report"),
             ]),
-            "settings": ("⚙️ تنظیمات عمومی ربات", [
-                ("🗃 تنظیمات و مدیریت آرشیو", "archive_series"),
-                ("🛟 پشتیبان‌گیری", "admin_backup"),
-                ("♻️ بازیابی پشتیبان", "admin_restore_prompt"),
-                ("ℹ️ وضعیت تنظیمات عمومی", "admin_settings_info"),
+            "maintenance": ("🛟 پشتیبان‌گیری و نگهداری", [
+                ("🛟 ایجاد نسخه پشتیبان", "admin_backup"),
+                ("♻️ بازیابی نسخه پشتیبان", "admin_restore_prompt"),
             ]),
         }
         if section not in sections:

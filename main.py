@@ -2709,6 +2709,92 @@ async def resend_vip_content(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await update.callback_query.message.reply_text("ارسال لینک مجدد فعلاً ناموفق بود؛ کمی بعد دوباره تلاش کنید.")
 
 
+async def render_customer_history(message, user_id, offset=0):
+    """Render a complete, paginated timeline from the canonical customer ledgers."""
+    uid = int(user_id)
+    page_size = 12
+    event_sql = """
+        SELECT event_at,event_kind,item_id,status,detail,amount FROM (
+            SELECT o.created AS event_at,'سفارش' AS event_kind,o.id AS item_id,
+                   o.status AS status,
+                   CASE WHEN o.product_id<0
+                        THEN 'اشتراک VIP ' || ABS(o.product_id) || ' ماه'
+                        ELSE COALESCE(p.name,'سریال حذف‌شده') END AS detail,
+                   o.amount AS amount
+            FROM orders o LEFT JOIN products p ON p.id=o.product_id WHERE o.user_id=?
+            UNION ALL
+            SELECT r.created,'رسید',r.id,r.status,
+                   COALESCE(r.receipt_type,'نوع نامشخص') || ' | سفارش #' || r.order_id,
+                   r.amount
+            FROM payment_receipts r WHERE r.user_id=?
+            UNION ALL
+            SELECT v.created_at,'دوره VIP',v.id,'ثبت‌شده',
+                   v.start_date || ' تا ' || v.end_date || ' | سهمیه ' || v.quota_total,
+                   NULL
+            FROM vip_subscription_periods v WHERE v.user_id=?
+            UNION ALL
+            SELECT x.selected_at,'انتخاب VIP',x.id,'قطعی',
+                   COALESCE(p.name,'سریال حذف‌شده') || ' | دوره #' || x.period_id,
+                   NULL
+            FROM vip_period_selections x LEFT JOIN products p ON p.id=x.series_id WHERE x.user_id=?
+            UNION ALL
+            SELECT d.attempted_at,'تلاش تحویل',d.id,d.status,
+                   COALESCE(p.name,'قسمت حذف‌شده') || ' | ' || d.access_type || ' | ' ||
+                   d.event_type || ' | ' || COALESCE(d.error_text,''),
+                   NULL
+            FROM delivery_attempts d LEFT JOIN products p ON p.id=d.product_id WHERE d.user_id=?
+            UNION ALL
+            SELECT a.acknowledged_at,'تأیید دریافت',a.id,'تأیید مشتری',
+                   COALESCE(p.name,'قسمت حذف‌شده') || ' | پیام #' || a.message_id,
+                   NULL
+            FROM delivery_acknowledgements a LEFT JOIN products p ON p.id=a.product_id WHERE a.user_id=?
+            UNION ALL
+            SELECT l.created,'رویداد مدیریتی',l.id,l.action,COALESCE(l.details,''),
+                   NULL
+            FROM admin_logs l WHERE l.details LIKE ?
+        ) AS customer_events
+    """
+    params = (uid, uid, uid, uid, uid, uid, f"%user={uid}%")
+    total = int(db.execute("SELECT COUNT(*) FROM (" + event_sql + ")", params).fetchone()[0])
+    rows = db.execute(
+        event_sql + " ORDER BY event_at DESC,item_id DESC LIMIT ? OFFSET ?",
+        (*params, page_size, max(0, int(offset)))
+    ).fetchall()
+    page = max(1, max(0, int(offset)) // page_size + 1)
+    pages = max(1, (total + page_size - 1) // page_size)
+    lines = [
+        f"📚 تاریخچه کامل مشتری {uid}",
+        f"صفحه {page} از {pages} | مجموع رویدادها: {total}",
+        "ترتیب: جدیدترین رویداد در ابتدا",
+        ""
+    ]
+    for row in rows:
+        amount = f" | مبلغ: {money(row['amount'])}" if row["amount"] is not None else ""
+        detail = " ".join(str(row["detail"] or "").split())
+        lines.append(
+            f"{format_jalali_datetime(row['event_at'])} | {row['event_kind']} #{row['item_id']} | "
+            f"{row['status']}{amount}\n{detail[:220]}"
+        )
+    if not rows:
+        lines.append("برای این مشتری رویدادی در دفترهای ثبت‌شده پیدا نشد.")
+    buttons = []
+    nav = []
+    if offset > 0:
+        nav.append(InlineKeyboardButton("⬅️ صفحه قبل", callback_data=f"customer_history_{uid}_{max(0, offset-page_size)}"))
+    if offset + page_size < total:
+        nav.append(InlineKeyboardButton("صفحه بعد ➡️", callback_data=f"customer_history_{uid}_{offset+page_size}"))
+    if nav:
+        buttons.append(nav)
+    buttons.append([InlineKeyboardButton("🔎 بازگشت به جست‌وجوی مشتری", callback_data="customer_lookup")])
+    buttons.append([InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")])
+    text_value = "\n".join(lines)
+    try:
+        await message.edit_text(text_value, reply_markup=TelegramInlineKeyboardMarkup(buttons))
+    except Exception as exc:
+        if "message is not modified" not in str(exc).lower():
+            await message.reply_text(text_value, reply_markup=TelegramInlineKeyboardMarkup(buttons))
+
+
 async def show_failed_deliveries(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update.effective_user.id):
         return
@@ -4028,7 +4114,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "episode_renumber_series_", "episode_renumber_pick_", "teaser_build_", "choose_series_",
         "episode_page_", "orders_page_", "receipt_page_",
         "seriesprice_", "pickprice_", "bulkprice_",
-        "episode_batch_count_", "episode_batch_resume_",
+        "episode_batch_count_", "episode_batch_resume_", "customer_history_",
     )
     nav_actions = {
         "home", "series", "movies", "vip", "my_subscription",
@@ -6566,6 +6652,19 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await render_pending_orders(raw_q.message, offset=0, edit=True)
         return
 
+    if action.startswith("customer_history_"):
+        if not is_admin(uid):
+            return
+        try:
+            _, _, target_text, offset_text = action.split("_", 3)
+            target_uid = int(target_text)
+            offset = max(0, int(offset_text))
+        except (TypeError, ValueError):
+            await q.answer("درخواست تاریخچه نامعتبر است.", show_alert=True)
+            return
+        await render_customer_history(q.message, target_uid, offset)
+        return
+
     if action == "customers":
         if not is_admin(uid):
             return
@@ -7511,7 +7610,14 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             lines.append("رویداد مدیریتی صریحاً مرتبطی در لاگ‌ها پیدا نشد.")
         report = "\n".join(lines)
         for start in range(0, len(report), 3500):
-            await update.message.reply_text(report[start:start+3500], reply_markup=persistent_admin_keyboard("admin") if start+3500 >= len(report) else None)
+            is_last_chunk = start + 3500 >= len(report)
+            markup = (TelegramInlineKeyboardMarkup([[
+                InlineKeyboardButton("📚 مشاهده تاریخچه کامل و صفحه‌بندی‌شده", callback_data=f"customer_history_{target_uid}_0")
+            ]]) if is_last_chunk else None)
+            await update.message.reply_text(
+                report[start:start+3500],
+                reply_markup=markup
+            )
         return
 
     if state == "archive_search":

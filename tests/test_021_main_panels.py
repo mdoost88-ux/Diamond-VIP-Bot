@@ -179,5 +179,30 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn("if not is_admin(uid):", body)
 
 
+    def test_admin_root_menu_is_compact_two_column_layout(self):
+        node = next(n for n in self.tree.body
+                    if isinstance(n, ast.FunctionDef) and n.name == "admin_keyboard")
+        body = ast.get_source_segment(self.source, node)
+        self.assertIn('callback_data="admin_sec_customers"', body)
+        self.assertIn('callback_data="admin_sec_finance"', body)
+        self.assertIn('callback_data="admin_sec_series"', body)
+        self.assertIn('callback_data="admin_sec_delivery"', body)
+        self.assertIn('callback_data="admin_sec_reports"', body)
+        self.assertIn('callback_data="admin_sec_settings"', body)
+        self.assertEqual(body.count("InlineKeyboardButton("), 7)
+        self.assertNotIn("مدیریت مشتریان", body)
+        self.assertNotIn("گزارش‌های مدیریتی", body)
+
+    def test_series_catalog_menus_use_two_columns_to_reduce_height(self):
+        self.assertEqual(self.source.count(
+            "buttons = [series_buttons[i:i + 2] for i in range(0, len(series_buttons), 2)]"
+        ), 2)
+        node = next(n for n in self.tree.body
+                    if isinstance(n, ast.FunctionDef) and n.name == "persistent_main_keyboard")
+        body = ast.get_source_segment(self.source, node)
+        self.assertIn("resize_keyboard=True", body)
+        self.assertIn('KeyboardButton("🛒 خرید تکی سریال"), KeyboardButton("👁 مشاهده سریال‌ها")', body)
+
+
 if __name__ == "__main__":
     unittest.main()

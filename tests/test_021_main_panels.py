@@ -297,6 +297,15 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('if back_anchor:', body)
         self.assertIn('del history_stack[anchor_index:]', body)
 
+    def test_series_status_actions_keep_their_review_list_as_back_target(self):
+        callbacks = next(n for n in self.tree.body
+                         if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
+        body = ast.get_source_segment(self.source, callbacks)
+        start = body.index('elif current_page.startswith(("archive_open_"')
+        end = body.index('elif current_page.startswith(("vip_edit_"', start)
+        archive_back = body[start:end]
+        self.assertIn('"series_upload_review", "series_status_review"', archive_back)
+
     def test_back_fallback_infers_workflow_heading_before_admin_section(self):
         callbacks = next(n for n in self.tree.body
                          if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")

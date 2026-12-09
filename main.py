@@ -934,7 +934,6 @@ def main_keyboard(admin=False):
         [InlineKeyboardButton("👁 مشاهده سریال‌ها", callback_data="view_series")],
         [InlineKeyboardButton("💎 خرید اشتراک VIP", callback_data="vip")],
         [InlineKeyboardButton("🔢 انتخاب سریال‌های VIP", callback_data="vip_catalog")],
-        [InlineKeyboardButton("👁 مشاهده سریال‌ها", callback_data="view_series")],
         [InlineKeyboardButton("📦 سفارش‌های من", callback_data="history")],
         [InlineKeyboardButton("📅 وضعیت اشتراک من", callback_data="my_subscription")],
         [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")],

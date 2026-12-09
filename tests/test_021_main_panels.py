@@ -638,7 +638,7 @@ class MainPanelNavigationTests(unittest.TestCase):
         end = self.source.index("\n\ndef queue_vip_series_entry(", start)
         body = self.source[start:end]
         self.assertIn("create_delivery_round(", body)
-        self.assertIn("round_id=round_id", body)
+        self.assertIn('callback_data=f"download_all_{int(series_id)}_{index}_{round_id}"', body)
         self.assertIn("finalize_delivery_round(", body)
         self.assertIn('callback_data=f"download_all_{int(series_id)}_{end_index}_{round_id}"', body)
         self.assertNotIn("delivery_ack_", body)

@@ -699,5 +699,17 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn("status_message.edit_text", body)
 
 
+    def test_admin_delivery_tracking_pages_list_recent_rounds_by_customer(self):
+        callbacks = next(n for n in self.tree.body
+                         if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
+        body = ast.get_source_segment(self.source, callbacks)
+        start = body.index('if action in ("delivery_report_purchase", "delivery_report_vip"):')
+        end = body.index('if action == "catalog_report":', start)
+        report = body[start:end]
+        for value in ("delivery_rounds", "series_name", "customer_name", "username",
+                      "sent_count", "expected_count", "آخرین نوبت‌های تحویل"):
+            self.assertIn(value, report)
+
+
 if __name__ == "__main__":
     unittest.main()

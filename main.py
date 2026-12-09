@@ -1,5 +1,6 @@
 import os
 import asyncio
+import io
 import sqlite3
 import logging
 import secrets
@@ -9,7 +10,7 @@ import sys
 import unicodedata
 from datetime import datetime, timedelta, timezone
 
-from telegram import (Update, Bot, InlineKeyboardButton, InlineKeyboardMarkup as TelegramInlineKeyboardMarkup,
+from telegram import (Update, Bot, InputFile, InlineKeyboardButton, InlineKeyboardMarkup as TelegramInlineKeyboardMarkup,
                       ReplyKeyboardMarkup, KeyboardButton)
 from telegram.ext import (
     Application, CommandHandler, CallbackQueryHandler,
@@ -5835,9 +5836,9 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 caption = f"🎬 پیش‌نمایش مدیریتی\n{series_name}\n{p['name']}"
                 try:
                     if p["file_type"] == "document":
-                        # Try Telegram's video endpoint first so video documents can play inline.
-                        # If Telegram rejects this file_id as the wrong media type, preserve
-                        # access by sending the original document instead.
+                        # Telegram file_ids are media-type specific. If this MP4 was
+                        # originally uploaded as a document, download and re-upload it
+                        # through send_video so the admin gets an inline player.
                         try:
                             await context.bot.send_video(
                                 chat_id=uid, video=p["file_id"], caption=caption,
@@ -5846,15 +5847,30 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         except Exception as media_error:
                             if media_error.__class__.__name__ != "BadRequest":
                                 raise
-                            log.info("Telegram rejected document file_id as video; falling back to document episode=%s", pid)
-                            await context.bot.send_document(
-                                chat_id=uid, document=p["file_id"], caption=caption,
-                                protect_content=False
-                            )
-                            await q.answer(
-                                "این فایل در تلگرام به‌صورت سند ذخیره شده و پخش مستقیم آن پذیرفته نشد؛ نسخه اصلی ارسال شد.",
-                                show_alert=True
-                            )
+                            log.info("Document file_id rejected as video; attempting video re-upload episode=%s", pid)
+                            video_buffer = io.BytesIO()
+                            try:
+                                telegram_file = await context.bot.get_file(p["file_id"])
+                                await telegram_file.download_to_memory(out=video_buffer)
+                                video_buffer.seek(0)
+                                filename = str(p["file_name"] or f"episode_{pid}.mp4")
+                                await context.bot.send_video(
+                                    chat_id=uid,
+                                    video=InputFile(video_buffer, filename=filename),
+                                    caption=caption,
+                                    supports_streaming=True,
+                                    protect_content=False
+                                )
+                            except Exception:
+                                log.exception("Could not re-upload archived document as inline video episode=%s", pid)
+                                await context.bot.send_document(
+                                    chat_id=uid, document=p["file_id"], caption=caption,
+                                    protect_content=False
+                                )
+                                await q.answer(
+                                    "تلگرام این فایل را به‌صورت ویدئوی قابل پخش نپذیرفت؛ فایل اصلی برای حفظ دسترسی ارسال شد.",
+                                    show_alert=True
+                                )
                     else:
                         await context.bot.send_video(
                             chat_id=uid, video=p["file_id"], caption=caption,

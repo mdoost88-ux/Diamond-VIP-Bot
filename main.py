@@ -2470,16 +2470,8 @@ async def deliver_catalog_to_vip(context, user_id):
 
 async def notify_purchased_series_episode(context, user_id, series, episode):
     """Notify a permanent series buyer with a fresh link to the updated episode library."""
-    prior_notice = db.execute(
-        "SELECT 1 FROM content_delivery_logs WHERE user_id=? AND product_id=? "
-        "AND access_type='purchase' AND event_type='new_episode_notice' LIMIT 1",
-        (int(user_id), int(episode["id"]))
-    ).fetchone()
-    # Upload handlers already send a plain notification pointing to the
-    # buyer's existing series controls. Only send a fresh deep link when that
-    # notification failed or no earlier notice exists; never duplicate it.
-    if prior_notice:
-        return "skipped"
+    # A prior text notice is not proof that the episode media was delivered.
+    # The shared per-episode ledger below prevents duplicate successful media sends.
     if not claim_episode_delivery(int(user_id), int(episode["id"])):
         return "skipped"
     try:

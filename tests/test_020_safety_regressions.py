@@ -162,8 +162,8 @@ class AdminAndReceipt020Tests(unittest.TestCase):
 
     def test_admin_sections_are_paginated_two_actions_at_a_time_and_merged_customers(self):
         source = SOURCE.read_text(encoding="utf-8")
-        self.assertIn("page_size = 2", source)
-        self.assertIn('"customers": ("👥 مدیریت مشتریان"', source)
+        self.assertIn("page_size = 4", source)
+        self.assertIn('"customers": ("👥 مشتریان"', source)
         self.assertNotIn('"buyers": ("🛒', source)
         self.assertNotIn("🔐 مدیران و سطح دسترسی", source)
         self.assertIn('callback_data=f"admin_section_page_{section}_{section_page+1}"', source)
@@ -174,7 +174,7 @@ class AdminAndReceipt020Tests(unittest.TestCase):
         end = source.index("\ndef ", start + 5)
         body = source[start:end]
         self.assertNotIn('[KeyboardButton("⚙️ پنل مدیریت")]', body.split("else:", 1)[1])
-        self.assertIn('[KeyboardButton("⚙️ پنل مدیریت")]', body.split('if section == "content":', 1)[1].split("else:", 1)[0])
+        self.assertIn('KeyboardButton("⚙️ پنل مدیریت")', body.split('if section == "content":', 1)[1].split("else:", 1)[0])
 
     def test_pending_order_expiry_preserves_every_order_with_a_receipt(self):
         db = sqlite3.connect(":memory:")

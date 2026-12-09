@@ -951,19 +951,13 @@ def home_menu_button_rows(admin=False):
 
 
 def persistent_home_keyboard(admin=False):
-    """Initial/home keyboard with separate single-purchase and VIP reports."""
-    rows = [
-        [KeyboardButton("📺 سریال‌ها")],
-        [KeyboardButton("👑 اشتراک VIP"), KeyboardButton("📅 اشتراک من")],
-        [KeyboardButton("🧾 گزارش خرید تکی سریال")],
-        [KeyboardButton("💎 گزارش اشتراک VIP")],
-    ]
+    """The root contains only the two distinct panels: users and the owner admin."""
+    rows = [[KeyboardButton("👤 پنل اصلی کاربران")]]
     if admin:
         rows.append([KeyboardButton("⚙️ پنل مدیریت")])
-    rows = _dedupe_navigation_rows(rows)
     return ReplyKeyboardMarkup(rows, resize_keyboard=True, is_persistent=True,
                                one_time_keyboard=False,
-                               input_field_placeholder="یک بخش را انتخاب کنید...")
+                               input_field_placeholder="یک پنل را انتخاب کنید...")
 
 
 def persistent_main_keyboard(admin=False):
@@ -1085,6 +1079,7 @@ async def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYP
     text = (update.message.text or "").strip()
     main_routes = {
         "🔙 بازگشت": "back",
+        "👤 پنل اصلی کاربران": "user_panel",
         "📺 سریال‌ها": "series",
         "👑 اشتراک VIP": "vip", "📅 اشتراک من": "my_subscription",
         "🧾 گزارش خرید تکی سریال": "history", "🧾 سوابق خرید": "history",
@@ -1222,7 +1217,7 @@ async def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYP
         return
     # A navigation tap must never be consumed as the answer to an unfinished
     # price/name/ID prompt. Preserve nav_history/current_page/bottom_menu.
-    if action in ("back", "home", "admin", "series", "vip", "my_subscription",
+    if action in ("back", "home", "admin", "user_panel", "series", "vip", "my_subscription",
                   "history", "archive_series", "archive_admin", "archive_search", "manage_products",
                   "manage_inactive", "manage_delete", "manage_subscriptions",
                   "add_series", "add_episode", "manualsub", "prices", "product_prices",
@@ -4487,6 +4482,16 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else:
             await q.message.reply_text("برای جابه‌جایی بین بخش‌ها از دکمه‌های پایین استفاده کنید.",
                                        reply_markup=persistent_main_keyboard(is_admin(uid)))
+
+    if action == "user_panel":
+        context.user_data["nav_history"] = ["home"]
+        context.user_data["current_page"] = "user_panel"
+        context.user_data["bottom_menu"] = "users"
+        await q.edit_message_text(
+            "👤 پنل اصلی کاربران\n\nبخش موردنظر را انتخاب کنید:",
+            reply_markup=main_keyboard(False),
+        )
+        return
 
     if action == "admin":
         if not is_admin(uid):

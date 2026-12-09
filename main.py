@@ -8053,12 +8053,38 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"• {delivery_status_labels.get(row['status'], row['status'])}: {row['total']}"
             for row in status_rows
         ) or "• هنوز تلاشی ثبت نشده است."
+        recent_rounds = db.execute(
+            """SELECT r.id,r.user_id,r.series_id,r.status,r.expected_count,
+                      r.sent_count,r.failed_count,s.name AS series_name,
+                      u.username,
+                      TRIM(COALESCE(u.first_name,'') || ' ' || COALESCE(u.last_name,'')) AS customer_name
+               FROM delivery_rounds r
+               LEFT JOIN products s ON s.id=r.series_id
+               LEFT JOIN users u ON u.id=r.user_id
+               WHERE r.access_type=?
+               ORDER BY r.id DESC LIMIT 10""",
+            (access_type,)
+        ).fetchall()
+        round_status_labels = {
+            "sending": "در حال ارسال",
+            "incomplete": "ناقص/نیازمند پیگیری",
+            "awaiting_ack": "منتظر تأیید خریدار",
+            "acknowledged": "دریافت کامل تأیید شد",
+        }
+        recent_round_text = "\n".join(
+            f"• نوبت #{int(row['id'])} | {row['customer_name'] or 'بدون نام'} "
+            f"(@{row['username'] or 'ندارد'}) | {row['series_name'] or 'سریال حذف‌شده'} | "
+            f"{int(row['sent_count'] or 0)}/{int(row['expected_count'] or 0)} ارسال | "
+            f"{round_status_labels.get(row['status'], row['status'])}"
+            for row in recent_rounds
+        ) or "• هنوز نوبت تحویلی ثبت نشده است."
         await q.edit_message_text(
             clean_user_message_text(
                 f"گزارش تحویل — {label}\n"
                 f"مجموع تلاش‌ها: {total_attempts}\nارسال موفق ثبت‌شده: {sent_attempts}\n"
                 f"ناموفق: {failed_attempts}\nمشتریان دارای سابقه ارسال: {customer_count}\n"
                 f"تأیید دریافت ثبت‌شده: {confirmed_count}\n\nوضعیت‌ها:\n{status_text}"
+                f"\n\nآخرین نوبت‌های تحویل:\n{recent_round_text}"
             ),
             reply_markup=persistent_admin_keyboard("admin")
         )

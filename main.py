@@ -1687,6 +1687,42 @@ def log_content_delivery(user_id, product_id, access_type, event_type):
 
 
 
+def get_series_delivery_summary(user_id, series_id):
+    """Count per-episode delivery outcomes without treating a send as customer confirmation."""
+    uid, sid = int(user_id), int(series_id)
+    rows = db.execute(
+        "SELECT e.id,COALESCE(d.status,'') AS ledger_status,"
+        "EXISTS(SELECT 1 FROM delivery_attempts a WHERE a.user_id=? AND a.product_id=e.id "
+        "AND a.status IN ('sent','confirmed')) AS historical_sent,"
+        "EXISTS(SELECT 1 FROM content_delivery_messages m WHERE m.user_id=? AND m.product_id=e.id "
+        "AND m.deleted_at IS NULL) AS message_sent,"
+        "EXISTS(SELECT 1 FROM delivery_attempts a WHERE a.user_id=? AND a.product_id=e.id "
+        "AND a.status='failed') AS historical_failed "
+        "FROM products e LEFT JOIN vip_episode_deliveries d "
+        "ON d.user_id=? AND d.episode_id=e.id "
+        "WHERE e.parent_id=? AND e.category='episode' AND e.active=1 "
+        "AND e.deleted_at IS NULL AND e.file_id IS NOT NULL",
+        (uid, uid, uid, uid, sid)
+    ).fetchall()
+    result = {"total": len(rows), "sent": 0, "failed": 0, "pending": 0, "unknown": 0}
+    for row in rows:
+        status = str(row["ledger_status"] or "")
+        if status == "sent" or row["historical_sent"] or row["message_sent"]:
+            result["sent"] += 1
+        elif status == "unknown" or status == "sending":
+            result["unknown"] += 1
+        elif status == "failed" or row["historical_failed"]:
+            result["failed"] += 1
+        elif status == "pending":
+            result["pending"] += 1
+    result["remaining"] = max(0, result["total"] - result["sent"])
+    result["unattempted"] = max(
+        0, result["total"] - result["sent"] - result["failed"] -
+        result["pending"] - result["unknown"]
+    )
+    return result
+
+
 def claim_episode_delivery(user_id, episode_id):
     """Atomically claim one user/episode across VIP and permanent-purchase paths."""
     uid, eid = int(user_id), int(episode_id)

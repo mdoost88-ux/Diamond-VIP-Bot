@@ -2803,13 +2803,13 @@ async def render_customer_history(message, user_id, offset=0):
                    NULL
             FROM delivery_attempts d LEFT JOIN products p ON p.id=d.product_id WHERE d.user_id=?
             UNION ALL
-            SELECT d.last_attempt_at,'وضعیت فعلی تحویل قسمت',d.episode_id,d.status,
+            SELECT COALESCE(d.last_attempt_at,d.created_at),'وضعیت فعلی تحویل قسمت',d.episode_id,d.status,
                    COALESCE(p.name,'قسمت حذف‌شده') || ' | سریال #' || COALESCE(p.parent_id,0) ||
                    ' | ' || COALESCE(d.error,''),
                    NULL
             FROM vip_episode_deliveries d LEFT JOIN products p ON p.id=d.episode_id WHERE d.user_id=?
             UNION ALL
-            SELECT d.last_attempt_at,'وضعیت دسترسی سریال VIP',d.product_id,d.status,
+            SELECT COALESCE(d.last_attempt_at,d.sent_at,d.created_at),'وضعیت دسترسی سریال VIP',d.product_id,d.status,
                    COALESCE(p.name,'سریال حذف‌شده') || ' | ' || COALESCE(d.error,''),
                    NULL
             FROM vip_deliveries d LEFT JOIN products p ON p.id=d.product_id WHERE d.user_id=?

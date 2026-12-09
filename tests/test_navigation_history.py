@@ -161,7 +161,7 @@ class VipMultiSeriesCatalogTests(unittest.TestCase):
         self.assertIn("FROM vip_series_selections", source)
         self.assertIn('mark = "🟨【↻】"', source)
         self.assertIn("قبلاً در اشتراک قبلی انتخاب شده", source)
-        self.assertIn("با انتخاب دوباره، یک سهمیه از اشتراک فعلی مصرف می‌شود", source)
+        self.assertIn("انتخاب دوباره سریالی از اشتراک قبلی نیز یک سهمیه از اشتراک فعلی مصرف می‌کند", source)
 
     def test_customer_selection_and_admin_plan_toggle_use_distinct_callback_prefixes(self):
         source = SOURCE.read_text(encoding="utf-8")

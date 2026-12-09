@@ -2198,14 +2198,16 @@ async def show_vip_series_choices(bot, user_id, message=None, notice=None, user_
         else:
             await bot.send_message(user_id, "اشتراک VIP شما فعال نیست.")
         return
-    # Only explicitly classified ongoing series are eligible for a new VIP selection.
-    # Completed and legacy-unclassified titles remain out of the customer catalog
-    # until an administrator reviews/classifies them.
+    # Previously completed archive series and currently/previously ongoing
+    # series are eligible. A series that was unfinished when VIP began must
+    # deliver its available episodes from episode one; later episodes are added
+    # through the existing per-episode VIP delivery ledger.
     rows = db.execute(
         "SELECT p.id,p.name FROM products p "
-        "JOIN series_status st ON st.series_id=p.id AND st.status='ongoing' "
+        "LEFT JOIN series_status st ON st.series_id=p.id "
+        "LEFT JOIN series_completion sc ON sc.series_id=p.id "
         "WHERE p.category='series' AND p.active=1 AND p.deleted_at IS NULL "
-        "AND NOT EXISTS (SELECT 1 FROM series_completion sc WHERE sc.series_id=p.id) "
+        "AND (st.status IN ('ongoing','completed') OR sc.series_id IS NOT NULL) "
         "ORDER BY p.name COLLATE NOCASE"
     ).fetchall()
     period = current_vip_period(user_id, now())
@@ -2505,25 +2507,23 @@ async def process_vip_delivery(context, user_id, product_id, allow_retry=True):
 
 
 async def deliver_catalog_to_vip(context, user_id):
-    """Show all series for quota selection and backfill only ongoing series.
-
-    Completed archive titles remain selection-only unless they were published
-    during this subscription. Any unfinished series already in progress when
-    the subscription starts is earned and delivered from episode one.
+    """Show eligible completed and unfinished series; deliver selected series
+    from episode one, with future episodes handled by the delivery ledger.
     """
     if not subscription_is_valid(user_id, now()):
         return 0, 0
     await show_vip_series_choices(context.bot, user_id)
-    ongoing = db.execute("""SELECT s.* FROM products s
-        JOIN series_status st ON st.series_id=s.id AND st.status='ongoing'
+    eligible_series = db.execute("""SELECT s.* FROM products s
+        LEFT JOIN series_status st ON st.series_id=s.id
+        LEFT JOIN series_completion c ON c.series_id=s.id
         WHERE s.category='series' AND s.active=1 AND s.deleted_at IS NULL
-          AND NOT EXISTS (SELECT 1 FROM series_completion c WHERE c.series_id=s.id)
+          AND (st.status IN ('ongoing','completed') OR c.series_id IS NOT NULL)
           AND EXISTS (SELECT 1 FROM products e WHERE e.parent_id=s.id
               AND e.category='episode' AND e.active=1 AND e.deleted_at IS NULL
               AND e.file_id IS NOT NULL)
         ORDER BY s.id""").fetchall()
     sent = failed = 0
-    for product in ongoing:
+    for product in eligible_series:
         if not subscription_is_valid(user_id, now()):
             break
         # Catalog reconciliation may deliver only series explicitly selected in this period.

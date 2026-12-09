@@ -210,6 +210,16 @@ class AdminAndReceipt020Tests(unittest.TestCase):
         self.assertIn('action in ("delivery_report_purchase", "delivery_report_vip")', source)
         self.assertIn('access_type = "purchase" if action == "delivery_report_purchase" else "vip"', source)
 
+    def test_restart_recovery_keeps_ambiguous_episode_sends_out_of_auto_retry_queue(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn("UPDATE vip_episode_deliveries SET status='unknown'", source)
+        self.assertNotIn("UPDATE vip_episode_deliveries SET status='failed',error=COALESCE(error,'ارسال در زمان توقف ربات ناتمام ماند')", source)
+        start = source.index("async def retry_all_failed(")
+        end = source.index("\n\ndef _jalali_to_gregorian", start)
+        retry_body = source[start:end]
+        self.assertIn("WHERE status IN ('pending','failed')", retry_body)
+        self.assertNotIn("status IN ('pending','failed','unknown')", retry_body)
+
 
 if __name__ == "__main__":
     unittest.main()

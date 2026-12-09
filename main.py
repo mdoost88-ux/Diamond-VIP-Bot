@@ -293,6 +293,34 @@ CREATE TABLE IF NOT EXISTS content_delivery_messages (
     deleted_at TEXT,
     delete_error TEXT
 );
+CREATE TABLE IF NOT EXISTS delivery_rounds (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    series_id INTEGER NOT NULL,
+    access_type TEXT NOT NULL CHECK(access_type IN ('purchase','vip')),
+    status TEXT NOT NULL DEFAULT 'sending',
+    expected_count INTEGER NOT NULL,
+    sent_count INTEGER NOT NULL DEFAULT 0,
+    failed_count INTEGER NOT NULL DEFAULT 0,
+    last_customer_message_id INTEGER,
+    admin_report_message_id INTEGER,
+    created_at TEXT NOT NULL,
+    completed_at TEXT,
+    acknowledged_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_delivery_rounds_user_series
+    ON delivery_rounds(user_id,series_id,created_at);
+CREATE TABLE IF NOT EXISTS delivery_round_episodes (
+    round_id INTEGER NOT NULL,
+    episode_id INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    customer_message_id INTEGER,
+    error_text TEXT,
+    PRIMARY KEY(round_id,episode_id),
+    FOREIGN KEY(round_id) REFERENCES delivery_rounds(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_delivery_round_episodes_status
+    ON delivery_round_episodes(round_id,status);
 CREATE TABLE IF NOT EXISTS delivery_acknowledgements (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  user_id INTEGER NOT NULL,
@@ -438,6 +466,22 @@ ensure_column("products", "episode_number", "INTEGER")
 ensure_column("products", "file_unique_id", "TEXT")
 ensure_column("products", "file_name", "TEXT")
 ensure_column("products", "planned_episode_count", "INTEGER NOT NULL DEFAULT 0")
+db.executescript("""
+CREATE TABLE IF NOT EXISTS product_file_replacement_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    product_id INTEGER NOT NULL,
+    old_file_id TEXT,
+    old_file_type TEXT,
+    old_file_unique_id TEXT,
+    old_file_name TEXT,
+    old_source_chat_id INTEGER,
+    old_source_message_id INTEGER,
+    replaced_by INTEGER NOT NULL,
+    replaced_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_file_replacement_product
+    ON product_file_replacement_history(product_id, replaced_at);
+""")
 ensure_column("payment_receipts", "product_id", "INTEGER")
 # Recover product type for older receipt-ledger rows while their order still exists.
 db.execute("""UPDATE payment_receipts
@@ -812,74 +856,35 @@ db.commit()
 
 
 def admin_role_for(user_id):
+    """There is exactly one administrator: the configured bot owner."""
     try:
-        if int(user_id) == int(ADMIN_ID):
-            return "owner"
+        return "owner" if int(user_id) == int(ADMIN_ID) else None
     except (TypeError, ValueError):
-        pass
-    row = db.execute(
-        "SELECT role FROM admin_users WHERE user_id=? AND is_active=1",
-        (int(user_id),)
-    ).fetchone()
-    return str(row["role"]) if row else None
+        return None
 
 
 def is_admin(user_id):
-    return admin_role_for(user_id) is not None
+    """Only the configured primary owner may enter or execute admin operations."""
+    try:
+        return int(user_id) == int(ADMIN_ID)
+    except (TypeError, ValueError):
+        return False
 
 
 def admin_can_callback(user_id, action):
-    role = admin_role_for(user_id)
-    # The configured owner is never restricted by staff-role or hidden-menu guards.
-    if role == "owner":
-        return True
-    if action == "admin_roles_info" or action == "admin_sec_roles" or action.startswith("admin_role_"):
+    """All administrative callbacks are exclusive to the configured owner."""
+    try:
+        return int(user_id) == int(ADMIN_ID)
+    except (TypeError, ValueError):
         return False
-    if role == "full":
-        return True
-    if action in ("home", "back", "admin", "admin_sec_roles"):
-        return True
-    if role == "viewer":
-        return (action in ("dashboard", "reports", "catalog_report", "admin_sec_reports")
-                or action.startswith("admin_section_page_reports_"))
-    if role == "support":
-        return (action in ("customers", "customer_lookup", "failed_deliveries", "retry_failed",
-                           "admin_sec_customers", "admin_sec_delivery")
-                or action.startswith(("customer_", "retry_delivery_attempt_", "resend_",
-                                      "admin_section_page_customers_", "admin_section_page_delivery_")))
-    if role == "finance":
-        return (action in ("orders", "receipt_archive", "reports", "dashboard", "manage_subscriptions", "manualsub",
-                           "prices", "admin_sec_buyers", "admin_sec_finance", "admin_sec_reports",
-                           "delivery_report_purchase", "delivery_report_vip")
-                or action.startswith(("receipt_", "approve_", "reject_", "order_", "vip_setprice_",
-                                      "vip_plan_toggle_", "admin_section_page_finance_", "admin_section_page_reports_")))
-    if role == "content":
-        return (action in ("archive_series", "manage_products", "manage_inactive", "manage_delete",
-                           "add_series", "add_episode", "product_prices", "admin_sec_series",
-                           "admin_sec_settings", "admin_settings_info")
-                or action.startswith(("archive_", "episode_", "series_", "deactivate_", "activate_", "delete_",
-                                      "admin_section_page_series_", "admin_section_page_settings_")))
-    return False
 
 
 def admin_can_text_state(user_id, state):
-    role = admin_role_for(user_id)
-    if role in ("owner", "full"):
-        return True
-    if role == "content":
-        return str(state or "").startswith((
-            "episode_", "series_", "archive_", "product_", "price_", "new_",
-            "bulk_price", "confirm_bulk_price", "confirm_single_series_price",
-            "selected_price_value", "single_series_price_value"
-        ))
-    if role == "finance":
-        return str(state or "").startswith((
-            "receipt_", "order_", "vip_", "manualsub", "manual_", "price_value"
-        ))
-    if role == "support":
-        return str(state or "").startswith(("customer_", "manual_user_"))
-    return False
-
+    """All administrative text-input flows are exclusive to the configured owner."""
+    try:
+        return int(user_id) == int(ADMIN_ID)
+    except (TypeError, ValueError):
+        return False
 
 
 def clear_transient_flow_state(context, preserve_keys=()):
@@ -907,76 +912,98 @@ async def update_series_flow_prompt(update, context, text_value, reply_markup=No
     if chat_id and message_id:
         try:
             await context.bot.edit_message_text(chat_id=chat_id, message_id=message_id,
-                                                text=text_value, reply_markup=reply_markup)
+                                                text=clean_user_message_text(text_value), reply_markup=reply_markup)
             return
         except Exception as exc:
             if "message is not modified" in str(exc).lower():
                 return
     target = getattr(update, "effective_message", None) or getattr(update, "message", None)
     if target:
-        sent = await target.reply_text(text_value, reply_markup=reply_markup)
+        sent = await target.reply_text(clean_user_message_text(text_value), reply_markup=reply_markup)
         context.user_data["series_flow_chat_id"] = sent.chat_id
         context.user_data["series_flow_message_id"] = sent.message_id
 
+
+def clean_user_message_text(value):
+    """Keep Telegram message bodies concise while preserving useful Persian text and punctuation."""
+    text = str(value or "")
+    # Remove pictographs and decorative symbols, but preserve ordinary arrows,
+    # mathematical signs, Persian punctuation, and meaningful text.
+    text = re.sub(
+        r"[\U0001F000-\U0001FAFF\u2600-\u26FF\u2700-\u27BF\uFE0F\u20E3\u200D]",
+        "",
+        text,
+    )
+    # Strip decorative separators only at line starts; normalize real whitespace.
+    text = re.sub(r"^[ \t|=*_~—–·•]+", "", text, flags=re.MULTILINE)
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
 
 def money(value):
     return f"{int(value):,} تومان"
 
 
 def main_keyboard(admin=False):
-    rows = [
-        [InlineKeyboardButton("📺 سریال‌ها", callback_data="series")],
-        [InlineKeyboardButton("👑 اشتراک VIP", callback_data="vip")],
-        [InlineKeyboardButton("📅 اشتراک من", callback_data="my_subscription")],
-        [InlineKeyboardButton("🧾 گزارش خرید تکی سریال", callback_data="history")],
-        [InlineKeyboardButton("💎 گزارش اشتراک VIP", callback_data="vip_history")],
-    ]
+    """Keep purchase and personal-account actions customer-only."""
     if admin:
-        rows.append([InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")])
+        rows = [
+            [InlineKeyboardButton("👁 مشاهده سریال‌ها", callback_data="view_series")],
+            [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
+            [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")],
+        ]
+    else:
+        rows = [
+            [InlineKeyboardButton("🛒 خرید تکی سریال", callback_data="series"),
+             InlineKeyboardButton("👁 مشاهده سریال‌ها", callback_data="view_series")],
+            [InlineKeyboardButton("💎 خرید اشتراک VIP", callback_data="vip"),
+             InlineKeyboardButton("🔢 انتخاب سریال‌های VIP", callback_data="vip_catalog")],
+            [InlineKeyboardButton("📦 سفارش‌های من", callback_data="history"),
+             InlineKeyboardButton("📅 وضعیت اشتراک", callback_data="my_subscription")],
+            [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")],
+        ]
     return InlineKeyboardMarkup(rows)
 
 
 def home_menu_button_rows(admin=False):
-    """Root destinations kept available on root screens without Back/Home controls."""
-    rows = [
-        [InlineKeyboardButton("📺 سریال‌ها", callback_data="series")],
-        [InlineKeyboardButton("👑 اشتراک VIP", callback_data="vip"),
-         InlineKeyboardButton("📅 اشتراک من", callback_data="my_subscription")],
-        [InlineKeyboardButton("🧾 گزارش خرید تکی سریال", callback_data="history")],
-        [InlineKeyboardButton("💎 گزارش اشتراک VIP", callback_data="vip_history")],
-    ]
+    """Show purchase/history destinations only to customers, never to the owner."""
     if admin:
-        rows.append([InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")])
-    return rows
+        return [
+            [InlineKeyboardButton("👁 مشاهده سریال‌ها", callback_data="view_series")],
+            [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
+        ]
+    return [
+        [InlineKeyboardButton("🛒 خرید تکی", callback_data="series"),
+         InlineKeyboardButton("👁 مشاهده سریال‌ها", callback_data="view_series")],
+        [InlineKeyboardButton("💎 خرید VIP", callback_data="vip"),
+         InlineKeyboardButton("📅 اشتراک من", callback_data="my_subscription")],
+        [InlineKeyboardButton("🧾 خریدهای تکی", callback_data="history"),
+         InlineKeyboardButton("💎 سوابق VIP", callback_data="vip_history")],
+    ]
 
 
 def persistent_home_keyboard(admin=False):
-    """Initial/home keyboard with separate single-purchase and VIP reports."""
-    rows = [
-        [KeyboardButton("📺 سریال‌ها")],
-        [KeyboardButton("👑 اشتراک VIP"), KeyboardButton("📅 اشتراک من")],
-        [KeyboardButton("🧾 گزارش خرید تکی سریال")],
-        [KeyboardButton("💎 گزارش اشتراک VIP")],
-    ]
+    """The root contains only the two distinct panels: users and the owner admin."""
+    rows = [[KeyboardButton("👤 پنل اصلی کاربران")]]
     if admin:
         rows.append([KeyboardButton("⚙️ پنل مدیریت")])
-    rows = _dedupe_navigation_rows(rows)
     return ReplyKeyboardMarkup(rows, resize_keyboard=True, is_persistent=True,
                                one_time_keyboard=False,
-                               input_field_placeholder="یک بخش را انتخاب کنید...")
+                               input_field_placeholder="یک پنل را انتخاب کنید...")
 
 
 def persistent_main_keyboard(admin=False):
-    """Navigation keyboard for every page reached after the home screen."""
-    rows = [
-        [KeyboardButton("📺 سریال‌ها")],
-        [KeyboardButton("👑 اشتراک VIP"), KeyboardButton("📅 اشتراک من")],
-        [KeyboardButton("🧾 گزارش خرید تکی سریال")],
-        [KeyboardButton("💎 گزارش اشتراک VIP")],
-        [KeyboardButton("🔙 بازگشت"), KeyboardButton("🏠 منوی اصلی")],
-    ]
+    """Compact customer navigation; admin sees catalog access, not purchase/account menus."""
     if admin:
-        rows.insert(-1, [KeyboardButton("⚙️ پنل مدیریت")])
+        rows = [[KeyboardButton("👁 مشاهده سریال‌ها")],
+                [KeyboardButton("⚙️ پنل مدیریت")]]
+    else:
+        rows = [
+            [KeyboardButton("🛒 خرید تکی سریال"), KeyboardButton("👁 مشاهده سریال‌ها")],
+            [KeyboardButton("💎 خرید اشتراک VIP"), KeyboardButton("🔢 انتخاب سریال‌های VIP")],
+            [KeyboardButton("📦 سفارش‌های من"), KeyboardButton("📅 وضعیت اشتراک من")],
+        ]
+    rows.append([KeyboardButton("🔙 بازگشت"), KeyboardButton("🏠 منوی اصلی")])
     return ReplyKeyboardMarkup(rows, resize_keyboard=True, is_persistent=True,
                                one_time_keyboard=False,
                                input_field_placeholder="یک بخش را انتخاب کنید...")
@@ -995,20 +1022,17 @@ def persistent_admin_keyboard(section="admin"):
     """Compact admin navigation with one customer area and persistent navigation."""
     if section == "content":
         rows = [
-            [KeyboardButton("🗃 آرشیو سریال‌ها")],
-            [KeyboardButton("🗂 محتوای فعال"), KeyboardButton("📦 محتوای غیرفعال")],
-            [KeyboardButton("🗑 حذف کامل محتوا")],
-            [KeyboardButton("🔙 بازگشت"), KeyboardButton("🏠 منوی اصلی")],
+            [KeyboardButton("🗃 آرشیو سریال‌ها"), KeyboardButton("🗂 مدیریت سریال‌ها")],
+            [KeyboardButton("🗑 حذف محتوا")],
             [KeyboardButton("⚙️ پنل مدیریت")],
+            [KeyboardButton("🔙 بازگشت"), KeyboardButton("🏠 منوی اصلی")],
         ]
     else:
         rows = [
-            [KeyboardButton("👥 مدیریت مشتریان")],
-            [KeyboardButton("💰 امور مالی و فروش")],
-            [KeyboardButton("🎬 مدیریت سریال و قسمت‌ها")],
-            [KeyboardButton("📨 کنترل ارسال")],
-            [KeyboardButton("📊 گزارش‌های مدیریتی")],
-            [KeyboardButton("⚙️ تنظیمات ربات")],
+            [KeyboardButton("👥 مشتریان"), KeyboardButton("💰 امور مالی")],
+            [KeyboardButton("🎬 آرشیو سریال‌ها"), KeyboardButton("📨 کنترل ارسال")],
+            [KeyboardButton("🧾 پیگیری درخواست خریداران")],
+            [KeyboardButton("📊 گزارش‌ها")],
             [KeyboardButton("🔙 بازگشت"), KeyboardButton("🏠 منوی اصلی")],
         ]
     rows = _dedupe_navigation_rows(rows)
@@ -1085,13 +1109,26 @@ async def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYP
     text = (update.message.text or "").strip()
     main_routes = {
         "🔙 بازگشت": "back",
-        "📺 سریال‌ها": "series",
-        "👑 اشتراک VIP": "vip", "📅 اشتراک من": "my_subscription",
-        "🧾 گزارش خرید تکی سریال": "history", "🧾 سوابق خرید": "history",
+        "👤 پنل اصلی کاربران": "user_panel",
+        "📺 سریال‌ها": "series", "🛒 خرید تکی سریال": "series",
+        "👁 مشاهده سریال‌ها": "view_series",
+        "👑 اشتراک VIP": "vip", "💎 خرید اشتراک VIP": "vip",
+        "🔢 انتخاب سریال‌های VIP": "vip_catalog",
+        "📦 سفارش‌های من": "history", "🧾 گزارش خرید تکی سریال": "history",
+        "🧾 سوابق خرید": "history", "📅 اشتراک من": "my_subscription",
+        "📅 وضعیت اشتراک من": "my_subscription",
         "💎 گزارش اشتراک VIP": "vip_history", "🏠 منوی اصلی": "home",
         "⚙️ پنل مدیریت": "admin",
     }
     admin_routes = {
+        "👥 مشتریان": "admin_sec_customers",
+        "🧾 پیگیری درخواست خریداران": "admin_sec_buyer_requests",
+        "💰 امور مالی": "admin_sec_finance",
+        "🎬 آرشیو سریال‌ها": "admin_sec_series",
+        "📨 کنترل ارسال": "admin_sec_delivery",
+        "📊 گزارش‌ها": "admin_sec_reports",
+        "🗂 مدیریت سریال‌ها": "manage_products",
+        "🗑 حذف محتوا": "manage_delete",
         "👥 مدیریت مشتریان": "admin_sec_customers",
         "👥 ۱. مشتریان": "admin_sec_customers",
         "🛒 ۲. خریداران": "admin_sec_customers",
@@ -1103,11 +1140,10 @@ async def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYP
         "📨 ۵. کنترل ارسال و رسیدها": "admin_sec_delivery",
         "📊 گزارش‌های مدیریتی": "admin_sec_reports",
         "📊 ۶. گزارش‌های مدیریتی": "admin_sec_reports",
-        "⚙️ تنظیمات ربات": "admin_sec_settings",
-        "⚙️ ۸. تنظیمات ربات": "admin_sec_settings",
         "🔙 پنل مدیریت": "admin", "🗃 آرشیو سریال‌ها": "archive_series", "🗂 مدیریت محتوا": "manage_products",
         "🔢 تغییر شماره قسمت": "episode_renumber_menu",
-        "🗂 محتوای فعال": "manage_products", "📦 محتوای غیرفعال": "manage_inactive",
+        "🗂 فهرست و مدیریت سریال‌ها": "manage_products",
+        "🗂 محتوای فعال": "manage_products", "📦 محتوای غیرفعال": "manage_products",
         "🗑 حذف کامل محتوا": "manage_delete",
         "➕ افزودن سریال": "add_series",
         "➕ افزودن قسمت": "add_episode", "💰 مدیریت قیمت محتوا": "product_prices", "💰 مدیریت قیمت سریال‌ها": "product_prices",
@@ -1222,7 +1258,7 @@ async def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYP
         return
     # A navigation tap must never be consumed as the answer to an unfinished
     # price/name/ID prompt. Preserve nav_history/current_page/bottom_menu.
-    if action in ("back", "home", "admin", "series", "vip", "my_subscription",
+    if action in ("back", "home", "admin", "user_panel", "series", "vip", "my_subscription",
                   "history", "archive_series", "archive_admin", "archive_search", "manage_products",
                   "manage_inactive", "manage_delete", "manage_subscriptions",
                   "add_series", "add_episode", "manualsub", "prices", "product_prices",
@@ -1295,14 +1331,15 @@ async def dispatch_bottom_action(update, context, action):
 
 
 def admin_keyboard():
-    """Six-section admin home; customer/buyer entries are unified."""
+    """Admin home; each operational area has its own section."""
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("👥 مدیریت مشتریان", callback_data="admin_sec_customers")],
-        [InlineKeyboardButton("💰 امور مالی و فروش", callback_data="admin_sec_finance")],
-        [InlineKeyboardButton("🎬 مدیریت سریال و قسمت‌ها", callback_data="admin_sec_series")],
-        [InlineKeyboardButton("📨 کنترل ارسال", callback_data="admin_sec_delivery")],
-        [InlineKeyboardButton("📊 گزارش‌های مدیریتی", callback_data="admin_sec_reports")],
-        [InlineKeyboardButton("⚙️ تنظیمات ربات", callback_data="admin_sec_settings")],
+        [InlineKeyboardButton("👥 مشتریان", callback_data="admin_sec_customers"),
+         InlineKeyboardButton("💰 امور مالی", callback_data="admin_sec_finance")],
+        [InlineKeyboardButton("🎬 سریال‌ها و قسمت‌ها", callback_data="admin_sec_series"),
+         InlineKeyboardButton("📨 کنترل ارسال", callback_data="admin_sec_delivery")],
+        [InlineKeyboardButton("🧾 پیگیری درخواست خریداران", callback_data="admin_sec_buyer_requests")],
+        [InlineKeyboardButton("📊 گزارش‌ها", callback_data="admin_sec_reports"),
+         InlineKeyboardButton("⚙️ تنظیمات", callback_data="admin_sec_settings")],
         [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")]
     ])
 
@@ -1330,13 +1367,78 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def show_catalog(query, category, parent_id=None, page=0):
-    if category == "series":
+    if category == "view_series":
+        rows = db.execute(
+            "SELECT id,name FROM products WHERE category='series' AND active=1 "
+            "AND (deleted_at IS NULL OR deleted_at='') ORDER BY name COLLATE NOCASE"
+        ).fetchall()
+        title = "👁 مشاهده سریال‌ها\n\nبرای مشاهده قسمت‌ها، نام سریال را انتخاب کنید:"
+        series_buttons = [
+            InlineKeyboardButton(str(row["name"]), callback_data=f"viewseries_{int(row['id'])}")
+            for row in rows
+        ]
+        buttons = [series_buttons[i:i + 2] for i in range(0, len(series_buttons), 2)]
+        if not rows:
+            title = "👁 مشاهده سریال‌ها\n\nفعلاً سریالی در آرشیو ثبت نشده است."
+        buttons.append([InlineKeyboardButton("↩️ بازگشت به پنل کاربران", callback_data="user_panel")])
+        await query.edit_message_text(title, reply_markup=TelegramInlineKeyboardMarkup(buttons))
+        return
+    elif category == "view_episode":
+        uid = int(query.from_user.id)
+        parent = db.execute(
+            "SELECT * FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
+            (int(parent_id or 0),)
+        ).fetchone()
+        if not parent or not (has_purchase_access(uid, parent) or has_vip_access(uid, parent)):
+            await query.edit_message_text(
+                "برای مشاهده قسمت‌های این سریال، ابتدا باید دسترسی خرید تکی یا VIP داشته باشید.",
+                reply_markup=TelegramInlineKeyboardMarkup([
+                    [InlineKeyboardButton("🛒 خرید تکی سریال", callback_data=f"product_{int(parent_id or 0)}")],
+                    [InlineKeyboardButton("↩️ بازگشت به فهرست سریال‌ها", callback_data="view_series")],
+                ])
+            )
+            return
+        page_size = 40
+        all_rows = db.execute(
+            "SELECT * FROM products WHERE category='episode' AND parent_id=? "
+            "AND active=1 AND deleted_at IS NULL AND file_id IS NOT NULL",
+            (int(parent_id),)
+        ).fetchall()
+        all_rows = sorted(all_rows, key=_episode_sort_key)
+        total = len(all_rows)
+        pages = max(1, (total + page_size - 1) // page_size)
+        page = max(0, min(int(page or 0), pages - 1))
+        rows = all_rows[page * page_size:(page + 1) * page_size]
+        title = f"قسمت‌های {parent['name']}\nصفحه {page + 1} از {pages}"
+        # Episode numbers are the only content actions in this read-only menu.
+        # product_<id> routes an entitled customer straight to the stored media
+        # sender; it does not replace this catalogue message.
+        buttons = [[InlineKeyboardButton(str(_episode_display_number(row)), callback_data=f"product_{int(row['id'])}")
+                    for row in rows[i:i + 4]] for i in range(0, len(rows), 4)]
+        if not rows:
+            title += "\nهنوز قسمتی برای این سریال ثبت نشده است."
+        nav = []
+        if page > 0:
+            nav.append(InlineKeyboardButton("⬅️ صفحه قبل", callback_data=f"view_episode_page_{int(parent_id)}_{page-1}"))
+        if page + 1 < pages:
+            nav.append(InlineKeyboardButton("صفحه بعد ➡️", callback_data=f"view_episode_page_{int(parent_id)}_{page+1}"))
+        if nav:
+            buttons.append(nav)
+        buttons.append([InlineKeyboardButton("↩️ بازگشت به فهرست سریال‌ها", callback_data="view_series")])
+        await query.edit_message_text(title, reply_markup=TelegramInlineKeyboardMarkup(buttons))
+        return
+    elif category == "series":
         rows = db.execute(
             "SELECT * FROM products WHERE category='series' AND active=1 "
             "AND (deleted_at IS NULL OR deleted_at='') ORDER BY id DESC"
         ).fetchall()
         title = "📺 فهرست سریال‌ها"
-        buttons = [[InlineKeyboardButton(("🏁 " if series_is_completed(row["id"]) else "📺 ") + row["name"], callback_data=f"product_{row['id']}")] for row in rows]
+        series_buttons = [
+            InlineKeyboardButton(("🏁 " if series_is_completed(row["id"]) else "📺 ") + row["name"],
+                                 callback_data=f"product_{row['id']}")
+            for row in rows
+        ]
+        buttons = [series_buttons[i:i + 2] for i in range(0, len(series_buttons), 2)]
         if not rows:
             title += "\nمحتوایی ثبت نشده است."
         buttons.extend(home_menu_button_rows(is_admin(query.from_user.id)))
@@ -1411,6 +1513,276 @@ async def send_stored_media(bot, user_id, product, caption=None, reply_markup=No
     return await deliver_media(bot, user_id, product, caption or product["name"], reply_markup=reply_markup)
 
 
+
+
+def create_delivery_round(user_id, series_id, access_type, episode_ids):
+    """Persist one customer-visible delivery round before sending its first file."""
+    ids = [int(value) for value in episode_ids]
+    if not ids:
+        raise ValueError("delivery round requires at least one episode")
+    cur = db.execute(
+        """INSERT INTO delivery_rounds
+           (user_id,series_id,access_type,status,expected_count,created_at)
+           VALUES(?,?,?,'sending',?,?)""",
+        (int(user_id), int(series_id), str(access_type), len(ids), stamp())
+    )
+    round_id = int(cur.lastrowid)
+    db.executemany(
+        "INSERT INTO delivery_round_episodes(round_id,episode_id,status) VALUES(?,?,'pending')",
+        [(round_id, episode_id) for episode_id in ids]
+    )
+    db.commit()
+    return round_id
+
+
+def set_delivery_round_episode(round_id, episode_id, status, message_id=None, error=None):
+    db.execute(
+        """UPDATE delivery_round_episodes
+           SET status=?,customer_message_id=COALESCE(?,customer_message_id),error_text=?
+           WHERE round_id=? AND episode_id=?""",
+        (str(status), int(message_id) if message_id else None,
+         str(error)[:500] if error else None, int(round_id), int(episode_id))
+    )
+    counts = db.execute(
+        """SELECT COUNT(*) AS total,
+                  SUM(CASE WHEN status='sent' THEN 1 ELSE 0 END) AS sent,
+                  SUM(CASE WHEN status IN ('failed','unknown') THEN 1 ELSE 0 END) AS failed
+           FROM delivery_round_episodes WHERE round_id=?""", (int(round_id),)
+    ).fetchone()
+    db.execute(
+        """UPDATE delivery_rounds SET sent_count=?,failed_count=?
+           WHERE id=?""",
+        (int(counts["sent"] or 0), int(counts["failed"] or 0), int(round_id))
+    )
+    db.commit()
+
+
+async def refresh_delivery_round_admin_report(bot, round_id):
+    """Create or edit the single admin report attached to a delivery round."""
+    row = db.execute("SELECT * FROM delivery_rounds WHERE id=?", (int(round_id),)).fetchone()
+    if not row:
+        return
+    items = db.execute(
+        """SELECT r.episode_id,r.status,r.error_text,p.name,p.file_name,
+                  p.episode_number,p.source_chat_id,p.source_message_id
+           FROM delivery_round_episodes r JOIN products p ON p.id=r.episode_id
+           WHERE r.round_id=? ORDER BY p.episode_number,p.id""", (int(round_id),)
+    ).fetchall()
+    try:
+        chat = await bot.get_chat(int(row["user_id"]))
+        display_name = " ".join(
+            part for part in (
+                str(getattr(chat, "first_name", "") or "").strip(),
+                str(getattr(chat, "last_name", "") or "").strip()
+            ) if part
+        ) or "ثبت‌نشده"
+        username = getattr(chat, "username", None)
+    except Exception:
+        log.exception("Could not load customer profile for delivery round=%s", round_id)
+        display_name, username = "قابل دریافت نبود", None
+    sent = sum(1 for item in items if item["status"] == "sent")
+    failed = [item for item in items if item["status"] == "failed"]
+    unknown = [item for item in items if item["status"] == "unknown"]
+    pending = sum(1 for item in items if item["status"] == "pending")
+    if row["status"] == "acknowledged":
+        ack_status = "✅ دریافت کامل توسط خریدار تأیید شد"
+    elif row["status"] == "awaiting_ack":
+        ack_status = "⏳ منتظر تأیید دریافت خریدار"
+    elif row["status"] == "sending":
+        ack_status = "🔄 ارسال در حال انجام است"
+    else:
+        ack_status = "⚠️ ارسال ناقص؛ نیازمند پیگیری"
+    lines = [
+        "📦 گزارش نوبت تحویل Diamond VIP",
+        f"نوع خرید: {'خرید تکی سریال' if row['access_type']=='purchase' else 'اشتراک VIP'}",
+        f"نام خریدار: {display_name}",
+        f"شناسه تلگرام: {int(row['user_id'])}",
+        f"آدرس تلگرام: @{username if username else 'ندارد'}",
+        f"شناسه نوبت: {int(round_id)} | شناسه سریال: {int(row['series_id'])}",
+        f"وضعیت پرداخت/دسترسی: {'پرداخت تأییدشده' if row['access_type']=='purchase' else 'اشتراک VIP معتبر یا حق دسترسی ثبت‌شده'}",
+        f"کل قسمت‌ها: {int(row['expected_count'])}",
+        f"ارسال موفق: {sent} | در انتظار: {pending} | ناموفق: {len(failed)} | نامشخص: {len(unknown)}",
+        f"وضعیت دریافت: {ack_status}",
+        "",
+        "فهرست فایل‌ها:"
+    ]
+    for item in items:
+        filename = str(item["file_name"] or item["name"] or "نامشخص")
+        label = "ارسال موفق" if item["status"] == "sent" else (
+            "ناموفق" if item["status"] == "failed" else (
+                "نتیجه نامشخص" if item["status"] == "unknown" else "در انتظار"
+            )
+        )
+        episode_no = item["episode_number"] or item["episode_id"]
+        lines.append(
+            f"• قسمت {int(episode_no)} | شناسه آرشیو: {int(item['episode_id'])} | "
+            f"فایل: {filename} — {label}"
+        )
+        if item["source_chat_id"] and item["source_message_id"]:
+            lines.append(
+                f"  منبع ثبت فایل در تلگرام: chat_id={int(item['source_chat_id'])} "
+                f"| message_id={int(item['source_message_id'])}"
+            )
+        if item["status"] in ("failed", "unknown") and item["error_text"]:
+            lines.append(f"  علت: {str(item['error_text'])[:250]}")
+    report = "\n".join(lines)
+    if len(report) > 3900:
+        report = report[:3850] + "\n… ادامه فهرست در آرشیو قسمت‌ها"
+    try:
+        if row["admin_report_message_id"]:
+            await bot.edit_message_text(
+                chat_id=ADMIN_ID, message_id=int(row["admin_report_message_id"]), text=report
+            )
+        else:
+            message = await bot.send_message(chat_id=ADMIN_ID, text=report)
+            db.execute(
+                "UPDATE delivery_rounds SET admin_report_message_id=? WHERE id=?",
+                (int(message.message_id), int(round_id))
+            )
+            db.commit()
+    except Exception:
+        log.exception("Could not refresh admin delivery report round=%s", round_id)
+
+
+async def send_episode_delivery_round(bot, user_id, series, episode, access_type, event_type, caption=None):
+    """Send a one-episode delivery round with one final customer confirmation button."""
+    uid = int(user_id)
+    # An admin retry should repair the original incomplete series round when
+    # this episode belongs to it, so the final customer acknowledgement remains
+    # attached to the same delivery session and admin report.
+    existing_round = db.execute(
+        """SELECT r.id,r.access_type FROM delivery_rounds r
+           JOIN delivery_round_episodes e ON e.round_id=r.id
+           WHERE r.user_id=? AND r.series_id=? AND e.episode_id=?
+             AND r.status IN ('incomplete','sending')
+             AND e.status IN ('failed','pending','unknown')
+           ORDER BY r.id DESC LIMIT 1""",
+        (uid, int(series["id"]), int(episode["id"]))
+    ).fetchone()
+    if existing_round:
+        round_id = int(existing_round["id"])
+        access_type = str(existing_round["access_type"])
+    else:
+        round_id = create_delivery_round(uid, int(series["id"]), access_type, [int(episode["id"])])
+    try:
+        message = await send_stored_media(
+            bot, uid, episode,
+            caption or f"{series['name']} - قسمت {_episode_display_number(episode):02d} - {episode['name']}"
+        )
+        log_delivery_message(uid, int(episode["id"]), message)
+        record_delivery_attempt(uid, episode, access_type, event_type, "sent", message=message)
+        log_content_delivery(uid, int(episode["id"]), access_type, event_type)
+        if access_type == "vip":
+            record_vip_series_start(uid, int(series["id"]), int(episode["id"]))
+        set_delivery_round_episode(round_id, int(episode["id"]), "sent", message.message_id)
+        await finalize_delivery_round(bot, round_id)
+        return message
+    except Exception as exc:
+        delivery_status = "unknown" if delivery_error_is_ambiguous(exc) else "failed"
+        set_delivery_round_episode(round_id, int(episode["id"]), delivery_status, error=exc)
+        db.execute("UPDATE delivery_rounds SET status='incomplete' WHERE id=?", (round_id,))
+        db.commit()
+        record_delivery_attempt(
+            uid, episode, access_type, event_type, delivery_status, error=exc
+        )
+        await refresh_delivery_round_admin_report(bot, round_id)
+        raise
+
+
+async def finalize_delivery_round(bot, round_id):
+    """Expose one acknowledgement on the final media message and create one editable admin report."""
+    round_row = db.execute("SELECT * FROM delivery_rounds WHERE id=?", (int(round_id),)).fetchone()
+    if not round_row or round_row["status"] == "acknowledged":
+        return False
+    episodes = db.execute(
+        """SELECT r.episode_id,r.status,r.customer_message_id,p.name,p.file_name
+           FROM delivery_round_episodes r JOIN products p ON p.id=r.episode_id
+           WHERE r.round_id=? ORDER BY p.episode_number,p.id""", (int(round_id),)
+    ).fetchall()
+    if (len(episodes) != int(round_row["expected_count"]) or
+            any(row["status"] != "sent" or not row["customer_message_id"] for row in episodes)):
+        db.execute("UPDATE delivery_rounds SET status='incomplete' WHERE id=?", (int(round_id),))
+        db.commit()
+        await refresh_delivery_round_admin_report(bot, round_id)
+        return False
+    last_message_id = int(episodes[-1]["customer_message_id"])
+    try:
+        await bot.edit_message_reply_markup(
+            chat_id=int(round_row["user_id"]), message_id=last_message_id,
+            reply_markup=TelegramInlineKeyboardMarkup([[
+                InlineKeyboardButton("✅ همه فایل‌ها را دریافت کردم",
+                                     callback_data=f"delivery_round_ack_{int(round_id)}")
+            ]])
+        )
+    except Exception:
+        log.exception("Could not attach final acknowledgement button round=%s", round_id)
+        db.execute("UPDATE delivery_rounds SET status='incomplete' WHERE id=?", (int(round_id),))
+        db.commit()
+        return False
+
+    db.execute(
+        """UPDATE delivery_rounds SET status='awaiting_ack',last_customer_message_id=?,
+           completed_at=? WHERE id=?""",
+        (last_message_id, stamp(), int(round_id))
+    )
+    db.commit()
+    await refresh_delivery_round_admin_report(bot, round_id)
+    return True
+
+
+async def acknowledge_delivery_round(query, user_id, round_id):
+    """Validate the exact final media message, then edit customer and admin messages once."""
+    row = db.execute("SELECT * FROM delivery_rounds WHERE id=?", (int(round_id),)).fetchone()
+    if not row or int(row["user_id"]) != int(user_id):
+        await query.answer("این تأیید متعلق به حساب شما نیست.", show_alert=True)
+        return
+    message_chat_id = getattr(getattr(query.message, "chat", None), "id", None)
+    if message_chat_id is not None and int(message_chat_id) != int(user_id):
+        await query.answer("این پیام در گفت‌وگوی خریدار اصلی نیست.", show_alert=True)
+        return
+    if int(getattr(query.message, "message_id", 0) or 0) != int(row["last_customer_message_id"] or 0):
+        await query.answer("این دکمه به پیام نهایی این نوبت تعلق ندارد.", show_alert=True)
+        return
+    if row["status"] == "acknowledged":
+        await query.answer("دریافت این نوبت قبلاً تأیید شده است.")
+        return
+    if row["status"] != "awaiting_ack":
+        await query.answer("هنوز همه قسمت‌های این نوبت با موفقیت ارسال نشده‌اند.", show_alert=True)
+        return
+    incomplete = db.execute(
+        "SELECT COUNT(*) FROM delivery_round_episodes WHERE round_id=? AND status!='sent'",
+        (int(round_id),)
+    ).fetchone()[0]
+    if int(incomplete or 0):
+        await query.answer("ارسال همه قسمت‌ها کامل نشده است.", show_alert=True)
+        return
+    updated = db.execute(
+        "UPDATE delivery_rounds SET status='acknowledged',acknowledged_at=? WHERE id=? AND status='awaiting_ack'",
+        (stamp(), int(round_id))
+    )
+    if updated.rowcount != 1:
+        await query.answer("این نوبت قبلاً تأیید شده یا وضعیت آن تغییر کرده است.", show_alert=True)
+        return
+    db.commit()
+    try:
+        old_caption = str(getattr(query.message, "caption", "") or "")
+        if "دریافت کامل شما تأیید شد" not in old_caption:
+            confirmation = "\n\n✅ دریافت کامل شما تأیید شد."
+            safe_caption = old_caption[:max(0, 1024 - len(confirmation))]
+            await query.message.edit_caption(
+                caption=(safe_caption + confirmation).strip(),
+                reply_markup=None
+            )
+        else:
+            await query.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        try:
+            await query.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            log.exception("Could not edit customer final delivery message round=%s", round_id)
+    await refresh_delivery_round_admin_report(query.get_bot(), round_id)
+    await query.answer("تأیید دریافت کامل ثبت شد.")
+    return
 
 
 def log_delivery_message(user_id, product_id, message):
@@ -1977,9 +2349,17 @@ def get_series_status(series_id):
     return str(row["status"]) if row else None
 
 
-def set_series_ongoing(series_id, admin_id):
+def set_series_ongoing(series_id, admin_id=None):
     db.execute("DELETE FROM series_completion WHERE series_id=?", (int(series_id),))
     db.execute("INSERT OR REPLACE INTO series_status(series_id,status,updated_at,updated_by) VALUES(?,'ongoing',?,?)",
+               (int(series_id), stamp(), int(admin_id) if admin_id is not None else None))
+    db.commit()
+
+
+def set_series_waiting(series_id, admin_id):
+    """Mark a not-yet-completed series as waiting for its next episode."""
+    db.execute("DELETE FROM series_completion WHERE series_id=?", (int(series_id),))
+    db.execute("INSERT OR REPLACE INTO series_status(series_id,status,updated_at,updated_by) VALUES(?,'waiting',?,?)",
                (int(series_id), stamp(), int(admin_id)))
     db.commit()
 
@@ -2323,109 +2703,205 @@ def has_vip_access(user_id, product, at_time=None):
 
 
 async def deliver_purchased_product(bot, user_id, product, event_type="initial"):
-    """Confirm a permanent series purchase and show the buyer's episode library."""
+    """Deliver all currently published episodes as one persistent customer-confirmed round."""
     if product["category"] != "series":
         raise RuntimeError("فقط خرید کامل سریال در ربات پشتیبانی می‌شود.")
-    episodes = db.execute("SELECT * FROM products WHERE parent_id=? AND category='episode' AND file_id IS NOT NULL AND active=1 AND deleted_at IS NULL",
-                          (product["id"],)).fetchall()
+    episodes = db.execute(
+        """SELECT * FROM products WHERE parent_id=? AND category='episode'
+           AND file_id IS NOT NULL AND active=1 AND deleted_at IS NULL""",
+        (product["id"],)
+    ).fetchall()
     episodes = sorted(episodes, key=_episode_sort_key)
     if not episodes:
         raise RuntimeError("برای این سریال هنوز قسمتی ثبت نشده است.")
-    await bot.send_message(
-        chat_id=user_id,
+    uid = int(user_id)
+    round_id = create_delivery_round(uid, int(product["id"]), "purchase",
+                                     [int(episode["id"]) for episode in episodes])
+    status_message = await bot.send_message(
+        chat_id=uid,
         text=(f"✅ خرید دائمی سریال «{product['name']}» ثبت شد.\n"
               f"ارسال {len(episodes)} قسمت منتشرشده آغاز می‌شود. قسمت‌های آینده نیز پس از انتشار ارسال خواهند شد."),
-        protect_content=int(user_id) != int(ADMIN_ID)
+        protect_content=uid != int(ADMIN_ID)
     )
     sent_count = 0
     for episode in episodes:
         try:
             sent = await send_stored_media(
-                bot, int(user_id), episode,
-                f"{product['name']} - قسمت {_episode_display_number(episode):02d} - {episode['name']}",
-                reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton(
-                    "✅ دریافت کردم", callback_data=f"delivery_ack_{int(episode['id'])}"
-                )]])
+                bot, uid, episode,
+                f"{product['name']} - قسمت {_episode_display_number(episode):02d} - {episode['name']}"
             )
-            log_delivery_message(int(user_id), int(episode["id"]), sent)
-            record_delivery_attempt(int(user_id), episode, "purchase", "initial_episode_delivery", "sent", message=sent)
-            log_content_delivery(int(user_id), int(episode["id"]), "purchase", "initial_episode_delivery")
+            log_delivery_message(uid, int(episode["id"]), sent)
+            record_delivery_attempt(uid, episode, "purchase", "initial_episode_delivery", "sent", message=sent)
+            log_content_delivery(uid, episode["id"], "purchase", "initial_episode_delivery")
+            set_delivery_round_episode(round_id, int(episode["id"]), "sent", sent.message_id)
             sent_count += 1
             await asyncio.sleep(0.35)
         except Exception as delivery_error:
-            record_delivery_attempt(int(user_id), episode, "purchase", "initial_episode_delivery", "failed", error=delivery_error)
+            delivery_status = "unknown" if delivery_error_is_ambiguous(delivery_error) else "failed"
+            set_delivery_round_episode(round_id, int(episode["id"]), delivery_status, error=delivery_error)
+            record_delivery_attempt(uid, episode, "purchase", "initial_episode_delivery", delivery_status, error=delivery_error)
             log.exception("Initial permanent-purchase episode delivery failed user=%s episode=%s",
                           user_id, episode["id"])
-            await bot.send_message(
-                chat_id=user_id,
-                text=(f"⚠️ ارسال در قسمت {_episode_display_number(episode)} متوقف شد. "
-                      "از فهرست سریال‌های من می‌توانید دریافت قسمت‌های باقی‌مانده را ادامه دهید.")
-            )
+            db.execute("UPDATE delivery_rounds SET status='incomplete' WHERE id=?", (round_id,))
+            db.commit()
+            await refresh_delivery_round_admin_report(bot, round_id)
+            try:
+                await status_message.edit_text(
+                    f"⚠️ ارسال در قسمت {_episode_display_number(episode)} متوقف شد.\n"
+                    f"ارسال موفق: {sent_count} از {len(episodes)}. "
+                    "دریافت کامل هنوز قابل تأیید نیست؛ قسمت‌های باقی‌مانده نیازمند پیگیری هستند."
+                )
+            except Exception:
+                log.exception("Could not update purchase delivery status message round=%s", round_id)
             break
-    log_content_delivery(user_id, product["id"], "purchase", event_type)
-    await bot.send_message(
-        chat_id=user_id,
-        text=f"📦 تعداد قسمت‌های ارسال‌شده در این نوبت: {sent_count} از {len(episodes)}"
-    )
+    log_content_delivery(uid, product["id"], "purchase", event_type)
+    if sent_count == len(episodes):
+        await finalize_delivery_round(bot, round_id)
+        final_text = (
+            f"📦 ارسال همهٔ {sent_count} قسمت سریال «{product['name']}» کامل شد.\n"
+            "برای تأیید دریافت کامل، دکمهٔ زیر آخرین فایل را بزنید."
+        )
+    else:
+        final_text = (
+            f"📦 وضعیت ارسال: {sent_count} از {len(episodes)} قسمت موفق بود.\n"
+            "دریافت کامل هنوز تأییدپذیر نیست و نیاز به پیگیری دارد."
+        )
+    try:
+        await status_message.edit_text(final_text)
+    except Exception:
+        log.exception("Could not edit purchase delivery status message round=%s", round_id)
 
 
-async def deliver_series_batch(update, context, series_id, start_index=0):
-    """Send a purchased/VIP series in small resumable batches, rechecking access each time."""
-    uid = update.effective_user.id
-    series = db.execute("SELECT * FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL", (series_id,)).fetchone()
+
+async def deliver_series_batch(update, context, series_id, start_index=0, round_id=None):
+    """Deliver a series as one durable round, even when the user must continue in batches."""
+    uid = int(update.effective_user.id)
+    query = update.callback_query
+    series = db.execute(
+        "SELECT * FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
+        (int(series_id),)
+    ).fetchone()
     if not series:
-        await update.callback_query.message.reply_text("این سریال دیگر در دسترس نیست.")
+        await query.answer("این سریال دیگر در دسترس نیست.", show_alert=True)
         return
     purchased = has_purchase_access(uid, series)
     vip = has_vip_access(uid, series)
     if not (purchased or vip):
-        await update.callback_query.message.reply_text("دسترسی معتبر برای دریافت این سریال ندارید.")
+        await query.answer("دسترسی معتبر برای دریافت این سریال ندارید.", show_alert=True)
         return
-    episodes = db.execute("SELECT * FROM products WHERE parent_id=? AND category='episode' AND active=1 AND deleted_at IS NULL AND file_id IS NOT NULL", (series_id,)).fetchall()
+    access_type = "purchase" if purchased else "vip"
+    episodes = db.execute(
+        """SELECT * FROM products WHERE parent_id=? AND category='episode'
+           AND active=1 AND deleted_at IS NULL AND file_id IS NOT NULL""",
+        (int(series_id),)
+    ).fetchall()
     episodes = sorted(episodes, key=_episode_sort_key)
     if not episodes:
-        await update.callback_query.message.reply_text("هنوز قسمتی برای دریافت وجود ندارد.")
+        await query.answer("هنوز قسمتی برای دریافت وجود ندارد.", show_alert=True)
         return
     start_index = max(0, int(start_index))
-    batch_size = 8
-    end_index = min(len(episodes), start_index + batch_size)
-    sent_count = 0
-    for episode in episodes[start_index:end_index]:
-        # Revalidate before every individual file; already-earned series access survives expiry.
-        if not has_purchase_access(uid, series) and not has_vip_access(uid, series):
-            await update.callback_query.message.reply_text("اعتبار دسترسی شما پایان یافته است؛ ارسال متوقف شد.")
+    if round_id is None:
+        round_id = create_delivery_round(uid, int(series_id), access_type,
+                                         [int(ep["id"]) for ep in episodes])
+    else:
+        round_row = db.execute(
+            "SELECT * FROM delivery_rounds WHERE id=? AND user_id=? AND series_id=?",
+            (int(round_id), uid, int(series_id))
+        ).fetchone()
+        if not round_row or round_row["access_type"] != access_type or round_row["status"] == "acknowledged":
+            await query.answer("نوبت تحویل معتبر نیست.", show_alert=True)
             return
+        # Keep the episode set frozen for this round; newly published episodes
+        # belong to a later round and must not invalidate an in-progress batch.
+        round_episodes = db.execute(
+            """SELECT p.* FROM delivery_round_episodes r
+               JOIN products p ON p.id=r.episode_id
+               WHERE r.round_id=? ORDER BY p.episode_number,p.id""",
+            (int(round_id),)
+        ).fetchall()
+        if len(round_episodes) != int(round_row["expected_count"]):
+            await query.answer("فهرست آرشیو این نوبت تغییر کرده است؛ برای ادامه به مدیر اطلاع دهید.", show_alert=True)
+            return
+        episodes = list(round_episodes)
+    round_id = int(round_id)
+    end_index = min(len(episodes), start_index + 8)
+    sent_count = 0
+    last_message_id = None
+    for index in range(start_index, end_index):
+        episode = episodes[index]
+        round_episode = db.execute(
+            "SELECT * FROM delivery_round_episodes WHERE round_id=? AND episode_id=?",
+            (round_id, int(episode["id"]))
+        ).fetchone()
+        if not round_episode:
+            await query.answer("فهرست قسمت‌های این نوبت تغییر کرده است؛ ارسال را از نو آغاز کنید.", show_alert=True)
+            return
+        if round_episode["status"] == "sent" and round_episode["customer_message_id"]:
+            last_message_id = int(round_episode["customer_message_id"])
+            continue
         try:
-            sent = await send_stored_media(context.bot, uid, episode,
-                f"{series['name']} - قسمت {_episode_display_number(episode):02d} - {episode['name']}",
-                reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton(
-                    "✅ دریافت کردم", callback_data=f"delivery_ack_{int(episode['id'])}"
-                )]]))
-            log_delivery_message(uid, episode['id'], sent)
-            access = "purchase" if has_purchase_access(uid, series) else "vip"
-            record_delivery_attempt(uid, episode, access, "series_batch_download", "sent", message=sent)
-            if access == "vip":
-                record_vip_series_start(uid, series_id, episode['id'])
-            log_content_delivery(uid, episode['id'], access, "series_batch_download")
+            sent = await send_stored_media(
+                context.bot, uid, episode,
+                f"{series['name']} - قسمت {_episode_display_number(episode):02d} - {episode['name']}"
+            )
+            log_delivery_message(uid, episode["id"], sent)
+            record_delivery_attempt(uid, episode, access_type, "series_batch_download", "sent", message=sent)
+            if access_type == "vip":
+                record_vip_series_start(uid, int(series_id), episode["id"])
+            log_content_delivery(uid, episode["id"], access_type, "series_batch_download")
+            set_delivery_round_episode(round_id, int(episode["id"]), "sent", sent.message_id)
+            last_message_id = int(sent.message_id)
             sent_count += 1
         except Exception as delivery_error:
-            access = "purchase" if has_purchase_access(uid, series) else "vip"
-            record_delivery_attempt(uid, episode, access, "series_batch_download", "failed", error=delivery_error)
-            log.exception("Series batch delivery failed user=%s episode=%s", uid, episode['id'])
-            await update.callback_query.message.reply_text(
-                f"ارسال در قسمت {_episode_display_number(episode)} متوقف شد. برای ادامه، دوباره دریافت همه را بزنید.")
+            delivery_status = "unknown" if delivery_error_is_ambiguous(delivery_error) else "failed"
+            set_delivery_round_episode(round_id, int(episode["id"]), delivery_status, error=delivery_error)
+            record_delivery_attempt(uid, episode, access_type, "series_batch_download", delivery_status, error=delivery_error)
+            log.exception("Series batch delivery failed user=%s episode=%s", uid, episode["id"])
+            db.execute("UPDATE delivery_rounds SET status='incomplete' WHERE id=?", (round_id,))
+            db.commit()
+            await refresh_delivery_round_admin_report(context.bot, round_id)
+            if delivery_status == "unknown":
+                await query.edit_message_text(
+                    f"⚠️ نتیجه ارسال قسمت {_episode_display_number(episode)} نامشخص است. "
+                    "برای جلوگیری از ارسال تکراری، تلاش دوباره خودکار ارائه نمی‌شود؛ "
+                    "این مورد در گزارش مدیر ثبت شد."
+                )
+            else:
+                await query.edit_message_text(
+                    f"⚠️ ارسال قسمت {_episode_display_number(episode)} ناموفق بود. "
+                    "می‌توانید ادامه همین نوبت را دوباره امتحان کنید.",
+                    reply_markup=TelegramInlineKeyboardMarkup([[
+                        InlineKeyboardButton("🔄 تلاش دوباره برای ادامه",
+                                             callback_data=f"download_all_{int(series_id)}_{index}_{round_id}")
+                    ]])
+                )
             return
         await asyncio.sleep(0.35)
     if end_index < len(episodes):
-        await update.callback_query.message.reply_text(
-            f"✅ {sent_count} قسمت ارسال شد. برای دریافت بخش بعدی، ادامه را بزنید.",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
-                f"▶️ ادامه دریافت ({end_index + 1} تا {len(episodes)})",
-                callback_data=f"download_all_{series_id}_{end_index}")]])
+        await refresh_delivery_round_admin_report(context.bot, round_id)
+        await query.edit_message_text(
+            f"✅ {sent_count} قسمت در این مرحله ارسال شد. برای ادامهٔ همین نوبت، دکمه را بزنید.\n"
+            f"پیشرفت: {end_index} از {len(episodes)}",
+            reply_markup=TelegramInlineKeyboardMarkup([[
+                InlineKeyboardButton(
+                    f"▶️ ادامه دریافت ({end_index + 1} تا {len(episodes)})",
+                    callback_data=f"download_all_{int(series_id)}_{end_index}_{round_id}"
+                )
+            ]])
+        )
+        return
+    finalized = await finalize_delivery_round(context.bot, round_id)
+    if finalized:
+        await query.edit_message_text(
+            f"✅ ارسال همه {len(episodes)} قسمت سریال «{series['name']}» کامل شد.\n"
+            "برای ثبت دریافت کامل، دکمهٔ زیر آخرین فایل را بزنید."
         )
     else:
-        await update.callback_query.message.reply_text(
-            f"✅ دریافت همه قسمت‌های منتشرشده سریال «{series['name']}» کامل شد. ({len(episodes)} قسمت)")
+        await query.edit_message_text(
+            "⚠️ ارسال این نوبت هنوز کامل یا قابل تأیید نیست. لطفاً وضعیت ارسال را بررسی کنید."
+        )
+
+
 
 
 def queue_vip_series_entry(user_id, series_id):
@@ -2477,27 +2953,79 @@ async def process_vip_delivery(context, user_id, product_id, allow_retry=True):
         db.execute("UPDATE vip_deliveries SET status='sent',sent_at=?,error=NULL,retry_at=NULL WHERE user_id=? AND product_id=?",
                    (stamp(), user_id, product_id))
         db.commit()
-        # The series may have been published after its episodes were uploaded.
-        # Deliver all currently available episodes as part of this same durable
-        # series-entry workflow, including after a suspended/failed link is retried.
+        # Deliver every currently available episode for this selected VIP series
+        # as one customer-confirmed round, rather than separate per-episode acknowledgements.
         existing_episodes = db.execute(
             "SELECT * FROM products WHERE parent_id=? AND category='episode' "
             "AND active=1 AND deleted_at IS NULL AND file_id IS NOT NULL",
             (int(product_id),)
         ).fetchall()
-        for episode in sorted(existing_episodes, key=_episode_sort_key):
-            try:
-                await deliver_new_content_to_active_vips(
-                    context, int(episode["id"]), notify_admin=False,
-                    target_user_id=int(user_id)
+        ordered_episodes = sorted(existing_episodes, key=_episode_sort_key)
+        if ordered_episodes:
+            round_id = create_delivery_round(
+                int(user_id), int(product_id), "vip",
+                [int(episode["id"]) for episode in ordered_episodes]
+            )
+            for episode in ordered_episodes:
+                episode_id = int(episode["id"])
+                db.execute(
+                    "INSERT OR IGNORE INTO vip_episode_deliveries(user_id,episode_id,status,created_at) "
+                    "VALUES(?,?,'pending',?)", (int(user_id), episode_id, stamp())
                 )
-            except Exception:
-                # The series link is already delivered; episode retries have
-                # their own per-user ledger and must not resend that link.
-                log.exception(
-                    "Initial VIP episode delivery queue failed user=%s episode=%s",
-                    user_id, episode["id"]
-                )
+                db.commit()
+                if not claim_episode_delivery(int(user_id), episode_id):
+                    prior = db.execute(
+                        "SELECT message_id FROM content_delivery_messages "
+                        "WHERE user_id=? AND product_id=? AND deleted_at IS NULL "
+                        "ORDER BY id DESC LIMIT 1", (int(user_id), episode_id)
+                    ).fetchone()
+                    if prior and prior["message_id"]:
+                        set_delivery_round_episode(round_id, episode_id, "sent", int(prior["message_id"]))
+                    else:
+                        set_delivery_round_episode(
+                            round_id, episode_id, "failed",
+                            error="قسمت قبلاً در حال ارسال بوده و پیام تحویل قابل بازیابی نیست"
+                        )
+                    continue
+                try:
+                    sent_message = await send_stored_media(
+                        context.bot, int(user_id), episode,
+                        f"{product['name']} - قسمت {_episode_display_number(episode):02d} - {episode['name']}"
+                    )
+                    log_delivery_message(int(user_id), episode_id, sent_message)
+                    record_delivery_attempt(
+                        int(user_id), episode, "vip", "vip_series_selection", "sent", message=sent_message
+                    )
+                    finish_episode_delivery(int(user_id), episode_id, "sent")
+                    record_vip_series_start(int(user_id), int(product_id), episode_id)
+                    log_content_delivery(int(user_id), episode_id, "vip", "vip_series_selection")
+                    set_delivery_round_episode(round_id, episode_id, "sent", sent_message.message_id)
+                    db.execute(
+                        "UPDATE vip_episode_deliveries SET status='sent',sent_at=?,error=NULL "
+                        "WHERE user_id=? AND episode_id=?",
+                        (stamp(), int(user_id), episode_id)
+                    )
+                    db.commit()
+                    await asyncio.sleep(0.35)
+                except Exception as episode_error:
+                    episode_status = "unknown" if delivery_error_is_ambiguous(episode_error) else "failed"
+                    finish_episode_delivery(int(user_id), episode_id, episode_status, episode_error)
+                    set_delivery_round_episode(round_id, episode_id, episode_status, error=episode_error)
+                    record_delivery_attempt(
+                        int(user_id), episode, "vip", "vip_series_selection",
+                        episode_status, error=episode_error
+                    )
+                    db.execute(
+                        "UPDATE vip_episode_deliveries SET status=?,error=? "
+                        "WHERE user_id=? AND episode_id=?",
+                        (episode_status, str(episode_error)[:500], int(user_id), episode_id)
+                    )
+                    db.commit()
+                    log.exception(
+                        "Initial VIP series episode delivery failed user=%s episode=%s",
+                        user_id, episode_id
+                    )
+            await finalize_delivery_round(context.bot, round_id)
         return "sent"
     except Exception as exc:
         retry_count = int(delivery["retry_count"] or 0) + 1
@@ -2544,36 +3072,29 @@ async def deliver_catalog_to_vip(context, user_id):
 
 
 async def notify_purchased_series_episode(context, user_id, series, episode):
-    """Notify a permanent series buyer with a fresh link to the updated episode library."""
-    # A prior text notice is not proof that the episode media was delivered.
-    # The shared per-episode ledger below prevents duplicate successful media sends.
-    if not claim_episode_delivery(int(user_id), int(episode["id"])):
+    """Deliver one newly published episode to a permanent buyer as a confirmed round."""
+    uid = int(user_id)
+    if not claim_episode_delivery(uid, int(episode["id"])):
         return "skipped"
     try:
-        caption = (
-            f"🔔 قسمت جدید سریال خریداری‌شده شما منتشر شد.\n"
-            f"سریال: {series['name']}\n"
-            f"قسمت جدید: {_episode_display_number(episode):02d} - {episode['name']}"
+        await send_episode_delivery_round(
+            context.bot, uid, series, episode, "purchase", "new_episode_notification",
+            caption=(f"🔔 قسمت جدید سریال خریداری‌شده شما منتشر شد.\n"
+                     f"سریال: {series['name']}\n"
+                     f"قسمت جدید: {_episode_display_number(episode):02d} - {episode['name']}")
         )
-        # Permanent purchase grants delivery of every newly published episode.
-        sent_message = await send_stored_media(
-            context.bot, int(user_id), episode,
-            f"{series['name']} - قسمت {_episode_display_number(episode):02d} - {episode['name']}",
-            reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton(
-                "✅ دریافت کردم", callback_data=f"delivery_ack_{int(episode['id'])}"
-            )]])
-        )
-        log_delivery_message(int(user_id), int(episode["id"]), sent_message)
-        record_delivery_attempt(int(user_id), episode, "purchase", "new_episode_notification", "sent", message=sent_message)
-        finish_episode_delivery(int(user_id), int(episode["id"]), "sent")
-        log_content_delivery(int(user_id), int(episode["id"]), "purchase", "new_episode_notification")
+        finish_episode_delivery(uid, int(episode["id"]), "sent")
         return "sent"
     except Exception as exc:
-        record_delivery_attempt(int(user_id), episode, "purchase", "new_episode_notification", "unknown" if delivery_error_is_ambiguous(exc) else "failed", error=exc)
-        finish_episode_delivery(int(user_id), int(episode["id"]), "unknown" if delivery_error_is_ambiguous(exc) else "failed", exc)
+        finish_episode_delivery(
+            uid, int(episode["id"]),
+            "unknown" if delivery_error_is_ambiguous(exc) else "failed", exc
+        )
         log.exception("Permanent-purchase episode notification failed user=%s episode=%s",
                       user_id, episode["id"])
         return "unknown" if delivery_error_is_ambiguous(exc) else "failed"
+
+
 
 
 async def deliver_new_content_to_active_vips(context, product_id, notify_admin=True, target_user_id=None):
@@ -2594,7 +3115,13 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
     if (published["category"] == "episode" and published["file_id"] and parent_for_status
             and get_series_status(int(parent_for_status["id"])) is None):
         reopen_series(int(parent_for_status["id"]))
-    explicit_ongoing = bool(parent_for_status and get_series_status(int(parent_for_status["id"])) == "ongoing")
+    parent_status = get_series_status(int(parent_for_status["id"])) if parent_for_status else None
+    # Publishing a new episode resumes a title that was waiting for continuation.
+    if (published["category"] == "episode" and published["file_id"] and parent_for_status
+            and parent_status == "waiting"):
+        set_series_ongoing(int(parent_for_status["id"]))
+        parent_status = "ongoing"
+    explicit_ongoing = bool(parent_for_status and parent_status == "ongoing")
     published_at = parse_date(published["published_at"]) if published["published_at"] else now()
     if published["category"] == "episode":
         product = db.execute(
@@ -2736,21 +3263,13 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
                 (stamp(), user_id, int(published["id"]))
             )
             db.commit()
+            access_type = "purchase" if has_purchase_access(user_id, product) else "vip"
             try:
-                delivered = await send_stored_media(
-                    context.bot, user_id, published,
-                    f"💎 قسمت جدید سریال | {product['name']} - قسمت {_episode_display_number(published):02d} - {published['name']}",
-                    reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton(
-                        "✅ دریافت کردم", callback_data=f"delivery_ack_{int(published['id'])}"
-                    )]])
+                delivered = await send_episode_delivery_round(
+                    context.bot, user_id, product, published, access_type,
+                    "new_episode_auto_delivery",
+                    caption=f"💎 قسمت جدید سریال | {product['name']} - قسمت {_episode_display_number(published):02d} - {published['name']}"
                 )
-                log_delivery_message(user_id, published["id"], delivered)
-                access_type = "purchase" if has_purchase_access(user_id, product) else "vip"
-                record_delivery_attempt(user_id, published, access_type, "new_episode_auto_delivery", "sent", message=delivered)
-                if currently_vip and not has_purchase_access(user_id, product):
-                    record_vip_series_start(user_id, product["id"], published["id"], at_time=now())
-                access_type = "purchase" if has_purchase_access(user_id, product) else "vip"
-                log_content_delivery(user_id, published["id"], access_type, "new_episode_auto_delivery")
                 db.execute(
                     "UPDATE vip_episode_deliveries SET status='sent',sent_at=?,error=NULL WHERE user_id=? AND episode_id=?",
                     (stamp(), user_id, int(published["id"]))
@@ -2758,8 +3277,6 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
                 db.commit()
                 sent += 1
             except Exception as exc:
-                access_type = "purchase" if has_purchase_access(user_id, product) else "vip"
-                record_delivery_attempt(user_id, published, access_type, "new_episode_auto_delivery", "failed", error=exc)
                 db.execute(
                     "UPDATE vip_episode_deliveries SET status='failed',error=? WHERE user_id=? AND episode_id=?",
                     (str(exc)[:500], user_id, int(published["id"]))
@@ -2962,34 +3479,68 @@ async def show_failed_deliveries(update: Update, context: ContextTypes.DEFAULT_T
     if not is_admin(update.effective_user.id):
         return
     rows = db.execute("""SELECT * FROM (
-        SELECT d.user_id,d.product_id AS content_id,d.error,d.retry_count,p.name,'سریال' AS kind,d.created_at
+        SELECT d.user_id,d.product_id AS content_id,d.error,d.retry_count,p.name,
+               'سریال' AS kind,d.status,d.created_at
         FROM vip_deliveries d JOIN products p ON p.id=d.product_id
-        WHERE d.status IN ('failed','pending')
+        WHERE d.status IN ('failed','pending','unknown')
         UNION ALL
-        SELECT d.user_id,d.episode_id AS content_id,d.error,0 AS retry_count,p.name,'قسمت' AS kind,d.created_at
+        SELECT d.user_id,d.episode_id AS content_id,d.error,0 AS retry_count,p.name,
+               'قسمت' AS kind,d.status,d.created_at
         FROM vip_episode_deliveries d JOIN products p ON p.id=d.episode_id
-        WHERE d.status IN ('failed','pending')
-    ) ORDER BY created_at DESC LIMIT 25""").fetchall()
+        WHERE d.status IN ('failed','pending','unknown')
+    ) ORDER BY created_at DESC LIMIT 50""").fetchall()
     attempts = db.execute(
         "SELECT id,user_id,product_id,access_type,error_text FROM delivery_attempts "
-        "WHERE status='failed' ORDER BY attempted_at DESC LIMIT 15"
+        "WHERE status='failed' ORDER BY attempted_at DESC LIMIT 25"
     ).fetchall()
     if not rows and not attempts:
-        await update.callback_query.message.reply_text("ارسال ناموفقی در صف وجود ندارد.")
+        await update.callback_query.edit_message_text(
+            "کنترل ارسال\n\nدر حال حاضر موردی برای بررسی یا ارسال مجدد وجود ندارد.",
+            reply_markup=TelegramInlineKeyboardMarkup([[
+                InlineKeyboardButton("🔙 بازگشت", callback_data="back")
+            ]])
+        )
         return
-    lines = ["⚠️ ارسال‌های نیازمند بررسی:"]
+    status_labels = {
+        "failed": "ناموفق",
+        "pending": "در انتظار",
+        "unknown": "نامشخص؛ نیازمند بررسی دستی",
+    }
+    lines = [
+        "کنترل ارسال",
+        "موارد زیر به بررسی نیاز دارند.",
+        "برای هر مورد، دکمه ارسال مجدد همان ردیف را انتخاب کنید.",
+        "",
+        f"تعداد موارد: {len(rows) + len(attempts)}",
+        "",
+    ]
+    buttons = []
     for r in rows:
-        lines.append(f"کاربر {r['user_id']} | {r['kind']} {r['name']} | تلاش: {r['retry_count']} | {str(r['error'] or 'در انتظار')[:100]}")
-    buttons = [[InlineKeyboardButton("🔄 تلاش مجدد همه", callback_data="retry_failed")]]
+        status = str(r["status"] or "pending")
+        lines.append(
+            f"کاربر {r['user_id']} | {r['kind']} {r['name']} | "
+            f"وضعیت: {status_labels.get(status, status)} | "
+            f"{str(r['error'] or 'بدون شرح خطا')[:100]}"
+        )
+        if r["kind"] == "قسمت" and status in ("unknown", "failed"):
+            buttons.append([InlineKeyboardButton(
+                f"🔁 ارسال مجدد قسمت برای کاربر {r['user_id']} (#{r['content_id']})",
+                callback_data=f"retry_unknown_episode_{int(r['user_id'])}_{int(r['content_id'])}"
+            )])
     for attempt in attempts:
         product = db.execute("SELECT name FROM products WHERE id=?", (int(attempt["product_id"]),)).fetchone()
         name = product["name"] if product else f"محتوا #{attempt['product_id']}"
-        lines.append(f"❌ تلاش #{attempt['id']} | کاربر {attempt['user_id']} | {name} | {str(attempt['error_text'] or 'خطا')[:80]}")
+        lines.append(
+            f"❌ تلاش #{attempt['id']} | کاربر {attempt['user_id']} | "
+            f"{name} | {str(attempt['error_text'] or 'خطا')[:80]}"
+        )
         buttons.append([InlineKeyboardButton(
             f"🔁 تلاش مجدد #{attempt['id']}", callback_data=f"retry_delivery_attempt_{int(attempt['id'])}"
         )])
-    await update.callback_query.message.reply_text(
-        "\n".join(lines), reply_markup=InlineKeyboardMarkup(buttons, navigation=False)
+    buttons.append([InlineKeyboardButton("🔙 بازگشت", callback_data="back")])
+    await update.callback_query.edit_message_text(
+        clean_user_message_text("\n".join(lines)),
+        reply_markup=TelegramInlineKeyboardMarkup(buttons)
     )
 
 
@@ -3180,9 +3731,9 @@ async def render_receipt_archive(message, context, edit=False):
     ]
     markup=TelegramInlineKeyboardMarkup(buttons)
     if edit:
-        try: await message.edit_text('\n'.join(lines), reply_markup=markup)
-        except Exception: await message.reply_text('\n'.join(lines), reply_markup=markup)
-    else: await message.reply_text('\n'.join(lines), reply_markup=markup)
+        try: await message.edit_text(clean_user_message_text('\n'.join(lines)), reply_markup=markup)
+        except Exception: await message.reply_text(clean_user_message_text('\n'.join(lines)), reply_markup=markup)
+    else: await message.reply_text(clean_user_message_text('\n'.join(lines)), reply_markup=markup)
 
 def delete_archived_order_and_receipt(order_id, admin_id):
     """Atomically remove one archived receipt/order and repair its linked VIP entitlement."""
@@ -3335,7 +3886,7 @@ async def render_pending_orders(message, offset=0, edit=False):
     if not rows:
         text = "📋 سفارش در انتظار بررسی وجود ندارد."
         markup = TelegramInlineKeyboardMarkup([
-            [InlineKeyboardButton("🔙 بازگشت به پنل مدیریت", callback_data="admin")]
+            [InlineKeyboardButton("🔙 بازگشت", callback_data="back")]
         ])
     else:
         page = offset // page_size + 1
@@ -3369,7 +3920,7 @@ async def render_pending_orders(message, offset=0, edit=False):
         if nav:
             keyboard.append(nav)
         keyboard.append([InlineKeyboardButton("🗑 حذف همه درخواست‌های بدون رسیدِ بیش از ۲۴ ساعت", callback_data="purge_all_orders_confirm")])
-        keyboard.append([InlineKeyboardButton("🔙 بازگشت به پنل مدیریت", callback_data="admin")])
+        keyboard.append([InlineKeyboardButton("🔙 بازگشت", callback_data="back")])
         text = "".join(lines)
         markup = TelegramInlineKeyboardMarkup(keyboard)
     if edit:
@@ -3436,15 +3987,46 @@ def _save_pending_episode(parent_id, file_id, file_type, file_unique_id, file_na
     db.commit()
     return int(cur.lastrowid), True
 
+def _normalize_series_name(value):
+    """Normalize Persian/Arabic spelling and spacing for duplicate series checks."""
+    name = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    name = name.translate(str.maketrans({"ي": "ی", "ى": "ی", "ك": "ک", "ۀ": "ه", "ة": "ه"}))
+    name = name.replace("\u200c", " ").replace("\u200f", "").replace("\u200e", "")
+    name = "".join(ch for ch in unicodedata.normalize("NFKD", name)
+                   if unicodedata.category(ch) != "Mn")
+    return " ".join(name.split())
+
+
+def _find_duplicate_series(name):
+    """Return a non-deleted series with the same normalized display name."""
+    normalized = _normalize_series_name(name)
+    if not normalized:
+        return None
+    rows = db.execute(
+        "SELECT id,name FROM products WHERE category='series' AND deleted_at IS NULL"
+    ).fetchall()
+    return next((row for row in rows if _normalize_series_name(row["name"]) == normalized), None)
+
+
 def _normalize_episode_filename(value):
     """Normalize Telegram filenames for duplicate checks without changing stored names."""
     name = str(value or "").replace("\\", "/").rsplit("/", 1)[-1]
     name = unicodedata.normalize("NFKC", name).casefold()
+    # Treat common Persian/Arabic keyboard variants as the same filename.
+    name = name.translate(str.maketrans({"ي": "ی", "ى": "ی", "ك": "ک", "ۀ": "ه", "ة": "ه"}))
+    # Strip file extension, diacritics, tatweel and invisible direction/joining marks.
+    name = re.sub(r"\.[^.]+$", "", name)
+    name = name.replace("ـ", "")
+    name = "".join(ch for ch in unicodedata.normalize("NFKD", name)
+                   if unicodedata.category(ch) != "Mn")
+    name = "".join(ch for ch in name if ch not in "\u200c\u200d\u200e\u200f\u202a\u202b\u202c\u202d\u202e\ufeff")
+    name = re.sub(r"[\W_]+", " ", name, flags=re.UNICODE)
     return " ".join(name.split())
 
 
-def _find_episode_duplicate(parent_id, file_id=None, file_unique_id=None, file_name=None):
-    """Find the same upload anywhere in this series, including pending rows and batch queues."""
+def _find_episode_duplicate(parent_id, file_id=None, file_unique_id=None, file_name=None,
+                            exclude_session_id=None):
+    """Find the same upload in this series, optionally excluding the caller's own batch queue."""
     products = db.execute(
         "SELECT id,episode_number,name,file_name,active,file_id,file_unique_id "
         "FROM products WHERE parent_id=? AND category='episode' AND deleted_at IS NULL ORDER BY id",
@@ -3459,8 +4041,9 @@ def _find_episode_duplicate(parent_id, file_id=None, file_unique_id=None, file_n
     queued = db.execute(
         "SELECT i.file_id,i.file_unique_id,i.file_name,i.source_chat_id,i.source_message_id "
         "FROM episode_batch_items i JOIN episode_batch_sessions s ON s.id=i.session_id "
-        "WHERE s.parent_id=? AND s.status='collecting' ORDER BY i.id",
-        (int(parent_id),),
+        "WHERE s.parent_id=? AND s.status='collecting' "
+        "AND (? IS NULL OR s.id<>?) ORDER BY i.id",
+        (int(parent_id), exclude_session_id, exclude_session_id),
     ).fetchall()
     for row in queued:
         if ((file_unique_id and row["file_unique_id"] == file_unique_id)
@@ -3705,7 +4288,7 @@ async def _edit_episode_batch_status(bot, collecting, chat_id, text_value, marku
             # Telegram rejects no-op edits and edits to deleted/old messages.
             if "message is not modified" not in str(exc).lower():
                 log.warning("Could not edit episode batch status message: %s", exc)
-    sent = await bot.send_message(chat_id=chat_id, text=text_value, reply_markup=markup)
+    sent = await bot.send_message(chat_id=chat_id, text=clean_user_message_text(text_value), reply_markup=markup)
     collecting["status_message_id"] = sent.message_id
     collecting["status_chat_id"] = sent.chat_id
     return sent
@@ -3732,12 +4315,12 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # does not allow them on editMessageText.
         if markup is None or isinstance(markup, TelegramInlineKeyboardMarkup):
             try:
-                return await raw_q.edit_message_text(text=text, *args, **kwargs)
+                return await raw_q.edit_message_text(text=clean_user_message_text(text), *args, **kwargs)
             except Exception as exc:
                 if "message is not modified" in str(exc).lower():
                     return None
                 log.warning("Inline page edit failed; sending replacement message: %s", exc)
-        return await raw_q.message.reply_text(text, *args, **kwargs)
+        return await raw_q.message.reply_text(clean_user_message_text(text), *args, **kwargs)
     q = SimpleNamespace(answer=raw_q.answer, from_user=raw_q.from_user, data=raw_q.data,
                         message=raw_q.message, edit_message_text=bottom_reply)
     uid, action = q.from_user.id, q.data
@@ -3807,7 +4390,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.message.reply_text("هنوز سریالی در آرشیو ثبت نشده است.", reply_markup=persistent_admin_keyboard("admin"))
             return
         buttons = [[InlineKeyboardButton(str(row["name"])[:55], callback_data=f"episode_renumber_series_{int(row['id'])}")] for row in series_rows]
-        buttons.append([InlineKeyboardButton("🔙 پنل مدیریت", callback_data="admin")])
+        buttons.append([InlineKeyboardButton("🔙 بازگشت", callback_data="back")])
         await q.message.reply_text("🔢 تغییر شماره قسمت\nابتدا سریال را انتخاب کنید:", reply_markup=TelegramInlineKeyboardMarkup(buttons))
         return
 
@@ -4168,6 +4751,23 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         try:
             db.execute("BEGIN IMMEDIATE")
+            # Recheck identity/name duplicates while holding the write lock.
+            # The preview is not a reservation: another upload may have been
+            # registered or queued before the administrator confirms this batch.
+            for item in new_items:
+                duplicate = _find_episode_duplicate(
+                    parent_id, item.get("file_id"), item.get("file_unique_id"),
+                    item.get("file_name"), exclude_session_id=state.get("session_id")
+                )
+                if duplicate:
+                    db.rollback()
+                    await q.message.reply_text(
+                        "⚠️ این قسمت در همین سریال از زمان پیش‌نمایش ثبت یا در صف قرار گرفته است؛ "
+                        "برای جلوگیری از ثبت تکراری، ذخیره گروهی متوقف شد. لطفاً فایل‌های باقی‌مانده را دوباره بررسی کنید."
+                    )
+                    context.user_data.pop("episode_batch_state", None)
+                    context.user_data.pop("admin_state", None)
+                    return
             # Move existing numbers out of the way first, then assign final
             # contiguous positions. File IDs and all delivery metadata stay intact.
             for item in combined:
@@ -4288,120 +4888,250 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # from episode lists, archive item actions, price editors and subscription
     # management sub-pages too (not only from the top-level menus).
     nav_prefixes = (
-        "product_", "plan_", "episodes_",
-        "archive_open_", "archive_preview_", "archive_editname_", "archive_editnumber_", "archive_dups_",
-        "archive_editprice_", "archive_replace_", "series_finish_", "series_reopen_", "vip_edit_",
-        "vip_setprice_", "vip_toggle_", "bulkprice_", "pickprice_",
-        "seriesprice_", "sub_suspend_", "sub_resume_", "deactivate_",
-        "activate_", "delete_", "archive_",
-        "vip_edit_", "vip_setprice_", "vip_toggle_", "bulkprice_",
-        "pickprice_", "episodes_", "product_", "plan_",
-        "episode_renumber_series_", "episode_renumber_pick_", "teaser_build_", "choose_series_",
-        "episode_page_", "orders_page_", "receipt_page_",
-        "seriesprice_", "pickprice_", "bulkprice_",
-        "episode_batch_count_", "episode_batch_resume_", "customer_history_", "history_page_", "vip_history_page_", "admin_sec_", "admin_section_page_",
+        "product_", "plan_", "episodes_", "archive_",
+        "series_finish_", "series_reopen_", "vip_edit_", "vip_setprice_",
+        "vip_toggle_", "vip_plan_toggle_", "bulkprice_", "pickprice_", "seriesprice_",
+        "sub_suspend_", "sub_resume_", "deactivate_", "activate_", "delete_",
+        "receipt_delete_", "retry_delivery_attempt_", "episode_renumber_series_", "episode_renumber_pick_", "teaser_build_",
+        "choose_series_", "episode_page_", "orders_page_", "receipt_page_",
+        "episode_batch_count_", "episode_batch_resume_", "customer_history_",
+        "history_page_", "vip_history_page_", "vip_migration_review_user_",
+        "admin_sec_", "admin_section_page_",
     )
     nav_actions = {
         "home", "series", "vip", "my_subscription",
-        "history", "vip_history", "vip_catalog", "admin", "manage_products", "vip_migration_review",
+        "history", "vip_history", "vip_catalog", "view_series", "admin", "manage_products", "vip_migration_review",
         "manage_inactive", "manage_delete", "manage_subscriptions",
         "archive_admin", "archive_series", "archive_search", "series_upload_review",
         "series_status_review", "teaser_series", "episode_renumber_menu", "add_series_new",
         "archive_search_results",
         "catalog_report", "reports", "delivery_report_purchase", "delivery_report_vip", "customers", "customer_lookup", "orders", "receipt_archive", "dashboard",
-        "prices", "product_prices", "failed_deliveries", "add_series",
-        "add_episode", "manualsub", "finish_price_selection",
+        "prices", "product_prices", "failed_deliveries", "add_series", "admin_backup", "admin_restore_prompt",
+        "add_episode", "add_series", "series_name_prompt", "series_episode_count_prompt",
+        "series_price_choice", "series_price_manual", "manualsub", "finish_price_selection",
         "receipt_filter_customer", "receipt_filter_dates", "receipt_filter_amount", "receipt_filter_status",
     }
     is_back = action == "back"
-    # Top-level Admin dashboard entries are views within the same Admin root.
-    # They must not create an extra history level; the single Admin Back key
-    # always returns directly to the customer Home menu.
-    admin_root_actions = {
-        "dashboard", "reports", "delivery_report_purchase", "delivery_report_vip", "customers", "customer_lookup", "orders", "catalog_report",
-        "failed_deliveries", "manage_subscriptions", "vip_migration_review",
-    }
-    # VIP purchase is a real child page: it must be pushed onto history so
-    # Back returns to the previous page (normally Home), unlike the simple
-    # root shortcuts that only replace the content of the Home screen.
-    # Series, subscription details and history are real pages, not aliases
-    # for Home. Keeping them on the stack means Back from a selected item or
-    # nested catalog returns to the exact list/detail page the user came from.
-    root_menu_actions = set()
     if is_back:
+        current_before_back = context.user_data.get("current_page")
+        if current_before_back == "admin_restore_prompt":
+            context.user_data.pop("awaiting_db_restore_upload", None)
+            staged_restore = context.user_data.pop("pending_db_restore_path", None)
+            if staged_restore:
+                try:
+                    if os.path.isfile(staged_restore):
+                        os.remove(staged_restore)
+                except OSError:
+                    log.warning("Could not remove cancelled database restore staging file")
         history_stack = context.user_data.setdefault("nav_history", [])
-        if history_stack:
+        current_page = str(context.user_data.get("current_page") or "")
+        # Deep pages return to the heading of their active workflow in one
+        # Back action. The heading itself then returns to its parent menu.
+        back_anchor_prefixes = ()
+        if current_page.startswith(("choose_series_", "episode_batch_")):
+            back_anchor_prefixes = ("add_episode", "series_upload_review", "add_series", "add_series_new")
+        elif current_page in ("series_name_prompt", "series_episode_count_prompt",
+                              "series_price_choice", "series_price_manual"):
+            back_anchor_prefixes = ("add_series_new", "add_series")
+        elif current_page.startswith(("archive_open_", "archive_preview_", "archive_editname_",
+                                      "archive_editnumber_", "archive_editprice_", "archive_replace_",
+                                      "archive_dups_", "series_finish_", "series_reopen_")):
+            back_anchor_prefixes = (
+                "archive_series", "manage_products", "manage_inactive", "manage_delete",
+                "series_upload_review", "series_status_review",
+            )
+        elif current_page.startswith("delete_"):
+            back_anchor_prefixes = ("manage_delete",)
+        elif current_page.startswith(("activate_", "deactivate_")):
+            back_anchor_prefixes = ("manage_products", "manage_inactive")
+        elif current_page.startswith("retry_delivery_attempt_"):
+            back_anchor_prefixes = ("failed_deliveries",)
+        elif current_page.startswith("receipt_delete_"):
+            back_anchor_prefixes = ("receipt_archive",)
+        elif current_page.startswith(("vip_edit_", "vip_setprice_", "vip_plan_toggle_")):
+            back_anchor_prefixes = ("prices",)
+        elif current_page.startswith("vip_toggle_"):
+            back_anchor_prefixes = ("vip_catalog",)
+        elif current_page.startswith(("seriesprice_", "bulkprice_", "pickprice_")):
+            back_anchor_prefixes = ("product_prices",)
+        elif current_page == "finish_price_selection":
+            back_anchor_prefixes = ("pickprice_",)
+        elif current_page.startswith(("episode_renumber_series_", "episode_renumber_pick_")):
+            back_anchor_prefixes = ("episode_renumber_menu",)
+        elif current_page.startswith("customer_history_"):
+            back_anchor_prefixes = ("customer_lookup", "customers")
+        elif current_page.startswith("vip_migration_review_user_"):
+            back_anchor_prefixes = ("vip_migration_review",)
+        elif current_page.startswith("sub_suspend_") or current_page.startswith("sub_resume_"):
+            back_anchor_prefixes = ("manage_subscriptions",)
+        elif current_page.startswith("teaser_build_"):
+            back_anchor_prefixes = ("teaser_series", "archive_series")
+        elif current_page == "archive_search_results":
+            back_anchor_prefixes = ("archive_search",)
+        elif current_page.startswith("product_") and current_page.split("_", 1)[1].isdigit():
+            back_anchor_prefixes = ("episodes_", "view_series", "series")
+        elif current_page.startswith("plan_"):
+            back_anchor_prefixes = ("vip", "vip_catalog")
+        elif current_page in ("admin_backup", "admin_restore_prompt"):
+            back_anchor_prefixes = ("admin_sec_maintenance",)
+        back_anchor = next(
+            (entry for entry in reversed(history_stack)
+             if any(entry == prefix or entry.startswith(prefix) for prefix in back_anchor_prefixes)),
+            None,
+        )
+        if current_page.startswith("admin_section_page_"):
+            section_parts = current_page.split("_")
+            section_name = section_parts[3] if len(section_parts) > 3 else "series"
+            action = f"admin_sec_{section_name}"
+        elif back_anchor:
+            anchor_index = len(history_stack) - 1 - history_stack[::-1].index(back_anchor)
+            del history_stack[anchor_index:]
+            action = back_anchor
+        elif history_stack:
             action = history_stack.pop()
         else:
-            # Recover a sensible parent when a stale keyboard is pressed after
-            # a restart or when the session history is empty. Admin root goes
-            # Home; Admin child pages go to Admin; Content pages go to Admin.
-            bottom_menu = context.user_data.get("bottom_menu")
-            current_page = context.user_data.get("current_page")
-            if is_admin(uid) and bottom_menu == "content":
+            # Recover the nearest known admin section when session history is
+            # unavailable. An admin section heading itself returns to Admin.
+            admin_heading_routes = (
+                ("add_episode", ("choose_series_", "episode_batch_")),
+                ("add_series_new", ("series_name_prompt", "series_episode_count_prompt", "series_price_choice", "series_price_manual")),
+                ("manage_delete", ("delete_",)),
+                ("failed_deliveries", ("retry_delivery_attempt_",)),
+                ("receipt_archive", ("receipt_delete_",)),
+                ("archive_series", ("archive_open_", "archive_preview_", "archive_editname_", "archive_editnumber_", "archive_editprice_", "archive_replace_", "archive_dups_", "series_finish_", "series_reopen_")),
+                ("prices", ("vip_edit_", "vip_setprice_", "vip_plan_toggle_")),
+                ("vip_catalog", ("vip_toggle_",)),
+                ("product_prices", ("seriesprice_", "bulkprice_", "pickprice_")),
+                ("pickprice_", ("finish_price_selection",)),
+                ("episode_renumber_menu", ("episode_renumber_series_", "episode_renumber_pick_")),
+                ("customer_lookup", ("customer_history_",)),
+                ("vip_migration_review", ("vip_migration_review_user_",)),
+                ("manage_subscriptions", ("sub_suspend_", "sub_resume_")),
+                ("teaser_series", ("teaser_build_",)),
+                ("archive_search", ("archive_search_results",)),
+                ("admin_sec_maintenance", ("admin_backup", "admin_restore_prompt")),
+            )
+            inferred_heading = next(
+                (heading for heading, prefixes in admin_heading_routes
+                 if any(current_page == prefix or current_page.startswith(prefix) for prefix in prefixes)),
+                None,
+            )
+            admin_parent_routes = (
+                ("admin_sec_series", ("add_episode", "add_series", "add_series_new", "choose_series_", "episode_", "manage_products", "manage_inactive", "manage_delete", "delete_", "archive_", "series_", "series_upload_review", "series_status_review", "teaser_")),
+                ("admin_sec_finance", ("prices", "product_prices", "vip_edit_", "vip_setprice_", "vip_plan_toggle_", "seriesprice_", "bulkprice_", "pickprice_", "receipt_", "receipt_delete_")),
+                ("admin_sec_customers", ("customer_", "customers", "orders", "manage_subscriptions", "manualsub", "vip_migration_review", "purge_")),
+                ("admin_sec_delivery", ("failed_deliveries", "retry_delivery_attempt_", "retry_")),
+                ("admin_sec_reports", ("reports", "dashboard", "catalog_report", "delivery_report_")),
+                ("admin_sec_maintenance", ("admin_backup", "admin_restore")),
+            )
+            inferred_parent = next(
+                (section for section, prefixes in admin_parent_routes
+                 if any(current_page == prefix or current_page.startswith(prefix) for prefix in prefixes)),
+                None,
+            )
+            if is_admin(uid) and inferred_heading:
+                action = inferred_heading
+            elif is_admin(uid) and inferred_parent:
+                action = inferred_parent
+            elif is_admin(uid) and current_page.startswith("admin_sec_"):
                 action = "admin"
-            elif is_admin(uid) and bottom_menu == "admin" and current_page != "admin":
+            elif is_admin(uid) and current_page == "admin":
+                action = "home"
+            elif is_admin(uid) and context.user_data.get("bottom_menu") == "content":
+                action = "admin_sec_series"
+            elif is_admin(uid) and context.user_data.get("bottom_menu") == "admin":
                 action = "admin"
             else:
                 action = "home"
         context.user_data["current_page"] = action
-    elif action in root_menu_actions:
-        # These controls only replace the content shown from Home; they are
-        # not independent navigation pages. Normalize their history origin to
-        # Home so opening VIP from one of them still takes exactly one Back
-        # action to the main menu.
-        context.user_data["nav_history"] = []
-        context.user_data["current_page"] = "home"
     elif action == "admin" and is_admin(uid):
         # The Admin panel is a navigation root. A direct "Admin panel" shortcut
         # from any page must not push that child page onto the stack, otherwise
         # Back from Admin can reopen the page the user just left.
         context.user_data["nav_history"] = ["home"]
         context.user_data["current_page"] = "admin"
-    elif action in admin_root_actions and is_admin(uid):
-        # Dashboard/report/list screens exposed directly on the Admin keyboard
-        # are part of that same page, not child pages with another Back step.
-        context.user_data["nav_history"] = ["home"]
-        context.user_data["current_page"] = "admin"
+    elif action.startswith("admin_sec_") and is_admin(uid):
+        # A section is a stable menu heading. If a child explicitly navigates
+        # back to an already-recorded heading, trim the stack to its parent
+        # instead of recording the same heading again (which creates a loop).
+        target_page = action
+        history_stack = context.user_data.setdefault("nav_history", [])
+        if target_page in history_stack:
+            target_index = len(history_stack) - 1 - history_stack[::-1].index(target_page)
+            del history_stack[target_index:]
+        else:
+            current_page = context.user_data.get("current_page", "admin")
+            if current_page and current_page != target_page:
+                history_stack.append(current_page)
+        context.user_data["current_page"] = target_page
     elif action == "series":
         # The customer series catalog is a root destination. "Back to series"
         # from a product/episode page must not push that page onto the stack,
         # or the next Back would reopen the page the user just left.
         context.user_data["nav_history"] = ["home"]
         context.user_data["current_page"] = "series"
-    elif action == "archive_series" and is_admin(uid):
-        # The archive is a nested admin root. A return-to-archive link from
-        # review/teaser pages must not create a loop back to the page just left.
-        parent_page = "archive_admin" if context.user_data.get("current_page") == "archive_admin" else "admin"
-        context.user_data["nav_history"] = [parent_page]
-        context.user_data["current_page"] = "archive_series"
-    elif action == "archive_admin" and is_admin(uid):
-        # Archive management is a nested root inside Admin; its Back destination
-        # is always the Admin panel, not an arbitrary archive detail screen.
-        context.user_data["nav_history"] = ["admin"]
-        context.user_data["current_page"] = "archive_admin"
+    elif action in ("archive_series", "archive_admin") and is_admin(uid):
+        # Archive screens retain the actual menu that opened them. Returning
+        # from an archive detail/review page trims to the existing archive
+        # heading instead of adding a duplicate heading to the history.
+        target_page = action
+        history_stack = context.user_data.setdefault("nav_history", [])
+        current_page = context.user_data.get("current_page", "admin")
+        if target_page in history_stack:
+            target_index = len(history_stack) - 1 - history_stack[::-1].index(target_page)
+            del history_stack[target_index:]
+        elif current_page and current_page != target_page:
+            history_stack.append(current_page)
+        context.user_data["current_page"] = target_page
     elif action == "episode_renumber_menu" and is_admin(uid):
-        # "Choose another series" returns from a selected-series list to its
-        # chooser. Do not push that child list again, or Back would reopen it.
+        # Returning from a selected-series/episode screen to this chooser
+        # consumes the chooser entry already on the stack. A fresh entry
+        # from another menu instead records that menu as the parent.
         current_page = context.user_data.get("current_page", "admin")
         history_stack = context.user_data.setdefault("nav_history", [])
-        if not str(current_page).startswith(("episode_renumber_series_", "episode_renumber_pick_")):
-            if current_page and current_page != "episode_renumber_menu":
-                history_stack.append(current_page)
+        from_child = str(current_page).startswith(("episode_renumber_series_", "episode_renumber_pick_"))
+        if from_child:
+            if history_stack and history_stack[-1] == "episode_renumber_menu":
+                history_stack.pop()
+        elif current_page and current_page != "episode_renumber_menu":
+            history_stack.append(current_page)
         context.user_data["current_page"] = "episode_renumber_menu"
-    elif action == "add_episode" and is_admin(uid):
-        # Add Episode is a workflow opened from the Admin panel. Anchor its
-        # Back destination to Admin even for users carrying stale session state.
-        history_stack = context.user_data.setdefault("nav_history", [])
-        if context.user_data.get("current_page") != "add_episode":
-            history_stack.append("admin")
-        context.user_data["current_page"] = "add_episode"
     else:
         current_page = context.user_data.get("current_page", "home")
-        if (action in nav_actions or action.startswith(nav_prefixes)) and action != current_page:
+        # Pagination stays inside the same menu heading; it must not add a
+        # fake history level or make Back reopen the previous numbered page.
+        pagination_prefixes = (
+            "admin_section_page_", "episode_page_", "orders_page_", "receipt_page_",
+            "history_page_", "vip_history_page_",
+        )
+        is_pagination = action.startswith(pagination_prefixes)
+        # Archive episode pages use archive_open_<series_id>_p<page>. Treat
+        # these as in-place pagination and keep the series detail as the
+        # canonical Back destination instead of stacking every numbered page.
+        archive_episode_page = re.fullmatch(r"archive_open_(\d+)_p(\d+)", action)
+        if archive_episode_page:
+            is_pagination = True
+            context.user_data["current_page"] = f"archive_open_{archive_episode_page.group(1)}"
+        if action.startswith("customer_history_"):
+            try:
+                is_pagination = int(action.rsplit("_", 1)[1]) > 0
+            except (TypeError, ValueError):
+                is_pagination = False
+        if (action in nav_actions or action.startswith(nav_prefixes)) and action != current_page and not is_pagination:
             history_stack = context.user_data.setdefault("nav_history", [])
-            if current_page:
+            # Explicit links such as "back to customer search" or "back to
+            # archive" may target a page already on the stack. Trim to that
+            # page's parent rather than pushing the current child and creating
+            # a Back loop.
+            if action in history_stack:
+                target_index = len(history_stack) - 1 - history_stack[::-1].index(action)
+                del history_stack[target_index:]
+            elif current_page:
                 history_stack.append(current_page)
+            context.user_data["current_page"] = action
+        elif action.startswith("admin_section_page_"):
+            # A paginated section is still the same menu heading, but retain
+            # the page marker so Back can restore page one of that section.
             context.user_data["current_page"] = action
 
     # Keep a contextual navigation bar pinned at the bottom on every non-home page.
@@ -4459,25 +5189,39 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.message.reply_text("⚙️ منوی مدیریت و راهبری:", reply_markup=persistent_admin_keyboard(target_menu or "admin"))
     elif context.user_data.get("nav_keyboard") != "page":
         context.user_data["nav_keyboard"] = "page"
-        if action in root_menu_actions:
-            context.user_data["bottom_menu"] = "main"
-            await q.message.reply_text("برای جابه‌جایی بین بخش‌ها از گزینه‌های اصلی پایین استفاده کنید.",
-                                       reply_markup=persistent_home_keyboard(is_admin(uid)))
-        else:
-            await q.message.reply_text("برای جابه‌جایی بین بخش‌ها از دکمه‌های پایین استفاده کنید.",
-                                       reply_markup=persistent_main_keyboard(is_admin(uid)))
+        await q.message.reply_text("برای جابه‌جایی بین بخش‌ها از دکمه‌های پایین استفاده کنید.",
+                                   reply_markup=persistent_main_keyboard(is_admin(uid)))
+
+    if action == "user_panel":
+        context.user_data["nav_history"] = ["home"]
+        context.user_data["current_page"] = "user_panel"
+        context.user_data["bottom_menu"] = "users"
+        await q.edit_message_text(
+            "👤 پنل اصلی کاربران\n\nبخش موردنظر را انتخاب کنید:",
+            reply_markup=main_keyboard(is_admin(uid)),
+        )
+        return
 
     if action == "admin":
         if not is_admin(uid):
             return
+        pending_restore = context.user_data.pop("pending_db_restore_path", None)
+        context.user_data.pop("awaiting_db_restore_upload", None)
+        if pending_restore:
+            try:
+                if os.path.exists(pending_restore):
+                    os.remove(pending_restore)
+            except OSError:
+                log.warning("Could not remove cancelled database restore staging file")
         context.user_data["bottom_menu"] = "admin"
         context.user_data["current_page"] = "admin"
-        await q.edit_message_text("💎 Diamond VIP | پنل مدیریت\n\nیکی از ۶ بخش را انتخاب کنید:",
+        await q.edit_message_text("💎 Diamond VIP | پنل مدیریت\n\nیکی از ۷ بخش را انتخاب کنید:",
                                   reply_markup=admin_keyboard())
         return
 
     if action.startswith("admin_sec_") or action.startswith("admin_section_page_"):
-        if not is_admin(uid):
+        if not admin_can_callback(uid, action):
+            await q.answer("⛔ شما به این بخش دسترسی ندارید.", show_alert=True)
             return
         if action.startswith("admin_section_page_"):
             parts = action.split("_")
@@ -4492,53 +5236,73 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if section == "buyers":
             section = "customers"  # compatibility with old keyboards
         sections = {
-            "customers": ("👥 مدیریت مشتریان", [
-                ("🔎 جست‌وجو و پرونده کامل مشتری", "customer_lookup"),
+            "customers": ("👥 مشتریان", [
+                ("🔎 پرونده مشتری", "customer_lookup"),
                 ("👥 آمار مشتریان", "customers"),
-                ("📋 سفارش‌های در انتظار", "orders"),
-                ("👑 مدیریت اشتراک‌های VIP", "manage_subscriptions"),
-                ("➕ افزودن/تمدید دستی VIP", "manualsub"),
-                ("🧩 بررسی سوابق قدیمی VIP", "vip_migration_review"),
+                ("📋 سفارش‌های منتظر", "orders"),
+                ("👑 اشتراک‌های VIP", "manage_subscriptions"),
+                ("➕ تمدید دستی VIP", "manualsub"),
+                ("🧩 سوابق قدیمی VIP", "vip_migration_review"),
             ]),
-            "finance": ("💰 امور مالی و فروش", [
+            "finance": ("💰 امور مالی و قیمت‌گذاری", [
                 ("🧾 آرشیو رسیدها", "receipt_archive"),
+                ("👑 قیمت و مدیریت پلن‌های VIP", "prices"),
+                ("🎬 قیمت‌گذاری سریال‌ها و قسمت‌ها", "product_prices"),
             ]),
-            "series": ("🎬 مدیریت سریال و قسمت‌ها", [
+            "series": ("🎬 سریال‌ها و قسمت‌ها", [
                 ("➕ افزودن سریال", "add_series"),
                 ("➕ افزودن قسمت", "add_episode"),
-                ("🗂 مدیریت محتوا", "manage_products"),
-                ("🗃 آرشیو و پایان سریال", "archive_series"),
-                ("🔢 تغییر شماره قسمت", "episode_renumber_menu"),
-                ("💰 قیمت سریال‌ها", "product_prices"),
-                ("👑 قیمت پلن‌های VIP", "prices"),
+                ("🗂 مدیریت سریال‌ها", "manage_products"),
+                ("🗃 آرشیو سریال‌ها", "archive_series"),
+                ("🔢 شماره‌گذاری قسمت", "episode_renumber_menu"),
             ]),
             "delivery": ("📨 کنترل ارسال", [
-                ("⚠️ صف ارسال‌های ناموفق و نامشخص", "failed_deliveries"),
+                ("⚠️ صف ارسال‌های ناموفق", "failed_deliveries"),
             ]),
-            "reports": ("📊 گزارش‌های مدیریتی", [
-                ("📊 گزارش فروش تکی و VIP", "reports"),
-                ("📨 گزارش تحویل خرید تکی", "delivery_report_purchase"),
-                ("💎 گزارش تحویل VIP", "delivery_report_vip"),
-                ("📈 داشبورد مدیریتی", "dashboard"),
+            "buyer_requests": ("🧾 پیگیری درخواست خریداران", [
+                ("📋 سفارش‌های در انتظار بررسی", "orders"),
+                ("🧾 آرشیو رسیدها", "receipt_archive"),
+                ("📨 پیگیری تحویل خرید تکی", "delivery_report_purchase"),
+                ("💎 پیگیری تحویل اشتراک VIP", "delivery_report_vip"),
+                ("⚠️ ارسال‌های ناموفق", "failed_deliveries"),
+            ]),
+            "reports": ("📊 گزارش‌ها", [
+                ("📊 گزارش فروش", "reports"),
+                ("📨 تحویل خرید تکی", "delivery_report_purchase"),
+                ("💎 تحویل VIP", "delivery_report_vip"),
+                ("📈 داشبورد", "dashboard"),
                 ("📚 گزارش سریال‌ها", "catalog_report"),
             ]),
             "settings": ("⚙️ تنظیمات ربات", [
-                ("👑 قیمت و وضعیت پلن‌های VIP", "prices"),
-                ("🎬 قیمت پیش‌فرض سریال‌ها", "product_prices"),
-                ("🗃 مدیریت سریال‌ها و قیمت هر سریال", "archive_series"),
-                ("ℹ️ وضعیت تنظیمات", "admin_settings_info"),
+                ("ℹ️ وضعیت ربات", "admin_settings_status"),
+                ("🛟 پشتیبان‌گیری و نگهداری", "admin_sec_maintenance"),
+            ]),
+            "maintenance": ("🛟 پشتیبان‌گیری و نگهداری", [
+                ("🛟 ایجاد نسخه پشتیبان", "admin_backup"),
+                ("♻️ بازیابی نسخه پشتیبان", "admin_restore_prompt"),
             ]),
         }
         if section not in sections:
             await q.answer("بخش نامعتبر است.", show_alert=True)
             return
+        # The section title is a real navigation level. Its parent is
+        # whichever page opened the section (normally the Admin dashboard).
+        # Page-number changes remain within this same section title.
+        if action.startswith("admin_section_page_"):
+            context.user_data["current_page"] = action
+        else:
+            context.user_data["current_page"] = f"admin_sec_{section}"
         title, entries = sections[section]
         allowed_entries = [(label, dest) for label, dest in entries if admin_can_callback(uid, dest)]
-        page_size = 2
+        page_size = 4
         total_pages = max(1, (len(allowed_entries) + page_size - 1) // page_size)
         section_page = min(section_page, total_pages - 1)
         visible_entries = allowed_entries[section_page * page_size:(section_page + 1) * page_size]
-        rows = [[InlineKeyboardButton(label, callback_data=dest)] for label, dest in visible_entries]
+        rows = [
+            [InlineKeyboardButton(label, callback_data=dest)
+             for label, dest in visible_entries[i:i + 2]]
+            for i in range(0, len(visible_entries), 2)
+        ]
         page_nav = []
         if section_page > 0:
             page_nav.append(InlineKeyboardButton("⬅️ صفحه قبل", callback_data=f"admin_section_page_{section}_{section_page-1}"))
@@ -4546,11 +5310,14 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             page_nav.append(InlineKeyboardButton("صفحه بعد ➡️", callback_data=f"admin_section_page_{section}_{section_page+1}"))
         if page_nav:
             rows.append(page_nav)
-        rows.append([InlineKeyboardButton("🔙 بازگشت به پنل مدیریت", callback_data="admin")])
-        rows.append([InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")])
+        rows.append([
+            InlineKeyboardButton("🔙 بازگشت", callback_data="back"),
+            InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin"),
+            InlineKeyboardButton("🏠 منوی اصلی", callback_data="home"),
+        ])
         await q.edit_message_text(
-            f"💎 Diamond VIP\\n{title}\\nصفحه {section_page+1} از {total_pages}\\n\\nحداکثر دو گزینه عملیاتی در هر صفحه:",
-            reply_markup=InlineKeyboardMarkup(rows)
+            f"Diamond VIP\n{title}\nصفحه {section_page+1} از {total_pages}\n\nبرای ادامه، یکی از گزینه‌های زیر را انتخاب کنید:",
+            reply_markup=TelegramInlineKeyboardMarkup(rows)
         )
         return
 
@@ -4558,25 +5325,136 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.answer("مدیریت نقش‌ها از منوی عملیاتی حذف شده است.", show_alert=True)
         return
 
-    if action == "admin_settings_info":
+    if action == "admin_settings_status":
         if not is_admin(uid):
             return
-        base_row = db.execute("SELECT value FROM settings WHERE key='vip_base_price'").fetchone()
-        series_row = db.execute("SELECT value FROM settings WHERE key='default_series_price'").fetchone()
-        episode_row = db.execute("SELECT value FROM settings WHERE key='default_episode_price'").fetchone()
-        lines = [
-            "⚙️ وضعیت تنظیمات قابل مشاهده",
-            f"قیمت پایه VIP: {int(base_row['value']) if base_row else 0:,} تومان",
-            f"قیمت پیش‌فرض سریال: {int(series_row['value']) if series_row else 0:,} تومان",
-            f"قیمت پیش‌فرض قسمت: {int(episode_row['value']) if episode_row else 0:,} تومان",
-            "",
-            "برای تغییر قیمت‌ها از گزینه‌های زیر استفاده کنید. اطلاعات محرمانه و توکن ربات در این صفحه نمایش داده نمی‌شود."
-        ]
-        await q.edit_message_text("\n".join(lines), reply_markup=InlineKeyboardMarkup([
-            [InlineKeyboardButton("👑 مدیریت پلن‌های VIP", callback_data="prices")],
-            [InlineKeyboardButton("🎬 مدیریت قیمت سریال‌ها", callback_data="product_prices")],
-            [InlineKeyboardButton("🔙 بازگشت", callback_data="admin_sec_settings")]
-        ]))
+        await q.edit_message_text(
+            "⚙️ وضعیت ربات\\n\\n"
+            "ربات در حال اجراست. قیمت پلن‌های VIP و قیمت خرید تکی سریال‌ها از بخش «امور مالی» مدیریت می‌شوند.",
+            reply_markup=TelegramInlineKeyboardMarkup([
+                [InlineKeyboardButton("🔙 بازگشت به تنظیمات", callback_data="admin_sec_settings")],
+                [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
+            ])
+        )
+        return
+
+    if action == "admin_backup":
+        if not is_admin(uid):
+            return
+        backup_path = f"{DB_PATH}.backup-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(3)}.sqlite3"
+        backup_db = None
+        try:
+            db.commit()
+            backup_db = sqlite3.connect(backup_path)
+            db.backup(backup_db)
+            backup_db.close()
+            backup_db = None
+            check_db = sqlite3.connect(backup_path)
+            integrity = check_db.execute("PRAGMA integrity_check").fetchone()
+            check_db.close()
+            if not integrity or integrity[0] != "ok":
+                raise RuntimeError("نسخه پشتیبان از آزمون سلامت SQLite عبور نکرد.")
+            with open(backup_path, "rb") as backup_file:
+                await context.bot.send_document(
+                    chat_id=uid, document=backup_file,
+                    filename=os.path.basename(backup_path),
+                    caption="🛟 نسخه پشتیبان پایگاه داده Diamond VIP\nاین فایل را در محل امن نگهداری کنید."
+                )
+            log_admin(uid, "database_backup_created", f"file={os.path.basename(backup_path)}")
+            await q.answer("نسخه پشتیبان سالم تهیه و برای مدیر ارسال شد.")
+        except Exception as backup_error:
+            log.exception("Database backup failed")
+            await q.answer("تهیه نسخه پشتیبان ناموفق بود؛ گزارش خطا ثبت شد.", show_alert=True)
+        finally:
+            if backup_db is not None:
+                backup_db.close()
+            try:
+                if os.path.exists(backup_path):
+                    os.remove(backup_path)
+            except OSError:
+                log.warning("Could not remove temporary database backup file")
+
+        return
+
+    if action == "admin_restore_prompt":
+        if not is_admin(uid):
+            return
+        context.user_data["awaiting_db_restore_upload"] = True
+        await q.edit_message_text(
+            "♻️ بازیابی نسخه پشتیبان\n\nفایل پشتیبان معتبر SQLite با پسوند .db یا .sqlite یا .sqlite3 را ارسال کنید. "
+            "پس از بررسی سلامت فایل، پیش از جایگزینی پایگاه داده تأیید نهایی از شما گرفته می‌شود. "
+            "این کار اطلاعات فعلی را با اطلاعات نسخه پشتیبان جایگزین می‌کند.",
+            reply_markup=TelegramInlineKeyboardMarkup([
+                [InlineKeyboardButton("🔙 بازگشت", callback_data="back")],
+            ])
+        )
+        return
+
+    if action == "admin_restore_confirm":
+        if not is_admin(uid):
+            return
+        restore_path = context.user_data.get("pending_db_restore_path")
+        if not restore_path or not os.path.isfile(restore_path):
+            context.user_data.pop("pending_db_restore_path", None)
+            await q.answer("فایل بازیابی پیدا نشد؛ دوباره آن را ارسال کنید.", show_alert=True)
+            return
+        candidate = None
+        safety_path = f"{DB_PATH}.pre-restore-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(3)}.sqlite3"
+        safety_db = None
+        try:
+            candidate = sqlite3.connect(restore_path)
+            candidate.row_factory = sqlite3.Row
+            integrity = candidate.execute("PRAGMA integrity_check").fetchone()
+            tables = {row[0] for row in candidate.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            required = {"users", "products", "orders", "subscriptions", "admin_logs"}
+            if not integrity or integrity[0] != "ok" or not required.issubset(tables):
+                raise ValueError("فایل پشتیبان سالم یا متعلق به ساختار Diamond VIP نیست.")
+            db.commit()
+            safety_db = sqlite3.connect(safety_path)
+            db.backup(safety_db)
+            safety_db.close()
+            safety_db = None
+            candidate.backup(db)
+            db.commit()
+            restored_check = db.execute("PRAGMA integrity_check").fetchone()
+            if not restored_check or restored_check[0] != "ok":
+                raise RuntimeError("آزمون سلامت پس از بازیابی ناموفق بود.")
+            log_admin(uid, "database_backup_restored", f"source={os.path.basename(restore_path)}; safety={os.path.basename(safety_path)}")
+            context.user_data.pop("pending_db_restore_path", None)
+            await q.edit_message_text(
+                "✅ نسخه پشتیبان بازیابی شد. یک نسخه ایمنی از پایگاه داده قبلی نیز در مسیر داده‌های ربات نگهداری شد.",
+                reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")]])
+            )
+        except Exception as restore_error:
+            log.exception("Database restore failed")
+            try:
+                if safety_db is None and os.path.exists(safety_path):
+                    safety_db = sqlite3.connect(safety_path)
+                if safety_db is not None:
+                    safety_db.backup(db)
+                    db.commit()
+            except Exception:
+                log.exception("Automatic rollback after database restore failure failed")
+            await q.answer("بازیابی انجام نشد؛ نسخه فعلی حفظ/بازیابی شد و خطا ثبت شد.", show_alert=True)
+        finally:
+            if candidate is not None:
+                candidate.close()
+            if safety_db is not None:
+                safety_db.close()
+            try:
+                if os.path.exists(restore_path):
+                    os.remove(restore_path)
+            except OSError:
+                pass
+        return
+
+    if action.startswith("delivery_round_ack_"):
+        try:
+            round_id = int(action.rsplit("_", 1)[1])
+        except (ValueError, IndexError):
+            await q.answer("شناسه نوبت نامعتبر است.", show_alert=True)
+            return
+        await acknowledge_delivery_round(q, uid, round_id)
         return
 
     if action.startswith("delivery_ack_"):
@@ -4584,7 +5462,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             episode_id = int(action.rsplit("_", 1)[1])
             message_id = int(q.message.message_id)
         except (ValueError, AttributeError, IndexError):
-            await q.message.reply_text("درخواست تأیید دریافت نامعتبر است.")
+            await q.answer("درخواست تأیید دریافت نامعتبر است.", show_alert=True)
             return
         sent_row = db.execute(
             "SELECT 1 FROM content_delivery_messages WHERE user_id=? AND product_id=? "
@@ -4592,19 +5470,24 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             (int(uid), episode_id, message_id)
         ).fetchone()
         if not sent_row:
-            await q.message.reply_text("این پیام تحویل برای حساب شما ثبت نشده است.")
+            await q.answer("این پیام تحویل برای حساب شما ثبت نشده است.", show_alert=True)
             return
         record_delivery_acknowledgement(uid, episode_id, message_id)
         try:
-            await q.message.edit_caption(
-                caption=(q.message.caption or "") + "\n\n✅ دریافت شما ثبت شد.",
-                reply_markup=None
-            )
+            old_caption = str(getattr(q.message, "caption", "") or "")
+            if "دریافت شما ثبت شد" not in old_caption:
+                await q.message.edit_caption(
+                    caption=(old_caption + "\n\n✅ دریافت شما ثبت شد.").strip(),
+                    reply_markup=None
+                )
+            else:
+                await q.message.edit_reply_markup(reply_markup=None)
         except Exception:
             try:
-                await raw_q.edit_message_reply_markup(reply_markup=None)
+                await q.message.edit_reply_markup(reply_markup=None)
             except Exception:
                 pass
+        await q.answer("تأیید این قسمت ثبت شد.")
         return
 
     if action.startswith("retry_unknown_episode_"):
@@ -4640,21 +5523,13 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         access_type = "purchase" if has_purchase_access(target_uid, parent) else "vip"
         try:
-            sent = await send_stored_media(
-                context.bot, target_uid, episode,
-                f"{parent['name']} - قسمت {_episode_display_number(episode):02d} - {episode['name']}",
-                reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton(
-                    "✅ دریافت کردم", callback_data=f"delivery_ack_{episode_id}"
-                )]])
+            await send_episode_delivery_round(
+                context.bot, target_uid, parent, episode, access_type, "admin_retry_unknown"
             )
-            log_delivery_message(target_uid, episode_id, sent)
             finish_episode_delivery(target_uid, episode_id, "sent")
-            record_delivery_attempt(target_uid, episode, access_type, "admin_retry_unknown", "sent", message=sent)
-            log_content_delivery(target_uid, episode_id, access_type, "admin_retry_unknown")
             await q.message.reply_text("ارسال مجدد ثبت شد. وضعیت قبلی نامشخص بود؛ ممکن است تلگرام ارسال قبلی را پذیرفته باشد.")
         except Exception as exc:
             finish_episode_delivery(target_uid, episode_id, "unknown" if delivery_error_is_ambiguous(exc) else "failed", exc)
-            record_delivery_attempt(target_uid, episode, access_type, "admin_retry_unknown", "unknown" if delivery_error_is_ambiguous(exc) else "failed", error=exc)
             await q.message.reply_text("تلاش مجدد ناموفق بود؛ خطا ثبت شد.")
         return
 
@@ -4691,21 +5566,13 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         db.execute("UPDATE delivery_attempts SET status='retry_attempted' WHERE id=? AND status='failed'", (attempt_id,))
         db.commit()
         try:
-            sent = await send_stored_media(
-                context.bot, target, product,
-                f"{parent['name']} - قسمت {_episode_display_number(product):02d} - {product['name']}",
-                reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton(
-                    "✅ دریافت کردم", callback_data=f"delivery_ack_{int(product['id'])}"
-                )]])
+            await send_episode_delivery_round(
+                context.bot, target, parent, product, attempt["access_type"], "manual_retry"
             )
-            log_delivery_message(target, int(product["id"]), sent)
             finish_episode_delivery(target, int(product["id"]), "sent")
-            record_delivery_attempt(target, product, attempt["access_type"], "manual_retry", "sent", message=sent)
-            log_content_delivery(target, int(product["id"]), attempt["access_type"], "manual_retry")
             await q.message.reply_text("ارسال مجدد انجام شد.")
         except Exception as retry_error:
             finish_episode_delivery(target, int(product["id"]), "unknown" if delivery_error_is_ambiguous(retry_error) else "failed", retry_error)
-            record_delivery_attempt(target, product, attempt["access_type"], "manual_retry", "unknown" if delivery_error_is_ambiguous(retry_error) else "failed", error=retry_error)
             log.exception("Manual delivery retry failed attempt=%s", attempt_id)
             await q.message.reply_text("ارسال مجدد ناموفق بود؛ خطا ثبت شد.")
         return
@@ -4715,10 +5582,11 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parts = action.split("_")
             series_id = int(parts[2])
             start_index = int(parts[3]) if len(parts) > 3 else 0
+            round_id = int(parts[4]) if len(parts) > 4 else None
         except (ValueError, IndexError):
-            await q.message.reply_text("درخواست دریافت نامعتبر است.")
+            await q.answer("درخواست دریافت نامعتبر است.", show_alert=True)
             return
-        await deliver_series_batch(update, context, series_id, start_index)
+        await deliver_series_batch(update, context, series_id, start_index, round_id)
         return
 
     if action.startswith("resend_purchase_"):
@@ -4763,21 +5631,12 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.answer("این قسمت قبلاً ارسال شده یا ارسال دیگری در جریان است؛ از ارسال تکراری جلوگیری شد.", show_alert=True)
             return
         try:
-            sent = await send_stored_media(
-                context.bot, uid, episode, f"{parent['name']} - {episode['name']}",
-                reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton(
-                    "✅ دریافت کردم", callback_data=f"delivery_ack_{int(episode_id)}"
-                )]])
+            await send_episode_delivery_round(
+                context.bot, uid, parent, episode, access_type, "episode_access"
             )
-            log_delivery_message(uid, episode_id, sent)
             finish_episode_delivery(uid, episode_id, "sent")
-            record_delivery_attempt(uid, episode, access_type, "episode_access", "sent", message=sent)
-            if access_type == "vip":
-                record_vip_series_start(uid, parent["id"], episode_id)
-            log_content_delivery(uid, episode_id, access_type, "episode_access")
         except Exception as delivery_error:
             finish_episode_delivery(uid, episode_id, "unknown" if delivery_error_is_ambiguous(delivery_error) else "failed", delivery_error)
-            record_delivery_attempt(uid, episode, access_type, "episode_access", "unknown" if delivery_error_is_ambiguous(delivery_error) else "failed", error=delivery_error)
             log.exception("Purchased episode delivery failed user=%s episode=%s", uid, episode_id)
             await q.message.reply_text("ارسال این قسمت فعلاً ناموفق بود؛ کمی بعد دوباره تلاش کنید.")
         return
@@ -4844,7 +5703,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not series:
             await q.answer("این سریال در دسترس نیست.", show_alert=True)
             return
-        if get_series_status(series_id) != "ongoing":
+        if get_series_status(series_id) not in ("ongoing", "completed"):
             await q.answer("این سریال هنوز برای انتخاب VIP تأیید نشده یا پایان‌یافته است.", show_alert=True)
             return
         if has_purchase_access(uid, series):
@@ -4858,7 +5717,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "SELECT id FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
                 (series_id,)
             ).fetchone()
-            if not fresh_series or get_series_status(series_id) != "ongoing":
+            if not fresh_series or get_series_status(series_id) not in ("ongoing", "completed"):
                 db.rollback()
                 await q.answer("وضعیت یا دسترسی سریال تغییر کرده است؛ سهمیه مصرف نشد.", show_alert=True)
                 return
@@ -4936,6 +5795,28 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await show_catalog(q, "series")
         return
 
+    if action == "view_series":
+        # The owner has permanent content access; the read-only catalogue is
+        # available to the administrator as well as customers.
+        await show_catalog(q, "view_series")
+        return
+
+    if action.startswith("viewseries_"):
+        try:
+            series_id = int(action.split("_", 1)[1])
+            await show_catalog(q, "view_episode", series_id, 0)
+        except (TypeError, ValueError):
+            await q.answer("شناسه سریال نامعتبر است.", show_alert=True)
+        return
+
+    if action.startswith("view_episode_page_"):
+        try:
+            _, _, _, series_id, page = action.split("_")
+            await show_catalog(q, "view_episode", int(series_id), int(page))
+        except (TypeError, ValueError):
+            await q.answer("صفحه درخواستی نامعتبر است.", show_alert=True)
+        return
+
     if action.startswith("episode_page_"):
         try:
             _, _, series_id, page = action.split("_")
@@ -5007,21 +5888,12 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     await q.answer("این قسمت قبلاً ارسال شده یا ارسال دیگری در جریان است؛ ارسال تکراری انجام نشد.", show_alert=True)
                     return
                 try:
-                    sent = await send_stored_media(
-                        context.bot, uid, p, f"{parent['name']} - {p['name']}",
-                        reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton(
-                            "✅ دریافت کردم", callback_data=f"delivery_ack_{int(p['id'])}"
-                        )]])
+                    await send_episode_delivery_round(
+                        context.bot, uid, parent, p, access_type, "episode_access"
                     )
-                    log_delivery_message(uid, p['id'], sent)
                     finish_episode_delivery(uid, int(p["id"]), "sent")
-                    record_delivery_attempt(uid, p, access_type, "episode_access", "sent", message=sent)
-                    if access_type == "vip":
-                        record_vip_series_start(uid, parent["id"], p['id'])
-                    log_content_delivery(uid, p['id'], access_type, "episode_access")
                 except Exception as delivery_error:
                     finish_episode_delivery(uid, int(p["id"]), "unknown" if delivery_error_is_ambiguous(delivery_error) else "failed", delivery_error)
-                    record_delivery_attempt(uid, p, access_type, "episode_access", "unknown" if delivery_error_is_ambiguous(delivery_error) else "failed", error=delivery_error)
                     log.exception("Purchased episode delivery failed user=%s episode=%s", uid, p['id'])
                     await q.message.reply_text("ارسال این قسمت فعلاً ناموفق بود؛ کمی بعد دوباره تلاش کنید.")
                 return
@@ -5156,6 +6028,21 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.message.reply_text("این پلن در حال حاضر فعال نیست.")
             return
         price = int(price_row["value"])
+        # Reuse an existing pending VIP order on repeated taps instead of
+        # creating duplicate payment requests for the same user and plan.
+        pending = db.execute(
+            "SELECT id FROM orders WHERE user_id=? AND product_id=? AND status='pending' "
+            "ORDER BY id DESC LIMIT 1",
+            (uid, -months)
+        ).fetchone()
+        if pending:
+            context.user_data["waiting_receipt"] = int(pending["id"])
+            await q.message.reply_text(
+                f"⏳ برای اشتراک {months} ماهه، سفارش شماره {pending['id']} قبلاً ثبت شده و هنوز در انتظار بررسی است.\n"
+                f"مبلغ: {money(price)}\nشماره کارت: {CARD_NUMBER}\n\n"
+                "برای ادامه، رسید همین سفارش را ارسال کنید؛ سفارش تکراری ساخته نمی‌شود."
+            )
+            return
         cur = db.execute(
             "INSERT INTO orders(user_id,product_id,amount,created) VALUES(?,?,?,?)",
             (uid, -months, price, stamp())
@@ -5224,6 +6111,20 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if action == "history" or action.startswith("history_page_"):
+        # Administrators have permanent management access; their own account
+        # must never be shown the customer-facing "no purchases" empty state.
+        if is_admin(uid):
+            await q.edit_message_text(
+                "🛡️ دسترسی مدیریتی Diamond VIP\n\n"
+                "این بخش برای مدیر است؛ نیازی به خرید یا ثبت سفارش ندارید.\n"
+                "دسترسی شما به سریال‌ها و قسمت‌ها از طریق پنل مدیریت، دائمی و بدون پرداخت است.",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("🗃 ورود به آرشیو سریال‌ها", callback_data="archive_series")],
+                    [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
+                    [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")],
+                ])
+            )
+            return
         # Single-series purchases are reported separately from VIP periods.
         try:
             if q.message and q.message.reply_markup:
@@ -5288,7 +6189,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             buttons.append(page_nav)
         buttons.extend(home_menu_button_rows(is_admin(uid)))
         await q.edit_message_text(
-            "\n".join(lines),
+            clean_user_message_text("\n".join(lines)),
             reply_markup=InlineKeyboardMarkup(buttons, navigation=False)
         )
         return
@@ -5367,7 +6268,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         buttons.append([InlineKeyboardButton("🔙 اشتراک من", callback_data="my_subscription")])
         buttons.extend(home_menu_button_rows(is_admin(uid)))
         await q.edit_message_text(
-            "\n".join(lines),
+            clean_user_message_text("\n".join(lines)),
             reply_markup=InlineKeyboardMarkup(buttons, navigation=False)
         )
         return
@@ -5518,23 +6419,41 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if action == "archive_search":
         if not is_admin(uid): return
         context.user_data["admin_state"] = "archive_search"
-        await q.message.reply_text("نام کامل یا بخشی از نام سریال را ارسال کنید.",
+        await q.message.reply_text("نام کامل یا بخشی از نام سریال یا قسمت را بنویسید؛ جست‌وجو با بخشی از نام هم انجام می‌شود.",
                                    reply_markup=persistent_back_only_keyboard())
         return
 
     if action == "archive_search_results":
         if not is_admin(uid): return
         search_term = str(context.user_data.get("archive_search_term") or "").strip()
-        rows = db.execute(
-            "SELECT id,name,category,price,active FROM products "
-            "WHERE category='series' AND deleted_at IS NULL AND name LIKE ? "
-            "ORDER BY id DESC LIMIT 40",
-            (f"%{search_term}%",),
-        ).fetchall() if search_term else []
-        buttons = [[f"📺 #{row['id']} | {row['name'][:32]} | {'فعال' if row['active'] else 'غیرفعال'}"]
-                   for row in rows]
-        result_text = (f"نتایج جست‌وجو برای «{search_term}»:\nبرای بازکردن مورد، دکمه پایین را بزنید."
-                       if rows else f"موردی با نام «{search_term or '---'}» پیدا نشد.")
+        def _search_key(value):
+            value = unicodedata.normalize("NFKC", str(value or "")).casefold()
+            value = value.replace("ي", "ی").replace("ى", "ی").replace("ك", "ک")
+            value = re.sub(r"[\u064b-\u065f\u0670\u200c\u200d\u200e\u200f\ufeff]", "", value)
+            return " ".join(value.split())
+
+        needle = _search_key(search_term)
+        candidates = db.execute(
+            "SELECT p.id,p.name,p.category,p.active,p.parent_id, parent.name AS series_name "
+            "FROM products p LEFT JOIN products parent ON parent.id=p.parent_id "
+            "WHERE p.category IN ('series','episode') AND p.deleted_at IS NULL "
+            "ORDER BY p.id DESC"
+        ).fetchall() if needle else []
+        rows = []
+        for row in candidates:
+            searchable = _search_key(row["name"])
+            if row["category"] == "episode":
+                searchable += " " + _search_key(row["series_name"])
+            if needle in searchable:
+                rows.append(row)
+                if len(rows) >= 40:
+                    break
+        buttons = [[
+            (f"📺 #{row['id']} | {str(row['name'])[:32]}" if row["category"] == "series"
+             else f"🎞 #{row['id']} | {str(row['series_name'] or 'سریال')[:16]} / {str(row['name'])[:24]}")
+        ] for row in rows]
+        result_text = (f"نتایج جست‌وجو برای «{search_term}» (سریال و قسمت):\nبرای بازکردن مورد، دکمه پایین را بزنید."
+                       if rows else f"سریال یا قسمتی با نام «{search_term or '---'}» پیدا نشد.")
         await q.message.reply_text(result_text, reply_markup=archive_reply_keyboard(buttons))
         return
 
@@ -5681,7 +6600,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text(title, reply_markup=TelegramInlineKeyboardMarkup(buttons))
         return
 
-    if action.startswith("series_set_ongoing_") or action.startswith("series_set_completed_"):
+    if (action.startswith("series_set_ongoing_") or action.startswith("series_set_waiting_")
+            or action.startswith("series_set_completed_")):
         if not is_admin(uid):
             await q.answer("فقط مدیر مجاز است.", show_alert=True)
             return
@@ -5711,8 +6631,18 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     await process_vip_delivery(context, int(subscriber_id), series_id)
                 except Exception:
                     log.exception("Legacy series review backfill failed user=%s series=%s", subscriber_id, series_id)
-            await q.answer("وضعیت در حال پخش ثبت شد.", show_alert=True)
-            await q.edit_message_text(f"⏳ سریال «{series['name']}» در حال پخش ثبت شد. از این پس در اشتراک‌های واجد شرایط، تحویل خودکار و ادامه قسمت‌ها فعال است.", reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت به سریال", callback_data=f"archive_open_{series_id}")],[InlineKeyboardButton("📋 بررسی موارد بعدی", callback_data="series_status_review")]]))
+            await q.answer("وضعیت در حال انتشار ثبت شد.", show_alert=True)
+            await q.edit_message_text(f"⏳ سریال «{series['name']}» در حال انتشار ثبت شد. انتشار قسمت‌های جدید برای مشترکان واجد شرایط پیگیری می‌شود.", reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت به سریال", callback_data=f"archive_open_{series_id}")],[InlineKeyboardButton("📋 بررسی موارد بعدی", callback_data="series_status_review")]]))
+        elif action.startswith("series_set_waiting_"):
+            set_series_waiting(series_id, uid)
+            await q.answer("وضعیت انتظار ادامه ثبت شد.", show_alert=True)
+            await q.edit_message_text(
+                f"⏸ سریال «{series['name']}» در وضعیت «در انتظار ادامه» قرار گرفت. این وضعیت به معنی پایان سریال نیست؛ با انتشار قسمت جدید، روند انتشار دوباره فعال می‌شود.",
+                reply_markup=TelegramInlineKeyboardMarkup([
+                    [InlineKeyboardButton("🔙 بازگشت به سریال", callback_data=f"archive_open_{series_id}")],
+                    [InlineKeyboardButton("📋 بررسی موارد بعدی", callback_data="series_status_review")]
+                ])
+            )
         else:
             count = mark_series_completed(series_id, uid)
             auto_sent, auto_failed = await deliver_completed_series_to_active_vips(context, series_id)
@@ -5779,11 +6709,9 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not product or product["category"] not in ("series", "episode"):
             await q.message.reply_text("محتوا یا فایل موردنظر در آرشیو پیدا نشد."); return
 
-        status = "فعال" if product["active"] else "غیرفعال"
         price_text = money(product["price"]) if product["category"] != "episode" else "جزو قیمت کل سریال"
         lines = [f"🗂 {product['name']}", f"شناسه: {pid}", f"نوع: {product['category']}",
-                 f"قیمت: {price_text}", f"وضعیت محتوا: {status}",
-                 f"فایل ثبت‌شده: {'بله' if product['file_id'] else 'خیر'}"]
+                 f"قیمت: {price_text}", f"فایل ثبت‌شده: {'بله' if product['file_id'] else 'خیر'}"]
         inline_rows = []
 
         if product["category"] == "series":
@@ -5792,8 +6720,16 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if series_state is None:
                 lines.extend(["", "⚠️ وضعیت انتشار: نامشخص (سریال قدیمی؛ نیازمند بررسی مدیر)",
                               "تا تعیین وضعیت، تحویل خودکار VIP برای این سریال انجام نمی‌شود."])
-                inline_rows.append([InlineKeyboardButton("⏳ تعیین وضعیت: در حال پخش", callback_data=f"series_set_ongoing_{pid}")])
-                inline_rows.append([InlineKeyboardButton("🏁 تعیین وضعیت: پایان‌یافته", callback_data=f"series_set_completed_{pid}")])
+                inline_rows.append([
+                    InlineKeyboardButton("⏳ در حال انتشار", callback_data=f"series_set_ongoing_{pid}"),
+                    InlineKeyboardButton("🏁 پایان‌یافته", callback_data=f"series_set_completed_{pid}"),
+                ])
+            elif series_state == "waiting":
+                lines.append("⏸ وضعیت انتشار: در انتظار ادامه؛ سریال پایان‌یافته نیست.")
+                inline_rows.append([
+                    InlineKeyboardButton("▶️ ادامه انتشار", callback_data=f"series_set_ongoing_{pid}"),
+                    InlineKeyboardButton("🏁 پایان سریال", callback_data=f"series_finish_{pid}"),
+                ])
             elif completed:
                 completion = db.execute(
                     "SELECT actual_episode_count,completed_at FROM series_completion WHERE series_id=?",
@@ -5803,11 +6739,14 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     lines.append(f"تعداد واقعی قسمت‌های ثبت‌شده هنگام پایان: {int(completion['actual_episode_count'])}")
                     lines.append(f"تاریخ ثبت پایان: {format_jalali_datetime(completion['completed_at'])}")
                 lines.append("دسترسی تکمیل VIP برای این سریال متوقف شده است.")
-                inline_rows.append([InlineKeyboardButton("↩️ بازگرداندن به در حال انتشار", callback_data=f"series_reopen_{pid}")])
+                inline_rows.append([InlineKeyboardButton("↩️ بازگشایی سریال", callback_data=f"series_reopen_{pid}")])
             elif series_state == "ongoing":
-                lines.append("پس از انتشار آخرین قسمت، گزینه اعلام پایان را انتخاب کنید.")
-                inline_rows.append([InlineKeyboardButton("✅ اعلام پایان سریال", callback_data=f"series_finish_{pid}")])
-            inline_rows.append([InlineKeyboardButton("🔄 تازه‌سازی همین صفحه", callback_data=f"archive_open_{pid}_p{episode_page}")])
+                lines.append("⏳ وضعیت انتشار: در حال انتشار.")
+                inline_rows.append([
+                    InlineKeyboardButton("⏸ انتظار ادامه", callback_data=f"series_set_waiting_{pid}"),
+                    InlineKeyboardButton("🏁 پایان سریال", callback_data=f"series_finish_{pid}"),
+                ])
+            inline_rows.append([InlineKeyboardButton("🔄 تازه‌سازی", callback_data=f"archive_open_{pid}_p{episode_page}")])
 
             episodes = db.execute(
                 "SELECT id,name,active,file_id,episode_number,file_name FROM products WHERE parent_id=? AND category='episode' AND deleted_at IS NULL",
@@ -5855,7 +6794,9 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 pending_by_number.setdefault(suggested, []).append(pending)
             planned_count = max(0, int(product["planned_episode_count"] or 0))
             expected_max = max(max_number, planned_count, max(pending_by_number.keys(), default=0))
-            episode_page_size = 10
+            # Fifteen numbered slots per page keeps the archive compact while
+            # showing more than ten episodes; navigation edits this same message.
+            episode_page_size = 15
             # Include the planned tail as explicit empty upload slots, even when
             # no file has yet been uploaded for the final expected episode numbers.
             page_count = max(1, (expected_max + episode_page_size - 1) // episode_page_size)
@@ -5889,8 +6830,6 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     for ep in rows_for_number:
                         epid = int(ep["id"])
                         ep_status = "فایل موجود" if ep["file_id"] else "رکورد بدون فایل"
-                        if not ep["active"]:
-                            ep_status += " | غیرفعال"
                         original_name = ep["file_name"] or "نام فایل ثبت نشده"
                         if len(original_name) > 160:
                             original_name = original_name[:157] + "…"
@@ -5901,8 +6840,9 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                             InlineKeyboardButton("🔢 تغییر شماره", callback_data=f"archive_editnumber_{epid}"),
                         ])
                         inline_rows.append([
-                            InlineKeyboardButton("▶️ مشاهده فایل", callback_data=f"archive_preview_{epid}"),
-                            InlineKeyboardButton("🗑 حذف قسمت", callback_data=f"delete_{epid}"),
+                            InlineKeyboardButton("▶️ فایل", callback_data=f"archive_preview_{epid}"),
+                            InlineKeyboardButton("🔄 جایگزینی", callback_data=f"archive_replace_{epid}"),
+                            InlineKeyboardButton("🗑 حذف", callback_data=f"delete_{epid}"),
                         ])
             else:
                 lines.append("هنوز هیچ شماره قسمتی در آرشیو ثبت نشده است.")
@@ -5935,17 +6875,23 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 inline_rows.append([InlineKeyboardButton("🔙 بازگشت به سریال مادر", callback_data=f"archive_open_{parent_id}")])
 
         if product["file_id"]:
-            inline_rows.append([InlineKeyboardButton("▶️ مشاهده فایل", callback_data=f"archive_preview_{pid}")])
+            inline_rows.append([
+                InlineKeyboardButton("▶️ مشاهده فایل", callback_data=f"archive_preview_{pid}"),
+                InlineKeyboardButton("🔄 جایگزینی فایل", callback_data=f"archive_replace_{pid}"),
+            ])
+        elif product["category"] == "episode":
+            inline_rows.append([InlineKeyboardButton("📥 ثبت فایل قسمت", callback_data=f"archive_replace_{pid}")])
         # Episode labels are intentionally not editable: only their numeric order is managed.
         if product["category"] == "series":
-            inline_rows.append([InlineKeyboardButton("✏️ تغییر نام سریال", callback_data=f"archive_editname_{pid}")])
-        if product["category"] == "episode":
-            inline_rows.append([InlineKeyboardButton("🔢 اصلاح شماره قسمت", callback_data=f"archive_editnumber_{pid}")])
-        inline_rows.append([InlineKeyboardButton(
-            "⛔ غیرفعال‌سازی" if product["active"] else "✅ فعال‌سازی",
-            callback_data=f"deactivate_{pid}" if product["active"] else f"activate_{pid}"
-        )])
-        inline_rows.append([InlineKeyboardButton("🗑 حذف کامل محتوا", callback_data=f"delete_{pid}")])
+            inline_rows.append([
+                InlineKeyboardButton("✏️ تغییر نام", callback_data=f"archive_editname_{pid}"),
+                InlineKeyboardButton("🗑 حذف سریال", callback_data=f"delete_{pid}"),
+            ])
+        elif product["category"] == "episode":
+            inline_rows.append([
+                InlineKeyboardButton("🔢 اصلاح شماره", callback_data=f"archive_editnumber_{pid}"),
+                InlineKeyboardButton("🗑 حذف قسمت", callback_data=f"delete_{pid}"),
+            ])
         inline_rows.append([InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin"),
                             InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")])
 
@@ -6040,9 +6986,30 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if action.startswith("archive_replace_"):
-        if not is_admin(uid): return
-        await q.message.reply_text("جایگزینی فایل مستقل غیرفعال است؛ فایل‌ها فقط هنگام افزودن قسمت به سریال ثبت می‌شوند.",
-                                   reply_markup=persistent_admin_keyboard("content"))
+        if not is_admin(uid):
+            return
+        try:
+            episode_id = int(action.rsplit("_", 1)[1])
+        except ValueError:
+            await q.answer("شناسه قسمت معتبر نیست.", show_alert=True)
+            return
+        episode = db.execute(
+            "SELECT id,name,parent_id,file_id FROM products "
+            "WHERE id=? AND category='episode' AND deleted_at IS NULL",
+            (episode_id,),
+        ).fetchone()
+        if not episode:
+            await q.answer("قسمت موردنظر پیدا نشد.", show_alert=True)
+            return
+        context.user_data["archive_product_id"] = episode_id
+        context.user_data["admin_state"] = "archive_replace_file"
+        await q.message.reply_text(
+            f"🔄 جایگزینی فایل قسمت «{episode['name']}»\n"
+            f"فایل فعلی: {'ثبت شده' if episode['file_id'] else 'وجود ندارد'}\n"
+            "فایل ویدئویی جدید را به‌صورت ویدئو یا سند ارسال کنید. "
+            "پس از ثبت، فایل قبلی در سابقه نگهداری می‌شود و قسمت/خریدها دوباره ایجاد نمی‌شوند.",
+            reply_markup=persistent_back_only_keyboard(),
+        )
         return
 
     if action in ("add_movie", "add_series", "add_episode", "add_series_new"):
@@ -6081,17 +7048,25 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     reply_markup=TelegramInlineKeyboardMarkup(buttons))
                 return
         if action == "add_episode":
-            series = db.execute("SELECT id,name FROM products WHERE category='series' AND active=1 ORDER BY id DESC").fetchall()
+            series = db.execute("SELECT id,name FROM products WHERE category='series' AND deleted_at IS NULL ORDER BY id DESC").fetchall()
             if not series:
                 await q.message.reply_text("ابتدا یک سریال ثبت کنید.")
                 return
-            buttons = [[InlineKeyboardButton(s["name"], callback_data=f"choose_series_{s['id']}")] for s in series]
-            buttons.append([InlineKeyboardButton("🔙 بازگشت", callback_data="back")])
+            series_buttons = [
+                InlineKeyboardButton(s["name"], callback_data=f"choose_series_{s['id']}")
+                for s in series
+            ]
+            buttons = [series_buttons[i:i + 2] for i in range(0, len(series_buttons), 2)]
+            buttons.append([
+                InlineKeyboardButton("🔙 بازگشت", callback_data="back"),
+                InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin"),
+                InlineKeyboardButton("🏠 منوی اصلی", callback_data="home"),
+            ])
             await q.message.reply_text("سریال را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(buttons, navigation=False))
             return
         context.user_data["admin_state"] = "new_name"
         context.user_data["new_kind"] = "series"
-        prompt = await q.message.reply_text("نام سریال را بفرستید. برای لغو و بازگشت به پنل مدیریت، دکمه پایین را بزنید.",
+        prompt = await q.message.reply_text("نام سریال را بفرستید. برای لغو و بازگشت به منوی سریال‌ها، دکمه بازگشت پایین را بزنید.",
                                             reply_markup=TelegramInlineKeyboardMarkup([
                                                 [InlineKeyboardButton("🔙 بازگشت", callback_data="back")],
                                                 [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
@@ -6198,6 +7173,18 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not name or count < 1:
             await q.message.reply_text("اطلاعات سریال ناقص است؛ افزودن سریال را دوباره آغاز کنید.")
             return
+        duplicate = _find_duplicate_series(name)
+        if duplicate:
+            await update_series_flow_prompt(
+                q, context,
+                f"⚠️ سریال «{duplicate['name']}» قبلاً ثبت شده است؛ ثبت مجدد انجام نشد.",
+                reply_markup=TelegramInlineKeyboardMarkup([
+                    [InlineKeyboardButton("🔙 بازگشت به نام سریال", callback_data="series_name_prompt")],
+                    [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
+                ])
+            )
+            context.user_data["admin_state"] = "new_name"
+            return
         price = count * 1500
         cur = db.execute("INSERT INTO products(name,category,price,planned_episode_count,published_at) VALUES(?,?,?,?,?)", (name, "series", price, count, stamp()))
         set_series_ongoing(int(cur.lastrowid), uid)
@@ -6230,15 +7217,18 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if action == "prices":
         if not is_admin(uid): return
-        buttons = []
+        plan_buttons = []
         for m in range(1,13):
             pr = db.execute("SELECT value FROM settings WHERE key=?", (f"vip_{m}",)).fetchone()
             en = db.execute("SELECT value FROM settings WHERE key=?", (f"vip_enabled_{m}",)).fetchone()
             label = f"{m} ماه | {money(pr['value']) if pr and int(pr['value'])>0 else 'قیمت ثبت نشده'} | {'فعال' if en and en['value']=='1' else 'غیرفعال'}"
-            buttons.append([InlineKeyboardButton(label, callback_data=f"vip_edit_{m}")])
-        # Keep navigation visible after opening this screen: Back returns to
-        # the Admin panel, while Home and Admin remain explicit destinations.
-        buttons.append([InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")])
+            plan_buttons.append(InlineKeyboardButton(label, callback_data=f"vip_edit_{m}"))
+        buttons = [plan_buttons[i:i + 2] for i in range(0, len(plan_buttons), 2)]
+        buttons.append([
+            InlineKeyboardButton("🔙 بازگشت", callback_data="back"),
+            InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin"),
+            InlineKeyboardButton("🏠 منوی اصلی", callback_data="home"),
+        ])
         base_row = db.execute("SELECT value FROM settings WHERE key='vip_base_price'").fetchone()
         base_value = int(base_row["value"]) if base_row else VIP_BASE_PRICE_INITIAL
         await q.message.reply_text(
@@ -6297,13 +7287,15 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 reply_markup=persistent_back_only_keyboard(),
             )
             return
-        buttons = [
-            [InlineKeyboardButton(
+        price_buttons = [
+            InlineKeyboardButton(
                 f"{row['name']} | {money(row['price'])}",
                 callback_data=f"seriesprice_{row['id']}"
-            )]
+            )
             for row in rows
         ]
+        buttons = [price_buttons[i:i + 2] for i in range(0, len(price_buttons), 2)]
+        buttons.append([InlineKeyboardButton("🔙 بازگشت", callback_data="back")])
         await q.message.reply_text(
             "💰 مدیریت قیمت سریال‌ها\n\nنام سریال موردنظر را انتخاب کنید؛ سپس قیمت همان سریال را وارد خواهید کرد.",
             reply_markup=InlineKeyboardMarkup(buttons),
@@ -6381,7 +7373,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if action.startswith("manualsub"):
         if not is_admin(uid): return
         context.user_data['admin_state']='manual_user_id'
-        await q.message.reply_text("شناسه عددی تلگرام مشتری را بفرستید. برای لغو و بازگشت به پنل مدیریت، دکمه پایین را بزنید.",
+        await q.message.reply_text("شناسه عددی تلگرام مشتری را بفرستید. برای لغو و بازگشت به منوی مشتریان، دکمه بازگشت پایین را بزنید.",
                                    reply_markup=persistent_back_only_keyboard())
         return
 
@@ -6455,10 +7447,12 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["admin_state"] = "customer_lookup"
         context.user_data["bottom_menu"] = "admin"
         await q.message.reply_text(
-            "🔎 جست‌وجو و پرونده مشتری\n\n"
-            "شناسه عددی کاربر، نام کاربری (با یا بدون @) یا شماره سفارش را وارد کنید.\n"
-            "برای جست‌وجوی شماره سفارش، آن را به شکل order:12 بنویسید.\n"
-            "این بخش فقط گزارش می‌دهد و هیچ سفارش یا دسترسی‌ای را تغییر نمی‌دهد."
+            clean_user_message_text(
+                "جست‌وجو و پرونده مشتری\n\n"
+                "شناسه عددی کاربر، نام کاربری (با یا بدون @) یا شماره سفارش را وارد کنید.\n"
+                "برای جست‌وجوی شماره سفارش، آن را به شکل order:12 بنویسید.\n"
+                "این بخش فقط گزارش می‌دهد و هیچ سفارش یا دسترسی‌ای را تغییر نمی‌دهد."
+            )
         )
         return
 
@@ -7118,17 +8112,54 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         customer_count = int(db.execute(
             "SELECT COUNT(DISTINCT user_id) FROM delivery_attempts WHERE access_type=?", (access_type,)
         ).fetchone()[0])
-        confirmed_count = int(db.execute(
+        legacy_confirmed_count = int(db.execute(
             "SELECT COUNT(*) FROM delivery_acknowledgements a WHERE EXISTS ("
             "SELECT 1 FROM delivery_attempts d WHERE d.user_id=a.user_id "
             "AND d.product_id=a.product_id AND d.access_type=?)", (access_type,)
         ).fetchone()[0])
-        status_text = "\n".join(f"• {row['status']}: {row['total']}" for row in status_rows) or "• هنوز تلاشی ثبت نشده است."
+        round_confirmed_count = int(db.execute(
+            "SELECT COUNT(*) FROM delivery_rounds WHERE access_type=? AND status='acknowledged'",
+            (access_type,)
+        ).fetchone()[0])
+        confirmed_count = legacy_confirmed_count + round_confirmed_count
+        delivery_status_labels = {"sent": "ارسال موفق", "confirmed": "ارسال تأییدشده", "failed": "ناموفق", "pending": "در انتظار", "sending": "در حال ارسال", "unknown": "نامشخص"}
+        status_text = "\n".join(
+            f"• {delivery_status_labels.get(row['status'], row['status'])}: {row['total']}"
+            for row in status_rows
+        ) or "• هنوز تلاشی ثبت نشده است."
+        recent_rounds = db.execute(
+            """SELECT r.id,r.user_id,r.series_id,r.status,r.expected_count,
+                      r.sent_count,r.failed_count,s.name AS series_name,
+                      u.username,
+                      TRIM(COALESCE(u.first_name,'') || ' ' || COALESCE(u.last_name,'')) AS customer_name
+               FROM delivery_rounds r
+               LEFT JOIN products s ON s.id=r.series_id
+               LEFT JOIN users u ON u.id=r.user_id
+               WHERE r.access_type=?
+               ORDER BY r.id DESC LIMIT 10""",
+            (access_type,)
+        ).fetchall()
+        round_status_labels = {
+            "sending": "در حال ارسال",
+            "incomplete": "ناقص/نیازمند پیگیری",
+            "awaiting_ack": "منتظر تأیید خریدار",
+            "acknowledged": "دریافت کامل تأیید شد",
+        }
+        recent_round_text = "\n".join(
+            f"• نوبت #{int(row['id'])} | {row['customer_name'] or 'بدون نام'} "
+            f"(@{row['username'] or 'ندارد'}) | {row['series_name'] or 'سریال حذف‌شده'} | "
+            f"{int(row['sent_count'] or 0)}/{int(row['expected_count'] or 0)} ارسال | "
+            f"{round_status_labels.get(row['status'], row['status'])}"
+            for row in recent_rounds
+        ) or "• هنوز نوبت تحویلی ثبت نشده است."
         await q.edit_message_text(
-            f"📨 گزارش تحویل — {label}\n"
-            f"مجموع تلاش‌ها: {total_attempts}\nارسال موفق ثبت‌شده: {sent_attempts}\n"
-            f"ناموفق: {failed_attempts}\nمشتریان دارای سابقه ارسال: {customer_count}\n"
-            f"تأیید دریافت ثبت‌شده: {confirmed_count}\n\nوضعیت‌ها:\n{status_text}",
+            clean_user_message_text(
+                f"گزارش تحویل — {label}\n"
+                f"مجموع تلاش‌ها: {total_attempts}\nارسال موفق ثبت‌شده: {sent_attempts}\n"
+                f"ناموفق: {failed_attempts}\nمشتریان دارای سابقه ارسال: {customer_count}\n"
+                f"تأیید دریافت ثبت‌شده: {confirmed_count}\n\nوضعیت‌ها:\n{status_text}"
+                f"\n\nآخرین نوبت‌های تحویل:\n{recent_round_text}"
+            ),
             reply_markup=persistent_admin_keyboard("admin")
         )
         return
@@ -7206,20 +8237,30 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if action == "manage_products":
         if not is_admin(uid):
             return
-        rows = db.execute("SELECT * FROM products WHERE active=1 AND category='series' AND deleted_at IS NULL ORDER BY id DESC LIMIT 50").fetchall()
+        rows = db.execute(
+            "SELECT id,name,price FROM products WHERE category='series' "
+            "AND deleted_at IS NULL ORDER BY name COLLATE NOCASE LIMIT 100"
+        ).fetchall()
         if not rows:
-            await q.message.reply_text("محتوای فعالی وجود ندارد.")
-        for p in rows:
-            buttons = []
-            buttons.append(InlineKeyboardButton("⛔ غیرفعال‌سازی", callback_data=f"deactivate_{p['id']}"))
-            buttons.append(InlineKeyboardButton("🗑 حذف کامل", callback_data=f"delete_{p['id']}"))
-            await q.message.reply_text(
-                f"{p['id']} | {p['name']} | {p['category']} | {money(p['price'])}",
-                reply_markup=InlineKeyboardMarkup([buttons])
+            await q.edit_message_text(
+                "🎬 هنوز سریالی در آرشیو ثبت نشده است.",
+                reply_markup=TelegramInlineKeyboardMarkup([
+                    [InlineKeyboardButton("➕ افزودن سریال", callback_data="add_series")],
+                    [InlineKeyboardButton("↩️ بازگشت به مدیریت سریال‌ها", callback_data="admin_sec_series")],
+                ])
             )
-        await q.message.reply_text(
-            "برای مشاهده و فعال‌سازی محتواهای غیرفعال‌شده، این گزینه را بزنید:",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("📦 نمایش محتواهای غیرفعال", callback_data="manage_inactive")]])
+            return
+        series_buttons = [
+            InlineKeyboardButton(f"📺 {str(p['name'])[:48]}", callback_data=f"archive_open_{int(p['id'])}")
+            for p in rows
+        ]
+        buttons = [series_buttons[i:i + 2] for i in range(0, len(series_buttons), 2)]
+        buttons.append([InlineKeyboardButton("➕ افزودن سریال", callback_data="add_series")])
+        buttons.append([InlineKeyboardButton("↩️ بازگشت به مدیریت سریال‌ها", callback_data="admin_sec_series")])
+        await q.edit_message_text(
+            "🎬 فهرست سریال‌ها\nهمه سریال‌های ثبت‌شده در این فهرست قابل مدیریت‌اند. "
+            "وضعیت انتشار را از صفحه همان سریال پیگیری کنید؛ غیرفعال‌سازی سریال وجود ندارد.",
+            reply_markup=TelegramInlineKeyboardMarkup(buttons)
         )
         return
 
@@ -7230,7 +8271,11 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not rows:
             await q.message.reply_text("سریالی برای مدیریت حذف وجود ندارد.", reply_markup=persistent_admin_keyboard("content"))
             return
-        buttons = [[InlineKeyboardButton(("📺 " if r["active"] else "⏸ ") + str(r["name"])[:48], callback_data=f"delete_series_{int(r['id'])}")] for r in rows]
+        series_buttons = [
+            InlineKeyboardButton("📺 " + str(r["name"])[:48], callback_data=f"delete_series_{int(r['id'])}")
+            for r in rows
+        ]
+        buttons = [series_buttons[i:i + 2] for i in range(0, len(series_buttons), 2)]
         buttons.append([InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin"), InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")])
         await q.edit_message_text("🗑 حذف محتوا\nابتدا سریال موردنظر را انتخاب کنید:", reply_markup=TelegramInlineKeyboardMarkup(buttons))
         return
@@ -7242,7 +8287,15 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         series = db.execute("SELECT id,name FROM products WHERE id=? AND category='series' AND deleted_at IS NULL", (series_id,)).fetchone()
         if not series: return
         episodes = db.execute("SELECT id,episode_number,name,active FROM products WHERE parent_id=? AND category='episode' AND deleted_at IS NULL ORDER BY CASE WHEN episode_number>0 THEN episode_number ELSE 999999 END,id", (series_id,)).fetchall()
-        buttons = [[InlineKeyboardButton(f"{'✅' if e['active'] else '⏸'} قسمت {_episode_display_number(e):02d}" if _episode_display_number(e) else f"⏸ قسمت بدون شماره #{e['id']}", callback_data=f"delete_{int(e['id'])}")] for e in episodes]
+        episode_buttons = [
+            InlineKeyboardButton(
+                f"🗑 قسمت {_episode_display_number(e):02d}" if _episode_display_number(e)
+                else f"🗑 بدون شماره #{e['id']}",
+                callback_data=f"delete_{int(e['id'])}"
+            )
+            for e in episodes
+        ]
+        buttons = [episode_buttons[i:i + 4] for i in range(0, len(episode_buttons), 4)]
         buttons.append([InlineKeyboardButton("🔙 بازگشت به سریال", callback_data=f"delete_series_{series_id}")])
         await q.edit_message_text(f"🗑 حذف قسمت از سریال «{series['name']}»\nقسمت موردنظر را انتخاب کنید:", reply_markup=TelegramInlineKeyboardMarkup(buttons))
         return
@@ -7352,7 +8405,13 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
         return
 
-    if action.startswith("deactivate_"):
+    if action.startswith(("deactivate_", "activate_")):
+        if not is_admin(uid):
+            return
+        await q.answer("طبق تنظیمات ربات، سریال‌ها همیشه فعال هستند؛ برای اصلاح فایل معیوب از گزینه جایگزینی فایل استفاده کنید.", show_alert=True)
+        return
+
+    if action.startswith("deactivate_legacy_disabled_"):
         if not is_admin(uid):
             return
         pid = int(action.split("_", 1)[1])
@@ -7391,7 +8450,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if action.startswith(("approve_", "reject_")):
-        if not is_admin(uid):
+        if not admin_can_callback(uid, action):
+            await q.answer("سطح دسترسی شما برای تأیید یا رد رسید کافی نیست.", show_alert=True)
             return
         approve = action.startswith("approve_")
         oid = int(action.split("_", 1)[1])
@@ -7406,11 +8466,22 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             db.execute("UPDATE orders SET status='rejected' WHERE id=?", (oid,))
             db.execute("UPDATE payment_receipts SET status='rejected' WHERE order_id=?", (oid,))
             db.commit()
-            await context.bot.send_message(order["user_id"], f"❌ پرداخت سفارش {oid} تأیید نشد.")
+            customer_notified = True
+            try:
+                await context.bot.send_message(order["user_id"], f"❌ پرداخت سفارش {oid} تأیید نشد.")
+            except Exception:
+                customer_notified = False
+                log.exception("Rejected receipt customer notification failed order_id=%s user_id=%s",
+                              oid, order["user_id"])
+            admin_result = f"❌ رسید سفارش {oid} رد شد و وضعیت آن در سوابق مالی ثبت شد."
+            if not customer_notified:
+                admin_result += "\n⚠️ پیام اطلاع‌رسانی به مشتری ارسال نشد؛ احتمالاً ربات در دسترس او نیست."
+            await raw_q.message.reply_text(admin_result)
             await render_pending_orders(raw_q.message, offset=0, edit=True)
             return
 
         # Keep order pending if fulfillment fails, so admin can retry safely.
+        admin_delivery_warning = ""
         if order["product_id"] < 0:
             months = abs(order["product_id"])
             existing = db.execute("SELECT * FROM subscriptions WHERE user_id=?", (order["user_id"],)).fetchone()
@@ -7455,7 +8526,14 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 )
             except Exception:
                 log.exception("VIP activation notice failed user=%s", order["user_id"])
-            await deliver_catalog_to_vip(context, order["user_id"])
+            try:
+                await deliver_catalog_to_vip(context, order["user_id"])
+            except Exception:
+                log.exception("VIP catalog delivery failed after approval order_id=%s user_id=%s",
+                              oid, order["user_id"])
+                admin_delivery_warning = (
+                    " اشتراک فعال شد، اما ارسال فهرست سریال‌ها با خطا روبه‌رو شد و باید جداگانه پیگیری شود."
+                )
         else:
             p = db.execute("SELECT * FROM products WHERE id=?", (order["product_id"],)).fetchone()
             if not p:
@@ -7482,12 +8560,45 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 # The per-episode ledger retains the failed/unknown delivery
                 # state for a safe retry without changing the approved order.
                 log.exception("Purchased media delivery failed after payment approval")
+                try:
+                    await context.bot.send_message(
+                        ADMIN_ID,
+                        f"📊 گزارش تأیید خرید #{oid}\\nنوع خرید: خرید تکی سریال\\n"
+                        f"مشتری: {order['user_id']}\\nمبلغ: {money(order['amount'])}\\n"
+                        f"سریال: {p['name']}\\nوضعیت پرداخت: تأییدشده\\n"
+                        "وضعیت تحویل: با خطا روبه‌رو شد؛ در صف ارسال ناموفق ثبت شد."
+                    )
+                except Exception:
+                    log.exception("Could not send approved purchase failure report to admin order_id=%s", oid)
                 await q.message.reply_text(
                     "✅ پرداخت و خرید تأیید شد و وضعیت مالی سفارش محفوظ ماند. "
                     "تحویل محتوا با خطا روبه‌رو شد؛ وضعیت هر قسمت در صف ارسال‌های ناموفق ثبت می‌شود "
                     "و می‌توان آن را جداگانه پیگیری کرد."
                 )
                 return
+        order_kind = (f"اشتراک VIP ({abs(int(order['product_id']))} ماه)"
+                      if int(order["product_id"] or 0) < 0 else "خرید تکی سریال")
+        if int(order["product_id"] or 0) < 0:
+            item_label = f"اعتبار تا {format_jalali_date(end_date)}"
+        else:
+            item_label = p["name"]
+        try:
+            await context.bot.send_message(
+                ADMIN_ID,
+                f"📊 گزارش تأیید خرید #{oid}\\n"
+                f"نوع خرید: {order_kind}\\n"
+                f"مشتری: {order['user_id']}\\n"
+                f"مبلغ: {money(order['amount'])}\\n"
+                f"مورد خرید: {item_label}\\n"
+                f"وضعیت پرداخت: تأییدشده\\n"
+                f"تاریخ: {format_jalali_datetime(order['created'])}"
+                f"{admin_delivery_warning}"
+            )
+        except Exception:
+            log.exception("Could not send approved purchase report to admin order_id=%s", oid)
+        await raw_q.message.reply_text(
+            f"✅ رسید سفارش {oid} تأیید شد و وضعیت مالی ثبت شد.{admin_delivery_warning}"
+        )
         await render_pending_orders(raw_q.message, offset=0, edit=True)
         return
 
@@ -7522,7 +8633,29 @@ async def receipt(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.pop("waiting_receipt", None)
     buttons = [[InlineKeyboardButton("✅ تأیید", callback_data=f"approve_{oid}"),
                 InlineKeyboardButton("❌ رد", callback_data=f"reject_{oid}")]]
-    caption = f"🧾 رسید سفارش {oid}\nمشتری: {order['user_id']}\nمبلغ: {money(order['amount'])}"
+    buyer = update.effective_user
+    buyer_label = (buyer.full_name or "بدون نام") if buyer else "نامشخص"
+    buyer_username = (f"@{buyer.username}" if buyer and buyer.username else "ندارد")
+    if int(order["product_id"] or 0) < 0:
+        order_kind = f"اشتراک VIP — {abs(int(order['product_id']))} ماه"
+        order_item = "پلن اشتراک VIP"
+    else:
+        order_kind = "خرید تکی سریال"
+        purchased_series = db.execute(
+            "SELECT name FROM products WHERE id=? AND category='series'",
+            (int(order["product_id"]),)
+        ).fetchone()
+        order_item = purchased_series["name"] if purchased_series else f"شناسه سریال {order['product_id']}"
+    caption = (
+        f"🧾 گزارش سفارش و رسید #{oid}\\n"
+        f"نوع خرید: {order_kind}\\n"
+        f"مورد خرید: {order_item}\\n"
+        f"مشتری: {buyer_label} ({buyer_username})\\n"
+        f"شناسه مشتری: {order['user_id']}\\n"
+        f"مبلغ: {money(order['amount'])}\\n"
+        f"زمان ثبت: {format_jalali_datetime(order['created'])}\\n"
+        "وضعیت: در انتظار بررسی"
+    )
     if file_type == "photo":
         await context.bot.send_photo(ADMIN_ID, file_id, caption=caption)
     else:
@@ -7729,24 +8862,66 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text("نام قسمت نباید خالی باشد و حداکثر ۱۸۰ نویسه است. نام را دوباره بفرستید؛ برای لغو از دکمه بازگشت استفاده کنید.")
             return
         parent_id = int(pending.get("parent_id") or 0)
-        parent = db.execute("SELECT id,name FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL", (parent_id,)).fetchone()
-        if not parent:
-            context.user_data.pop("pending_single_episode", None)
-            context.user_data["admin_state"] = None
-            await update.message.reply_text("سریال انتخاب‌شده دیگر فعال نیست؛ هیچ فایلی ثبت نشد.", reply_markup=persistent_admin_keyboard("content"))
-            return
         number = int(pending.get("episode_number") or 0)
-        occupied = db.execute("SELECT id FROM products WHERE parent_id=? AND category='episode' AND deleted_at IS NULL AND episode_number=? LIMIT 1", (parent_id, number)).fetchone()
-        if number < 1 or occupied:
-            context.user_data.pop("pending_single_episode", None)
-            context.user_data["admin_state"] = None
-            await update.message.reply_text("شماره قسمت دیگر آزاد نیست یا معتبر نیست؛ هیچ فایلی ثبت نشد. دوباره قسمت را اضافه کنید.", reply_markup=persistent_admin_keyboard("content"))
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            parent = db.execute(
+                "SELECT id,name FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
+                (parent_id,),
+            ).fetchone()
+            if not parent:
+                db.rollback()
+                context.user_data.pop("pending_single_episode", None)
+                context.user_data["admin_state"] = None
+                await update.message.reply_text(
+                    "سریال انتخاب‌شده در دسترس نیست؛ هیچ فایلی ثبت نشد.",
+                    reply_markup=persistent_admin_keyboard("content"),
+                )
+                return
+            duplicate = _find_episode_duplicate(
+                parent_id, pending.get("file_id"), pending.get("file_unique_id"), pending.get("file_name")
+            )
+            if duplicate:
+                db.rollback()
+                context.user_data.pop("pending_single_episode", None)
+                context.user_data["admin_state"] = None
+                await update.message.reply_text(
+                    "⚠️ این قسمت قبلاً در همین سریال ثبت شده است؛ ثبت تکراری انجام نشد.",
+                    reply_markup=persistent_admin_keyboard("content"),
+                )
+                return
+            occupied = db.execute(
+                "SELECT id FROM products WHERE parent_id=? AND category='episode' "
+                "AND deleted_at IS NULL AND episode_number=? LIMIT 1",
+                (parent_id, number),
+            ).fetchone()
+            if number < 1 or occupied:
+                db.rollback()
+                context.user_data.pop("pending_single_episode", None)
+                context.user_data["admin_state"] = None
+                await update.message.reply_text(
+                    "شماره قسمت دیگر آزاد نیست یا معتبر نیست؛ هیچ فایلی ثبت نشد. دوباره قسمت را اضافه کنید.",
+                    reply_markup=persistent_admin_keyboard("content"),
+                )
+                return
+            cur = db.execute(
+                "INSERT INTO products(name,category,price,file_id,file_type,parent_id,published_at,"
+                "source_chat_id,source_message_id,episode_number,file_unique_id,file_name) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (episode_name, "episode", 0, pending["file_id"], pending["file_type"], parent_id,
+                 stamp(), pending["source_chat_id"], pending["source_message_id"], number,
+                 pending.get("file_unique_id"), pending.get("file_name")),
+            )
+            episode_id = cur.lastrowid
+            db.commit()
+        except Exception:
+            db.rollback()
+            log.exception("Atomic single episode registration failed parent=%s", parent_id)
+            await update.message.reply_text(
+                "❌ ثبت قسمت انجام نشد؛ فایل ارسالی حذف نشده است. دوباره از آرشیو اقدام کنید.",
+                reply_markup=persistent_admin_keyboard("content"),
+            )
             return
-        cur = db.execute(
-            "INSERT INTO products(name,category,price,file_id,file_type,parent_id,published_at,source_chat_id,source_message_id,episode_number,file_unique_id,file_name) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-            (episode_name, "episode", 0, pending["file_id"], pending["file_type"], parent_id, stamp(), pending["source_chat_id"], pending["source_message_id"], number, pending.get("file_unique_id"), pending.get("file_name")))
-        episode_id = cur.lastrowid
-        db.commit()
         context.user_data.pop("pending_single_episode", None)
         context.user_data.pop("pending_episode_number", None)
         context.user_data["admin_state"] = None
@@ -7979,7 +9154,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 InlineKeyboardButton("📚 مشاهده تاریخچه کامل و صفحه‌بندی‌شده", callback_data=f"customer_history_{target_uid}_0")
             ]]) if is_last_chunk else None)
             await update.message.reply_text(
-                report[start:start+3500],
+                clean_user_message_text(report[start:start+3500]),
                 reply_markup=markup
             )
         return
@@ -8228,7 +9403,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except ValueError:
             await update.message.reply_text("شناسه باید عددی باشد."); return
         context.user_data['manual_user_id']=user_id; context.user_data['admin_state']='manual_months'
-        await update.message.reply_text("مدت اشتراک را به ماه (۱ تا ۱۲) بفرستید. برای لغو و بازگشت به پنل مدیریت، دکمه پایین را بزنید.",
+        await update.message.reply_text("مدت اشتراک را به ماه (۱ تا ۱۲) بفرستید. برای لغو و بازگشت به منوی مشتریان، دکمه بازگشت پایین را بزنید.",
                                         reply_markup=persistent_back_only_keyboard()); return
 
     if state == "manual_months":
@@ -8412,8 +9587,22 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not text_value:
             await update.message.reply_text("نام خالی است؛ دوباره بفرستید.")
             return
-        context.user_data["new_product_name"] = text_value
         kind = context.user_data.get("new_kind")
+        if kind == "series":
+            duplicate = _find_duplicate_series(text_value)
+            if duplicate:
+                await update_series_flow_prompt(
+                    update, context,
+                    f"⚠️ این نام قبلاً برای سریال «{duplicate['name']}» ثبت شده است.\\n"
+                    "لطفاً نام دیگری وارد کنید؛ هنوز هیچ سریال یا فایلی ثبت نشده است.",
+                    reply_markup=TelegramInlineKeyboardMarkup([
+                        [InlineKeyboardButton("🔙 بازگشت به مدیریت سریال‌ها", callback_data="admin_sec_series")],
+                        [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
+                    ])
+                )
+                context.user_data["admin_state"] = "new_name"
+                return
+        context.user_data["new_product_name"] = text_value
         if kind != "series":
             clear_transient_flow_state(context)
             await update.message.reply_text("ثبت محتوا فقط برای سریال و قسمت‌های آن فعال است.",
@@ -8465,6 +9654,18 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not name or count < 1:
             clear_transient_flow_state(context)
             await update.message.reply_text("اطلاعات سریال ناقص است؛ لطفاً دوباره شروع کنید.", reply_markup=persistent_admin_keyboard("admin"))
+            return
+        duplicate = _find_duplicate_series(name)
+        if duplicate:
+            await update_series_flow_prompt(
+                update, context,
+                f"⚠️ سریال «{duplicate['name']}» قبلاً ثبت شده است؛ ثبت مجدد انجام نشد.",
+                reply_markup=TelegramInlineKeyboardMarkup([
+                    [InlineKeyboardButton("🔙 بازگشت به نام سریال", callback_data="series_name_prompt")],
+                    [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
+                ])
+            )
+            context.user_data["admin_state"] = "new_name"
             return
         price = int(raw_price)
         cur = db.execute("INSERT INTO products(name,category,price,planned_episode_count,published_at) VALUES(?,?,?,?,?)", (name, "series", price, count, stamp()))
@@ -8538,10 +9739,48 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update.effective_user.id):
         return
+    msg = update.message
+    if context.user_data.get("awaiting_db_restore_upload"):
+        if not msg.document:
+            await msg.reply_text("برای بازیابی فقط فایل پشتیبان SQLite را به‌صورت سند ارسال کنید.")
+            return
+        file_name = str(msg.document.file_name or "").lower()
+        if not file_name.endswith((".db", ".sqlite", ".sqlite3")) or int(msg.document.file_size or 0) > 50 * 1024 * 1024:
+            await msg.reply_text("فایل باید با پسوند .db، .sqlite یا .sqlite3 باشد و حداکثر ۵۰ مگابایت حجم داشته باشد.")
+            return
+        restore_path = f"{DB_PATH}.restore-{secrets.token_hex(8)}.sqlite3"
+        try:
+            telegram_file = await context.bot.get_file(msg.document.file_id)
+            await telegram_file.download_to_drive(custom_path=restore_path)
+            candidate = sqlite3.connect(restore_path)
+            integrity = candidate.execute("PRAGMA integrity_check").fetchone()
+            tables = {row[0] for row in candidate.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            candidate.close()
+            required = {"users", "products", "orders", "subscriptions", "admin_logs"}
+            if not integrity or integrity[0] != "ok" or not required.issubset(tables):
+                raise ValueError("ساختار یا سلامت پایگاه داده معتبر نیست.")
+            context.user_data["pending_db_restore_path"] = restore_path
+            context.user_data["awaiting_db_restore_upload"] = False
+            await msg.reply_text(
+                "⚠️ فایل پشتیبان سالم است. با تأیید، اطلاعات فعلی پایگاه داده با این نسخه جایگزین می‌شود. "
+                "پیش از جایگزینی یک نسخه ایمنی از پایگاه داده فعلی تهیه خواهد شد. آیا ادامه می‌دهید؟",
+                reply_markup=TelegramInlineKeyboardMarkup([
+                    [InlineKeyboardButton("♻️ تأیید و بازیابی", callback_data="admin_restore_confirm")],
+                    [InlineKeyboardButton("لغو", callback_data="admin")],
+                ])
+            )
+        except Exception:
+            log.exception("Uploaded database backup validation failed")
+            try:
+                if os.path.exists(restore_path):
+                    os.remove(restore_path)
+            except OSError:
+                pass
+            await msg.reply_text("فایل پشتیبان قابل تأیید نیست؛ پایگاه داده فعلی تغییری نکرد.")
+        return
     if not admin_can_text_state(update.effective_user.id, context.user_data.get("admin_state")):
         await update.message.reply_text("سطح دسترسی شما اجازه بارگذاری این فایل را نمی‌دهد.")
         return
-    msg = update.message
     if context.user_data.get("admin_state") == "episode_batch_collect":
         collecting = context.user_data.get("episode_batch_collect")
         if not collecting:
@@ -8603,10 +9842,61 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await _edit_episode_batch_status(context.bot, collecting, msg.chat_id, status_text, status_markup)
         return
     if context.user_data.get("admin_state") == "archive_replace_file":
+        episode_id = context.user_data.get("archive_product_id")
+        if not episode_id:
+            context.user_data.pop("admin_state", None)
+            await msg.reply_text("عملیات جایگزینی منقضی شده است؛ از صفحه آرشیو دوباره آغاز کنید.")
+            return
+        if not (msg.video or msg.document):
+            await msg.reply_text("لطفاً فایل جدید را به‌صورت ویدئو یا سند ارسال کنید.")
+            return
+        episode = db.execute(
+            "SELECT id,name,parent_id,file_id,file_type,file_unique_id,file_name,source_chat_id,source_message_id "
+            "FROM products WHERE id=? AND category='episode' AND deleted_at IS NULL",
+            (int(episode_id),),
+        ).fetchone()
+        if not episode:
+            context.user_data.pop("admin_state", None)
+            context.user_data.pop("archive_product_id", None)
+            await msg.reply_text("قسمت موردنظر دیگر در آرشیو موجود نیست.")
+            return
+        new_file_id, new_file_type, new_unique_id, new_file_name = _media_identity(msg)
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(
+                """INSERT INTO product_file_replacement_history
+                   (product_id,old_file_id,old_file_type,old_file_unique_id,old_file_name,
+                    old_source_chat_id,old_source_message_id,replaced_by,replaced_at)
+                   VALUES(?,?,?,?,?,?,?,?,?)""",
+                (int(episode_id), episode["file_id"], episode["file_type"],
+                 episode["file_unique_id"], episode["file_name"], episode["source_chat_id"],
+                 episode["source_message_id"], uid, stamp()),
+            )
+            db.execute(
+                """UPDATE products SET file_id=?,file_type=?,file_unique_id=?,file_name=?,
+                   published_at=?,source_chat_id=?,source_message_id=?
+                   WHERE id=? AND category='episode' AND deleted_at IS NULL""",
+                (new_file_id, new_file_type, new_unique_id, new_file_name, stamp(),
+                 msg.chat_id, msg.message_id, int(episode_id)),
+            )
+            if db.execute("SELECT changes()").fetchone()[0] != 1:
+                raise RuntimeError("episode row changed during replacement")
+            db.commit()
+        except Exception:
+            db.rollback()
+            log.exception("Archive file replacement failed episode=%s", episode_id)
+            await msg.reply_text("❌ جایگزینی انجام نشد؛ اطلاعات فایل قبلی حفظ شده است.")
+            return
         context.user_data.pop("admin_state", None)
         context.user_data.pop("archive_product_id", None)
-        await msg.reply_text("جایگزینی فایل مستقل غیرفعال است؛ فایل‌ها فقط هنگام افزودن قسمت به سریال ثبت می‌شوند.",
-                             reply_markup=persistent_admin_keyboard("content"))
+        log_admin(uid, "archive_episode_file_replaced",
+                  f"episode={episode_id}; previous_file={'yes' if episode['file_id'] else 'no'}")
+        parent_id = int(episode["parent_id"] or 0)
+        await msg.reply_text(
+            f"✅ فایل قسمت «{episode['name']}» جایگزین شد. سابقه فایل قبلی محفوظ است. "
+            "ارسال مجدد خودکار به خریداران انجام نشد تا از ارسال تکراری جلوگیری شود.",
+            reply_markup=archive_reply_keyboard([[f"📺 #{parent_id} | بازگشت به سریال"]]) if parent_id else persistent_admin_keyboard("content"),
+        )
         return
     if context.user_data.get("admin_state") != "product_file":
         return

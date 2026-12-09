@@ -92,28 +92,72 @@ class ExplicitSeriesStatusTests(unittest.TestCase):
         self.assertIn("NOT EXISTS (SELECT 1 FROM series_status", sql)
         self.assertIn("series_completion", sql)
 
+
+    def test_vip_selection_accepts_completed_series_shown_in_catalog(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        callbacks = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "callbacks"
+        )
+        body = ast.get_source_segment(source, callbacks)
+        start = body.index('if action.startswith("vip_toggle_") or action.startswith("vip_pick_"):')
+        end = body.index('if action in ("vip_confirm", "vip_cancel"):', start)
+        selection = body[start:end]
+        self.assertEqual(
+            selection.count('get_series_status(series_id) not in ("ongoing", "completed")'),
+            2,
+        )
+        catalog = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "show_vip_series_choices"
+        )
+        catalog_body = ast.get_source_segment(source, catalog)
+        self.assertIn("st.status IN ('ongoing','completed')", catalog_body)
+
 class VipInitialEpisodeDeliveryTests(unittest.TestCase):
     def test_series_entry_sends_already_uploaded_episodes_in_episode_order(self):
         series = {"id": 50, "name": "Test Series", "category": "series"}
         delivery = {"status": "pending", "retry_count": 0}
         episodes = [
-            {"id": 503, "episode_number": 3},
-            {"id": 501, "episode_number": 1},
-            {"id": 502, "episode_number": 2},
+            {"id": 503, "episode_number": 3, "name": "Episode 3", "file_id": "f503"},
+            {"id": 501, "episode_number": 1, "name": "Episode 1", "file_id": "f501"},
+            {"id": 502, "episode_number": 2, "name": "Episode 2", "file_id": "f502"},
         ]
         db = FakeDB(series, delivery, episodes)
         sent_links = []
         delivered_episodes = []
+        rounds = []
+        round_updates = []
 
         async def send_link(*args, **kwargs):
             sent_links.append((args, kwargs))
 
-        async def deliver_episode(context, episode_id, **kwargs):
-            delivered_episodes.append((episode_id, kwargs))
-            return {"sent": 1, "failed": 0}
+        async def send_media(bot, user_id, episode, caption, reply_markup=None):
+            delivered_episodes.append(episode["id"])
+            return type("Message", (), {"message_id": 8000 + int(episode["id"])})()
+
+        async def finalize_round(*args, **kwargs):
+            return True
 
         namespace = {
             "db": db,
+            "asyncio": asyncio,
+            "send_stored_media": send_media,
+            "create_delivery_round": lambda user_id, series_id, access_type, episode_ids: (
+                rounds.append((user_id, series_id, access_type, list(episode_ids))) or 77
+            ),
+            "set_delivery_round_episode": lambda round_id, episode_id, status, message_id=None, error=None:
+                round_updates.append((round_id, episode_id, status, message_id)),
+            "finalize_delivery_round": finalize_round,
+            "claim_episode_delivery": lambda user_id, episode_id: True,
+            "finish_episode_delivery": lambda *args, **kwargs: None,
+            "log_delivery_message": lambda *args, **kwargs: None,
+            "record_delivery_attempt": lambda *args, **kwargs: None,
+            "log_content_delivery": lambda *args, **kwargs: None,
+            "has_purchase_access": lambda user_id, product: False,
+            "_episode_display_number": lambda episode: episode["episode_number"],
+            "record_vip_series_start": lambda *args, **kwargs: None,
             "now": lambda: "2026-12-01T00:00:00+00:00",
             "is_subscription_suspended": lambda user_id: False,
             "subscription_is_valid": lambda user_id, at_time=None: True,
@@ -124,7 +168,6 @@ class VipInitialEpisodeDeliveryTests(unittest.TestCase):
             "record_vip_series_start": lambda *args, **kwargs: True,
             "stamp": lambda *args: "2026-12-01T00:00:00+00:00",
             "_episode_sort_key": lambda episode: (episode["episode_number"], episode["id"]),
-            "deliver_new_content_to_active_vips": deliver_episode,
             "log": type("Logger", (), {"warning": staticmethod(lambda *a, **k: None),
                                        "exception": staticmethod(lambda *a, **k: None)})(),
         }
@@ -137,12 +180,12 @@ class VipInitialEpisodeDeliveryTests(unittest.TestCase):
 
         self.assertEqual(result, "sent")
         self.assertEqual(len(sent_links), 1)
+        self.assertEqual(delivered_episodes, [501, 502, 503])
+        self.assertEqual(rounds, [(7, 50, "vip", [501, 502, 503])])
         self.assertEqual(
-            [episode_id for episode_id, _ in delivered_episodes],
-            [501, 502, 503]
+            [(item[1], item[2]) for item in round_updates],
+            [(501, "sent"), (502, "sent"), (503, "sent")]
         )
-        self.assertTrue(all(kwargs["target_user_id"] == 7 for _, kwargs in delivered_episodes))
-        self.assertTrue(all(kwargs["notify_admin"] is False for _, kwargs in delivered_episodes))
 
 
 class PermanentPurchaseEpisodeNotificationTests(unittest.IsolatedAsyncioTestCase):
@@ -178,6 +221,17 @@ class PermanentPurchaseEpisodeNotificationTests(unittest.IsolatedAsyncioTestCase
                 user_id INTEGER, product_id INTEGER, deleted_at TEXT
             )
         """)
+        self.db.execute("""
+            CREATE TABLE delivery_rounds (
+                id INTEGER PRIMARY KEY, user_id INTEGER, series_id INTEGER,
+                access_type TEXT, status TEXT, created_at TEXT
+            )
+        """)
+        self.db.execute("""
+            CREATE TABLE delivery_round_episodes (
+                round_id INTEGER, episode_id INTEGER, status TEXT
+            )
+        """)
         self.db.commit()
 
     def tearDown(self):
@@ -192,6 +246,8 @@ class PermanentPurchaseEpisodeNotificationTests(unittest.IsolatedAsyncioTestCase
         )
         async def send_stored_media(bot, user_id, episode, caption, reply_markup=None):
             return await sender(bot, user_id, episode, caption, reply_markup)
+        async def async_stub(*args, **kwargs):
+            return True
         helper_nodes = {
             item.name: item for item in tree.body
             if isinstance(item, ast.FunctionDef)
@@ -202,6 +258,11 @@ class PermanentPurchaseEpisodeNotificationTests(unittest.IsolatedAsyncioTestCase
             "send_stored_media": send_stored_media,
             "log_delivery_message": lambda user_id, product_id, message: None,
             "record_delivery_attempt": lambda *args, **kwargs: None,
+            "create_delivery_round": lambda user_id, series_id, access_type, episode_ids: 17,
+            "set_delivery_round_episode": lambda *args, **kwargs: None,
+            "finalize_delivery_round": async_stub,
+            "refresh_delivery_round_admin_report": async_stub,
+            "record_vip_series_start": lambda *args, **kwargs: None,
             "log_content_delivery": lambda user_id, product_id, access_type, event_type: self.db.execute(
                 "INSERT INTO content_delivery_logs VALUES(?,?,?,?,?)",
                 (user_id, product_id, access_type, event_type, "2026-12-08T12:00:00+00:00")
@@ -215,11 +276,14 @@ class PermanentPurchaseEpisodeNotificationTests(unittest.IsolatedAsyncioTestCase
             helper_nodes["claim_episode_delivery"],
             helper_nodes["delivery_error_is_ambiguous"],
             helper_nodes["finish_episode_delivery"],
+            next(item for item in tree.body
+                 if isinstance(item, ast.AsyncFunctionDef)
+                 and item.name == "send_episode_delivery_round"),
         ]
         exec(compile(ast.Module(body=helpers + [node], type_ignores=[]), str(SOURCE), "exec"), namespace)
         return namespace["notify_purchased_series_episode"]
 
-    async def test_sends_episode_media_with_receipt_button_and_deduplicates_success(self):
+    async def test_sends_episode_media_as_one_delivery_round_and_deduplicates_success(self):
         sent = []
 
         async def sender(bot, user_id, episode, caption, reply_markup):
@@ -239,7 +303,7 @@ class PermanentPurchaseEpisodeNotificationTests(unittest.IsolatedAsyncioTestCase
         self.assertEqual(len(sent), 1)
         self.assertEqual(sent[0][0:2], (7, 501))
         self.assertIn("Episode 7", sent[0][2])
-        self.assertIn("delivery_ack_501", str(sent[0][3]))
+        self.assertIsNone(sent[0][3])
         status = self.db.execute(
             "SELECT status FROM vip_episode_deliveries WHERE user_id=7 AND episode_id=501"
         ).fetchone()["status"]
@@ -293,15 +357,25 @@ class PermanentPurchaseEpisodeNotificationTests(unittest.IsolatedAsyncioTestCase
         self.assertEqual(status, "unknown")
         self.assertEqual(attempts, [503])
 
-    def test_episode_acknowledgements_use_message_attached_inline_keyboards(self):
+    def test_delivery_round_acknowledgement_uses_one_button_on_the_final_media(self):
         source = SOURCE.read_text(encoding="utf-8")
-        import re
-        matches = re.findall(
-            r'reply_markup=(\w+)\(\[\[InlineKeyboardButton\(\s*"✅ دریافت کردم",\s*callback_data=f"delivery_ack_',
-            source
-        )
-        self.assertGreaterEqual(len(matches), 7)
-        self.assertTrue(all(name == "TelegramInlineKeyboardMarkup" for name in matches))
+        self.assertNotIn('callback_data=f"delivery_ack_', source)
+        self.assertIn('callback_data=f"delivery_round_ack_{int(round_id)}"', source)
+        self.assertIn("await bot.edit_message_reply_markup(", source)
+        self.assertIn("last_customer_message_id", source)
+        self.assertIn("await refresh_delivery_round_admin_report", source)
+
+
+    def test_vip_series_selection_creates_one_round_for_all_available_episodes(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        start = source.index("async def process_vip_delivery(")
+        end = source.index("\n\nasync def deliver_catalog_to_vip(", start)
+        body = source[start:end]
+        self.assertIn("create_delivery_round(", body)
+        self.assertIn('"vip_series_selection"', body)
+        self.assertIn("set_delivery_round_episode(", body)
+        self.assertIn("await finalize_delivery_round(context.bot, round_id)", body)
+        self.assertNotIn('callback_data=f"delivery_ack_', body)
 
 
 

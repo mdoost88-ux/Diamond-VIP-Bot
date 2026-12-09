@@ -177,13 +177,13 @@ class AdminCorrectionWiringTests(unittest.TestCase):
         self.assertNotIn("🔐 ۷. مدیران و سطح دسترسی", self.source)
         self.assertIn('if action.startswith(("admin_role_", "admin_roles_info")):', self.source)
 
-    def test_admin_section_pages_are_limited_to_two_operational_actions(self):
-        self.assertIn("page_size = 2", self.source)
+    def test_admin_section_pages_use_compact_four_action_pages(self):
+        self.assertIn("page_size = 4", self.source)
         self.assertIn("admin_section_page_", self.source)
 
     def test_sales_and_delivery_reports_are_separated(self):
-        self.assertIn('"📨 گزارش تحویل خرید تکی", "delivery_report_purchase"', self.source)
-        self.assertIn('"💎 گزارش تحویل VIP", "delivery_report_vip"', self.source)
+        self.assertIn('"📨 تحویل خرید تکی", "delivery_report_purchase"', self.source)
+        self.assertIn('"💎 تحویل VIP", "delivery_report_vip"', self.source)
         self.assertIn("product_id>0", self.source)
         self.assertIn("product_id<0", self.source)
 

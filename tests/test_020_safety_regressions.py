@@ -146,24 +146,24 @@ class DeliveryLedger020Tests(unittest.TestCase):
 
 
 class AdminAndReceipt020Tests(unittest.TestCase):
-    def test_role_management_is_hidden_but_owner_keeps_full_access(self):
+    def test_role_management_is_hidden_and_only_configured_owner_keeps_access(self):
         tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
         node = next(
             item for item in tree.body
             if isinstance(item, ast.FunctionDef) and item.name == "admin_can_callback"
         )
-        for role in ("owner", "full", "support", "finance", "content", "viewer"):
-            ns = {"admin_role_for": lambda _uid, role=role: role}
-            exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), ns)
-            expected = role == "owner"
-            self.assertEqual(ns["admin_can_callback"](1, "admin_sec_roles"), expected, role)
-            self.assertEqual(ns["admin_can_callback"](1, "admin_roles_info"), expected, role)
-            self.assertEqual(ns["admin_can_callback"](1, "admin_role_grant_99"), expected, role)
+        ns = {"ADMIN_ID": 1}
+        exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), ns)
+        allowed = ns["admin_can_callback"]
+        for action in ("admin_sec_roles", "admin_roles_info", "admin_role_grant_99"):
+            self.assertTrue(allowed(1, action), action)
+            self.assertFalse(allowed(2, action), action)
+            self.assertFalse(allowed(None, action), action)
 
     def test_admin_sections_are_paginated_two_actions_at_a_time_and_merged_customers(self):
         source = SOURCE.read_text(encoding="utf-8")
-        self.assertIn("page_size = 2", source)
-        self.assertIn('"customers": ("👥 مدیریت مشتریان"', source)
+        self.assertIn("page_size = 4", source)
+        self.assertIn('"customers": ("👥 مشتریان"', source)
         self.assertNotIn('"buyers": ("🛒', source)
         self.assertNotIn("🔐 مدیران و سطح دسترسی", source)
         self.assertIn('callback_data=f"admin_section_page_{section}_{section_page+1}"', source)
@@ -174,7 +174,7 @@ class AdminAndReceipt020Tests(unittest.TestCase):
         end = source.index("\ndef ", start + 5)
         body = source[start:end]
         self.assertNotIn('[KeyboardButton("⚙️ پنل مدیریت")]', body.split("else:", 1)[1])
-        self.assertIn('[KeyboardButton("⚙️ پنل مدیریت")]', body.split('if section == "content":', 1)[1].split("else:", 1)[0])
+        self.assertIn('KeyboardButton("⚙️ پنل مدیریت")', body.split('if section == "content":', 1)[1].split("else:", 1)[0])
 
     def test_pending_order_expiry_preserves_every_order_with_a_receipt(self):
         db = sqlite3.connect(":memory:")
@@ -229,6 +229,26 @@ class AdminAndReceipt020Tests(unittest.TestCase):
         retry_body = source[start:end]
         self.assertIn("WHERE status IN ('pending','failed')", retry_body)
         self.assertNotIn("status IN ('pending','failed','unknown')", retry_body)
+
+
+
+class AdminDeliveryUiRegressionTests(unittest.TestCase):
+    def test_admin_section_edit_uses_inline_keyboard(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        start = source.index('if action.startswith("admin_section_page_"):')
+        end = source.index('if action.startswith(("admin_role_"', start)
+        body = source[start:end]
+        self.assertIn("reply_markup=TelegramInlineKeyboardMarkup(rows)", body)
+        self.assertNotIn("reply_markup=InlineKeyboardMarkup(rows)", body)
+
+    def test_delivery_review_queue_includes_unknown_episode_sends_and_manual_retry(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        start = source.index("async def show_failed_deliveries(")
+        end = source.index("\n\nasync def retry_all_failed(", start)
+        body = source[start:end]
+        self.assertIn("d.status IN ('failed','pending','unknown')", body)
+        self.assertIn('status in ("unknown", "failed")', body)
+        self.assertIn('callback_data=f"retry_unknown_episode_', body)
 
 
 if __name__ == "__main__":

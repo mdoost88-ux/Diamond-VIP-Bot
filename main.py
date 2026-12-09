@@ -1141,8 +1141,6 @@ async def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYP
         "📨 ۵. کنترل ارسال و رسیدها": "admin_sec_delivery",
         "📊 گزارش‌های مدیریتی": "admin_sec_reports",
         "📊 ۶. گزارش‌های مدیریتی": "admin_sec_reports",
-        "⚙️ تنظیمات ربات": "admin_sec_settings",
-        "⚙️ ۸. تنظیمات ربات": "admin_sec_settings",
         "🔙 پنل مدیریت": "admin", "🗃 آرشیو سریال‌ها": "archive_series", "🗂 مدیریت محتوا": "manage_products",
         "🔢 تغییر شماره قسمت": "episode_renumber_menu",
         "🗂 فهرست و مدیریت سریال‌ها": "manage_products",
@@ -4868,21 +4866,6 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     os.remove(restore_path)
             except OSError:
                 pass
-        return
-
-    if action == "admin_settings_info":
-        if not is_admin(uid):
-            return
-        lines = [
-            "⚙️ وضعیت تنظیمات عمومی ربات",
-            "این بخش برای تنظیمات عمومی، آرشیو و نگهداری ربات است.",
-            "قیمت پلن‌های VIP و تعرفه سریال‌ها در بخش «امور مالی و قیمت‌گذاری» مدیریت می‌شوند.",
-            "اطلاعات محرمانه و توکن ربات در این صفحه نمایش داده نمی‌شود."
-        ]
-        await q.edit_message_text("\n".join(lines), reply_markup=InlineKeyboardMarkup([
-            [InlineKeyboardButton("🗃 مدیریت آرشیو", callback_data="archive_series")],
-            [InlineKeyboardButton("🔙 بازگشت", callback_data="admin_sec_settings")]
-        ]))
         return
 
     if action.startswith("delivery_ack_"):

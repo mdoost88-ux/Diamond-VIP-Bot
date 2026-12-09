@@ -1008,7 +1008,6 @@ def persistent_admin_keyboard(section="admin"):
             [KeyboardButton("📊 گزارش‌های مدیریتی")],
             [KeyboardButton("⚙️ تنظیمات ربات")],
             [KeyboardButton("🔙 بازگشت"), KeyboardButton("🏠 منوی اصلی")],
-            [KeyboardButton("⚙️ پنل مدیریت")],
         ]
     rows = _dedupe_navigation_rows(rows)
     return ReplyKeyboardMarkup(rows, resize_keyboard=True, is_persistent=True,

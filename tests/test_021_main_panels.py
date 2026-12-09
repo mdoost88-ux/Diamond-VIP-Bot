@@ -122,6 +122,16 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertNotIn("تنظیمات", body)
         self.assertNotIn("admin_sec_settings", self.source)
 
+    def test_add_episode_selector_keeps_back_admin_and_home_at_bottom(self):
+        start = self.source.index('if action == "add_episode":')
+        end = self.source.index('if action.startswith("choose_series_"):', start)
+        body = self.source[start:end]
+        for label, callback in (("🔙 بازگشت", "back"),
+                                ("⚙️ پنل مدیریت", "admin"),
+                                ("🏠 منوی اصلی", "home")):
+            self.assertIn(f'InlineKeyboardButton("{label}", callback_data="{callback}")', body)
+        self.assertIn('navigation=False', body)
+
     def test_admin_pages_keep_back_admin_and_home_controls_at_bottom(self):
         persistent = next(n for n in self.tree.body
                           if isinstance(n, ast.FunctionDef) and n.name == "persistent_admin_keyboard")

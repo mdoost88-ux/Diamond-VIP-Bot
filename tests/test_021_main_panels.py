@@ -266,6 +266,24 @@ class MainPanelNavigationTests(unittest.TestCase):
             self.assertIn(short_label, self.source)
 
 
+    def test_back_fallback_infers_the_parent_admin_section(self):
+        callbacks = next(n for n in self.tree.body
+                         if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
+        body = ast.get_source_segment(self.source, callbacks)
+        self.assertIn('admin_parent_routes = (', body)
+        self.assertIn('("admin_sec_series", ("add_episode", "add_series"', body)
+        self.assertIn('("admin_sec_finance", ("prices", "product_prices"', body)
+        self.assertIn('if is_admin(uid) and inferred_parent:', body)
+        self.assertIn('action = inferred_parent', body)
+
+    def test_explicit_return_links_trim_existing_history_instead_of_looping(self):
+        callbacks = next(n for n in self.tree.body
+                         if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
+        body = ast.get_source_segment(self.source, callbacks)
+        self.assertIn('if action in history_stack:', body)
+        self.assertIn('target_index = len(history_stack) - 1 - history_stack[::-1].index(action)', body)
+        self.assertIn('del history_stack[target_index:]', body)
+
     def test_admin_section_navigation_preserves_heading_as_back_target(self):
         callbacks = next(n for n in self.tree.body
                          if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")

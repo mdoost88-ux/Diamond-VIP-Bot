@@ -987,16 +987,14 @@ def persistent_home_keyboard(admin=False):
 
 
 def persistent_main_keyboard(admin=False):
-    """Compact customer navigation; admin sees catalog access, not purchase/account menus."""
+    """Use the same customer menu labels for the owner; admin-only routes stay guarded."""
+    rows = [
+        [KeyboardButton("🛒 خرید تکی سریال"), KeyboardButton("👁 مشاهده سریال‌ها")],
+        [KeyboardButton("💎 خرید اشتراک VIP"), KeyboardButton("🔢 انتخاب سریال‌های VIP")],
+        [KeyboardButton("📦 سفارش‌های من"), KeyboardButton("📅 وضعیت اشتراک من")],
+    ]
     if admin:
-        rows = [[KeyboardButton("👁 مشاهده سریال‌ها")],
-                [KeyboardButton("⚙️ پنل مدیریت")]]
-    else:
-        rows = [
-            [KeyboardButton("🛒 خرید تکی سریال"), KeyboardButton("👁 مشاهده سریال‌ها")],
-            [KeyboardButton("💎 خرید اشتراک VIP"), KeyboardButton("🔢 انتخاب سریال‌های VIP")],
-            [KeyboardButton("📦 سفارش‌های من"), KeyboardButton("📅 وضعیت اشتراک من")],
-        ]
+        rows.append([KeyboardButton("⚙️ پنل مدیریت")])
     rows.append([KeyboardButton("🔙 بازگشت"), KeyboardButton("🏠 منوی اصلی")])
     return ReplyKeyboardMarkup(rows, resize_keyboard=True, is_persistent=True,
                                one_time_keyboard=False,

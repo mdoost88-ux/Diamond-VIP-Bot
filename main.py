@@ -5339,9 +5339,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if action == "view_series":
-        if is_admin(uid):
-            await q.answer("این بخش مخصوص مشاهده محتوای کاربران است.", show_alert=True)
-            return
+        # The owner has permanent content access; the read-only catalogue is
+        # available to the administrator as well as customers.
         await show_catalog(q, "view_series")
         return
 

@@ -293,5 +293,17 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn("buttons = [price_buttons[i:i + 2] for i in range(0, len(price_buttons), 2)]", self.source)
 
 
+    def test_single_episode_registration_rechecks_duplicate_atomically(self):
+        start = self.source.index('if state == "episode_single_name":')
+        end = self.source.index('if state == "episode_batch_count_input":', start)
+        body = self.source[start:end]
+        self.assertIn("BEGIN IMMEDIATE", body)
+        self.assertIn("_find_episode_duplicate(", body)
+        self.assertIn("این قسمت قبلاً در همین سریال ثبت شده است", body)
+        self.assertIn("db.rollback()", body)
+        self.assertIn("db.commit()", body)
+        self.assertIn("INSERT INTO products", body)
+
+
 if __name__ == "__main__":
     unittest.main()

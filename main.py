@@ -1007,13 +1007,18 @@ def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "⚙️ پنل مدیریت": "admin",
     }
     admin_routes = {
+        "👥 مدیریت مشتریان": "admin_sec_customers",
         "👥 ۱. مشتریان": "admin_sec_customers",
-        "🛒 ۲. خریداران": "admin_sec_buyers",
+        "🛒 ۲. خریداران": "admin_sec_customers",
+        "💰 امور مالی و فروش": "admin_sec_finance",
         "💰 ۳. امور مالی و فروش": "admin_sec_finance",
+        "🎬 مدیریت سریال و قسمت‌ها": "admin_sec_series",
         "🎬 ۴. مدیریت سریال و قسمت‌ها": "admin_sec_series",
+        "📨 کنترل ارسال و رسیدها": "admin_sec_delivery",
         "📨 ۵. کنترل ارسال و رسیدها": "admin_sec_delivery",
+        "📊 گزارش‌های مدیریتی": "admin_sec_reports",
         "📊 ۶. گزارش‌های مدیریتی": "admin_sec_reports",
-        "🔐 ۷. مدیران و سطح دسترسی": "admin_sec_roles",
+        "⚙️ تنظیمات ربات": "admin_sec_settings",
         "⚙️ ۸. تنظیمات ربات": "admin_sec_settings",
         "🔙 پنل مدیریت": "admin", "🗃 آرشیو سریال‌ها": "archive_series", "🗂 مدیریت محتوا": "manage_products",
         "🔢 تغییر شماره قسمت": "episode_renumber_menu",
@@ -4184,7 +4189,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         context.user_data["bottom_menu"] = "admin"
         context.user_data["current_page"] = "admin"
-        await q.edit_message_text("💎 Diamond VIP | پنل مدیر ارشد\n\nیکی از ۸ بخش مدیریتی را انتخاب کنید:",
+        await q.edit_message_text("💎 Diamond VIP | پنل مدیریت\n\nیکی از ۶ بخش را انتخاب کنید:",
                                   reply_markup=admin_keyboard())
         return
 
@@ -4192,12 +4197,12 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not is_admin(uid):
             return
         section = action[len("admin_sec_"):]
+        if section == "buyers":
+            section = "customers"  # compatibility with old keyboards
         sections = {
-            "customers": ("👥 مشتریان", [
-                ("🔎 جست‌وجو و پرونده مشتری", "customer_lookup"),
+            "customers": ("👥 مدیریت مشتریان", [
+                ("🔎 جست‌وجو و پرونده کامل مشتری", "customer_lookup"),
                 ("👥 آمار مشتریان", "customers"),
-            ]),
-            "buyers": ("🛒 خریداران و اشتراک‌ها", [
                 ("📋 سفارش‌های در انتظار", "orders"),
                 ("👑 مدیریت اشتراک‌های VIP", "manage_subscriptions"),
                 ("➕ افزودن/تمدید دستی VIP", "manualsub"),
@@ -4205,8 +4210,6 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             ]),
             "finance": ("💰 امور مالی و فروش", [
                 ("🧾 آرشیو رسیدها", "receipt_archive"),
-                ("📊 گزارش فروش", "reports"),
-                ("📈 داشبورد مالی", "dashboard"),
             ]),
             "series": ("🎬 مدیریت سریال و قسمت‌ها", [
                 ("➕ افزودن سریال", "add_series"),
@@ -4218,141 +4221,38 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 ("👑 قیمت پلن‌های VIP", "prices"),
             ]),
             "delivery": ("📨 کنترل ارسال و رسیدها", [
-                ("⚠️ ارسال‌های ناموفق", "failed_deliveries"),
+                ("⚠️ صف ارسال‌های ناموفق", "failed_deliveries"),
                 ("🧾 آرشیو رسیدها", "receipt_archive"),
             ]),
             "reports": ("📊 گزارش‌های مدیریتی", [
+                ("📊 گزارش فروش تکی و VIP", "reports"),
+                ("📨 گزارش تحویل خرید تکی", "delivery_report_purchase"),
+                ("💎 گزارش تحویل VIP", "delivery_report_vip"),
                 ("📈 داشبورد مدیریتی", "dashboard"),
-                ("📊 گزارش فروش", "reports"),
                 ("📚 گزارش سریال‌ها", "catalog_report"),
-                ("⚠️ ارسال‌های ناموفق", "failed_deliveries"),
             ]),
-            "roles": ("🔐 مدیران و سطح دسترسی", []),
             "settings": ("⚙️ تنظیمات ربات", [
                 ("👑 قیمت و وضعیت پلن‌های VIP", "prices"),
                 ("🎬 قیمت پیش‌فرض سریال‌ها", "product_prices"),
                 ("🗃 مدیریت سریال‌ها و قیمت هر سریال", "archive_series"),
+                ("ℹ️ وضعیت تنظیمات", "admin_settings_info"),
             ]),
         }
         if section not in sections:
             await q.answer("بخش نامعتبر است.", show_alert=True)
             return
         title, entries = sections[section]
-        if section == "roles" and int(uid) != int(ADMIN_ID):
-            await q.edit_message_text(
-                "🔐 مدیریت مدیران و سطح دسترسی فقط در اختیار مدیر ارشد است.",
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت به ۸ بخش", callback_data="admin")]])
-            )
-            return
         rows = [[InlineKeyboardButton(label, callback_data=dest)] for label, dest in entries if admin_can_callback(uid, dest)]
-        if section == "roles":
-            rows.append([InlineKeyboardButton("ℹ️ راهنمای سطح دسترسی", callback_data="admin_roles_info")])
-        elif section == "settings":
+        if section == "settings":
             rows.append([InlineKeyboardButton("ℹ️ وضعیت تنظیمات", callback_data="admin_settings_info")])
-        rows.append([InlineKeyboardButton("🔙 بازگشت به ۸ بخش", callback_data="admin")])
+        rows.append([InlineKeyboardButton("🔙 بازگشت به پنل مدیریت", callback_data="admin")])
+        rows.append([InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")])
         await q.edit_message_text(f"💎 Diamond VIP\n{title}\n\nبخش موردنظر را انتخاب کنید:",
                                   reply_markup=InlineKeyboardMarkup(rows))
         return
 
-    if action == "admin_role_add":
-        if int(uid) != int(ADMIN_ID):
-            await q.answer("فقط مدیر ارشد می‌تواند مدیر جدید اضافه کند.", show_alert=True)
-            return
-        context.user_data["admin_state"] = "admin_role_user_id"
-        await q.message.reply_text("شناسه عددی تلگرام مدیر جدید را ارسال کنید. دسترسی اولیه او فقط مشاهده گزارش‌ها خواهد بود.")
-        return
-
-    if action.startswith("admin_role_set_"):
-        if int(uid) != int(ADMIN_ID):
-            await q.answer("فقط مدیر ارشد می‌تواند سطح دسترسی را تغییر دهد.", show_alert=True)
-            return
-        parts = action.split("_")
-        try:
-            target_id = int(parts[-2])
-            role_name = parts[-1]
-        except (ValueError, IndexError):
-            await q.answer("درخواست نامعتبر است.", show_alert=True)
-            return
-        if role_name not in ("viewer", "support", "finance", "content", "full") or target_id == int(ADMIN_ID):
-            await q.answer("نقش یا شناسه نامعتبر است.", show_alert=True)
-            return
-        db.execute("UPDATE admin_users SET role=?,updated_at=? WHERE user_id=?",
-                   (role_name, stamp(), target_id))
-        db.commit()
-        db.execute("INSERT INTO admin_logs(admin_id,action,details,created) VALUES(?,?,?,?)",
-                   (int(uid), "admin_role_changed", f"user={target_id};role={role_name}", stamp()))
-        db.commit()
-        await q.answer("سطح دسترسی ثبت شد.")
-        await q.edit_message_text("🔐 سطح دسترسی مدیر به‌روزرسانی شد.",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 فهرست مدیران", callback_data="admin_roles_info")]]))
-        return
-
-    if action.startswith("admin_role_disable_"):
-        if int(uid) != int(ADMIN_ID):
-            await q.answer("فقط مدیر ارشد می‌تواند مدیر را غیرفعال کند.", show_alert=True)
-            return
-        try:
-            target_id = int(action.rsplit("_", 1)[1])
-        except ValueError:
-            await q.answer("شناسه نامعتبر است.", show_alert=True)
-            return
-        db.execute("UPDATE admin_users SET is_active=0,updated_at=? WHERE user_id=?",
-                   (stamp(), target_id))
-        db.commit()
-        db.execute("INSERT INTO admin_logs(admin_id,action,details,created) VALUES(?,?,?,?)",
-                   (int(uid), "admin_disabled", f"user={target_id}", stamp()))
-        db.commit()
-        await q.answer("مدیر غیرفعال شد.")
-        await q.edit_message_text("مدیر غیرفعال شد.",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 فهرست مدیران", callback_data="admin_roles_info")]]))
-        return
-
-    if action.startswith("admin_role_enable_"):
-        if int(uid) != int(ADMIN_ID):
-            await q.answer("فقط مدیر ارشد می‌تواند مدیر را فعال کند.", show_alert=True)
-            return
-        try:
-            target_id = int(action.rsplit("_", 1)[1])
-        except ValueError:
-            await q.answer("شناسه نامعتبر است.", show_alert=True)
-            return
-        db.execute("UPDATE admin_users SET is_active=1,updated_at=? WHERE user_id=?",
-                   (stamp(), target_id))
-        db.commit()
-        db.execute("INSERT INTO admin_logs(admin_id,action,details,created) VALUES(?,?,?,?)",
-                   (int(uid), "admin_enabled", f"user={target_id}", stamp()))
-        db.commit()
-        await q.answer("مدیر دوباره فعال شد.")
-        await q.edit_message_text("مدیر دوباره فعال شد.",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 فهرست مدیران", callback_data="admin_roles_info")]]))
-        return
-
-    if action == "admin_roles_info":
-        if not is_admin(uid):
-            return
-        rows = db.execute("SELECT user_id,role,is_active FROM admin_users ORDER BY created_at DESC LIMIT 10").fetchall()
-        lines = ["🔐 مدیران و سطح دسترسی", f"مدیر ارشد: {ADMIN_ID} (دسترسی کامل)"]
-        buttons = [[InlineKeyboardButton("➕ افزودن مدیر با دسترسی محدود", callback_data="admin_role_add")]]
-        role_labels = {"viewer":"مشاهده‌گر", "support":"پشتیبانی", "finance":"مالی", "content":"محتوا", "full":"مدیر کامل"}
-        for row in rows:
-            lines.append(f"شناسه {row['user_id']} | {role_labels.get(row['role'], row['role'])} | {'فعال' if row['is_active'] else 'غیرفعال'}")
-            if row["is_active"]:
-                for role_key, label in role_labels.items():
-                    buttons.append([InlineKeyboardButton(
-                        f"شناسه {row['user_id']} ← {label}",
-                        callback_data=f"admin_role_set_{int(row['user_id'])}_{role_key}"
-                    )])
-                buttons.append([InlineKeyboardButton(
-                    f"⛔ غیرفعال‌سازی {row['user_id']}",
-                    callback_data=f"admin_role_disable_{int(row['user_id'])}"
-                )])
-            else:
-                buttons.append([InlineKeyboardButton(
-                    f"✅ فعال‌سازی مجدد {row['user_id']}",
-                    callback_data=f"admin_role_enable_{int(row['user_id'])}"
-                )])
-        buttons.append([InlineKeyboardButton("🔙 بازگشت", callback_data="admin_sec_roles")])
-        await q.edit_message_text("\n".join(lines), reply_markup=InlineKeyboardMarkup(buttons))
+    if action.startswith(("admin_role_", "admin_roles_info")):
+        await q.answer("مدیریت نقش‌ها از منوی عملیاتی حذف شده است.", show_alert=True)
         return
 
     if action == "admin_settings_info":

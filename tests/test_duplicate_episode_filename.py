@@ -1,5 +1,6 @@
 """Regression tests for duplicate episode filenames across archive and batch queues."""
 import ast
+import re
 import sqlite3
 import unicodedata
 import unittest
@@ -14,7 +15,7 @@ def load_helpers(db):
     nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in wanted]
     if {n.name for n in nodes} != wanted:
         raise AssertionError("Duplicate filename helpers are missing")
-    ns = {"db": db, "unicodedata": unicodedata}
+    ns = {"db": db, "unicodedata": unicodedata, "re": re}
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(SOURCE), "exec"), ns)
     return ns
 

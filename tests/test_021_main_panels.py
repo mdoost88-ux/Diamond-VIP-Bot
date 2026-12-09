@@ -659,9 +659,11 @@ class MainPanelNavigationTests(unittest.TestCase):
         end = self.source.index("\n\ndef log_delivery_message(", start)
         body = self.source[start:end]
         self.assertIn('int(row["user_id"]) != int(user_id)', body)
+        self.assertIn('message_chat_id', body)
         self.assertIn('row["last_customer_message_id"]', body)
         self.assertIn('row["status"] == "acknowledged"', body)
         self.assertIn('row["status"] != "awaiting_ack"', body)
+        self.assertIn('updated.rowcount != 1', body)
         self.assertIn("refresh_delivery_round_admin_report", body)
 
     def test_admin_delivery_report_includes_telegram_identity_and_failure_details(self):

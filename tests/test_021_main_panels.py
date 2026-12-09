@@ -669,6 +669,7 @@ class MainPanelNavigationTests(unittest.TestCase):
         end = self.source.index("\n\nasync def finalize_delivery_round(", start)
         body = self.source[start:end]
         for value in ("username", "user_id", "file_name", "error_text",
+                      "source_chat_id", "source_message_id", "شناسه آرشیو",
                       "منتظر تأیید دریافت خریدار", "دریافت کامل توسط خریدار تأیید شد"):
             self.assertIn(value, body)
         self.assertIn("edit_message_text", body)

@@ -1,5 +1,6 @@
 import os
 import asyncio
+import io
 import sqlite3
 import logging
 import secrets
@@ -7,9 +8,10 @@ import hashlib
 import re
 import sys
 import unicodedata
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 
-from telegram import (Update, Bot, InlineKeyboardButton, InlineKeyboardMarkup as TelegramInlineKeyboardMarkup,
+from telegram import (Update, Bot, InputFile, InlineKeyboardButton, InlineKeyboardMarkup as TelegramInlineKeyboardMarkup,
                       ReplyKeyboardMarkup, KeyboardButton)
 from telegram.ext import (
     Application, CommandHandler, CallbackQueryHandler,
@@ -21,6 +23,7 @@ from telegram.ext import (
 # reply keyboards cannot open URLs.
 _BOTTOM_ACTIONS = {}
 _BOTTOM_KEY_SEQUENCE = 0
+_BOTTOM_NAV_ADMIN = ContextVar("diamond_bottom_nav_admin", default=False)
 
 def _dedupe_navigation_rows(rows):
     """Remove repeated navigation buttons while preserving all other choices."""
@@ -52,6 +55,11 @@ def _bottom_unique_suffix(number=None):
 def InlineKeyboardMarkup(rows, navigation=True):
     global _BOTTOM_KEY_SEQUENCE
     rows = _dedupe_navigation_rows(rows)
+    if navigation:
+        shared_labels = {"🔙 بازگشت", "🏠 منوی اصلی", "⚙️ پنل مدیریت", "🔙 پنل مدیریت"}
+        rows = [[button for button in row if str(button.text).strip() not in shared_labels]
+                for row in rows]
+        rows = [row for row in rows if row]
     normalized_rows = []
     contains_url = False
     for row in rows:
@@ -90,49 +98,20 @@ def InlineKeyboardMarkup(rows, navigation=True):
         if keyboard_row:
             keyboard_rows.append(keyboard_row)
     # Most detail screens receive shared Back/Home controls. Root menu screens
-    # pass navigation=False because they are destinations, not child pages.
+    # pass navigation=True because they are destinations, not child pages.
     if not navigation:
         if "db" in globals():
             db.commit()
         return ReplyKeyboardMarkup(keyboard_rows, resize_keyboard=True, is_persistent=True,
                                    one_time_keyboard=False, input_field_placeholder="یک گزینه را انتخاب کنید...")
 
-    # If the screen already defines an exact Back button, use shared history.
-    has_back = False
-    for row in normalized_rows:
-        for button in row:
-            if str(button.text).strip() == "🔙 بازگشت":
-                has_back = True
-                break
-        if has_back:
-            break
-    if not has_back:
-        _BOTTOM_KEY_SEQUENCE += 1
-        back_text = "🔙 بازگشت" + _bottom_unique_suffix(_BOTTOM_KEY_SEQUENCE)
-        _BOTTOM_ACTIONS[back_text] = "back"
-        if "db" in globals():
-            db.execute("INSERT OR REPLACE INTO bottom_keyboard_actions(key_text,action,created_at) VALUES(?,?,?)",
-                       (back_text, "back", datetime.now(timezone.utc).isoformat()))
-        keyboard_rows.append([KeyboardButton(back_text)])
-    else:
-        # Exact Back labels supplied by individual screens are normalized to
-        # the shared history action by the text router below.
-        pass
-
-    # Treat every visible spelling of the Home action as the same navigation
-    # control (e.g. both "🏠 منوی اصلی" and legacy "🔙 منوی اصلی").
-    # The old exact-match check appended a second Home button to screens that
-    # already supplied the legacy label.
-    has_home = any("منوی اصلی" in str(button.text).strip()
-                   for row in normalized_rows for button in row)
-    if not has_home:
-        _BOTTOM_KEY_SEQUENCE += 1
-        home_text = "🏠 منوی اصلی" + _bottom_unique_suffix(_BOTTOM_KEY_SEQUENCE)
-        _BOTTOM_ACTIONS[home_text] = "home"
-        if "db" in globals():
-            db.execute("INSERT OR REPLACE INTO bottom_keyboard_actions(key_text,action,created_at) VALUES(?,?,?)",
-                       (home_text, "home", datetime.now(timezone.utc).isoformat()))
-        keyboard_rows.append([KeyboardButton(home_text)])
+    # Generic navigation controls are centralized in one footer row. Remove
+    # legacy copies from page content so they never appear above the footer.
+    footer = [KeyboardButton("🏠 منوی اصلی")]
+    if _BOTTOM_NAV_ADMIN.get():
+        footer.append(KeyboardButton("⚙️ پنل مدیریت"))
+    footer.append(KeyboardButton("🔙 بازگشت"))
+    keyboard_rows.append(footer)
     if "db" in globals():
         db.commit()
     return ReplyKeyboardMarkup(keyboard_rows, resize_keyboard=True, is_persistent=True,
@@ -945,12 +924,10 @@ def money(value):
 
 
 def main_keyboard(admin=False):
-    """Keep purchase and personal-account actions customer-only."""
+    """Render the customer menu unchanged; the owner gets catalogue-only access here."""
     if admin:
         rows = [
             [InlineKeyboardButton("👁 مشاهده سریال‌ها", callback_data="view_series")],
-            [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
-            [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")],
         ]
     else:
         rows = [
@@ -960,10 +937,9 @@ def main_keyboard(admin=False):
              InlineKeyboardButton("🔢 انتخاب سریال‌های VIP", callback_data="vip_catalog")],
             [InlineKeyboardButton("📦 سفارش‌های من", callback_data="history"),
              InlineKeyboardButton("📅 وضعیت اشتراک", callback_data="my_subscription")],
-            [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")],
         ]
+    # Navigation lives in the persistent bottom keyboard, not inside page content.
     return InlineKeyboardMarkup(rows)
-
 
 def home_menu_button_rows(admin=False):
     """Show purchase/history destinations only to customers, never to the owner."""
@@ -993,39 +969,42 @@ def persistent_home_keyboard(admin=False):
 
 
 def persistent_main_keyboard(admin=False):
-    """Compact customer navigation; admin sees catalog access, not purchase/account menus."""
+    """Customer menu; the owner sees only the free series catalogue, not purchase flows."""
     if admin:
-        rows = [[KeyboardButton("👁 مشاهده سریال‌ها")],
-                [KeyboardButton("⚙️ پنل مدیریت")]]
+        rows = [
+            [KeyboardButton("👁 مشاهده سریال‌ها")],
+        ]
     else:
         rows = [
             [KeyboardButton("🛒 خرید تکی سریال"), KeyboardButton("👁 مشاهده سریال‌ها")],
             [KeyboardButton("💎 خرید اشتراک VIP"), KeyboardButton("🔢 انتخاب سریال‌های VIP")],
             [KeyboardButton("📦 سفارش‌های من"), KeyboardButton("📅 وضعیت اشتراک من")],
         ]
-    rows.append([KeyboardButton("🔙 بازگشت"), KeyboardButton("🏠 منوی اصلی")])
+    footer = [KeyboardButton("🏠 منوی اصلی")]
+    if admin:
+        footer.append(KeyboardButton("⚙️ پنل مدیریت"))
+    footer.append(KeyboardButton("🔙 بازگشت"))
+    rows.append(footer)
     return ReplyKeyboardMarkup(rows, resize_keyboard=True, is_persistent=True,
                                one_time_keyboard=False,
                                input_field_placeholder="یک بخش را انتخاب کنید...")
-
-
-def persistent_back_only_keyboard():
-    """A single Back control for a self-contained flow whose Back path is enough."""
+def persistent_back_only_keyboard(admin=True):
+    """Keep the common bottom navigation visible during text-input flows."""
+    footer = [KeyboardButton("🏠 منوی اصلی")]
+    if admin:
+        footer.append(KeyboardButton("⚙️ پنل مدیریت"))
+    footer.append(KeyboardButton("🔙 بازگشت"))
     return ReplyKeyboardMarkup(
-        [[KeyboardButton("🔙 بازگشت")]], resize_keyboard=True,
-        is_persistent=True, one_time_keyboard=False,
-        input_field_placeholder="برای بازگشت، دکمه پایین را بزنید...",
+        [footer], resize_keyboard=True, is_persistent=True,
+        one_time_keyboard=False,
+        input_field_placeholder="از دکمه‌های پایین برای جابه‌جایی استفاده کنید...",
     )
-
-
 def persistent_admin_keyboard(section="admin"):
-    """Compact admin navigation with one customer area and persistent navigation."""
+    """Admin section controls with the shared three-button footer on one row."""
     if section == "content":
         rows = [
             [KeyboardButton("🗃 آرشیو سریال‌ها"), KeyboardButton("🗂 مدیریت سریال‌ها")],
             [KeyboardButton("🗑 حذف محتوا")],
-            [KeyboardButton("⚙️ پنل مدیریت")],
-            [KeyboardButton("🔙 بازگشت"), KeyboardButton("🏠 منوی اصلی")],
         ]
     else:
         rows = [
@@ -1033,31 +1012,32 @@ def persistent_admin_keyboard(section="admin"):
             [KeyboardButton("🎬 آرشیو سریال‌ها"), KeyboardButton("📨 کنترل ارسال")],
             [KeyboardButton("🧾 پیگیری درخواست خریداران")],
             [KeyboardButton("📊 گزارش‌ها")],
-            [KeyboardButton("🔙 بازگشت"), KeyboardButton("🏠 منوی اصلی")],
         ]
+    rows.append([
+        KeyboardButton("🏠 منوی اصلی"),
+        KeyboardButton("⚙️ پنل مدیریت"),
+        KeyboardButton("🔙 بازگشت"),
+    ])
     rows = _dedupe_navigation_rows(rows)
     return ReplyKeyboardMarkup(rows, resize_keyboard=True, is_persistent=True,
                                one_time_keyboard=False,
                                input_field_placeholder="گزینه مدیریتی را انتخاب کنید...")
-
-
 def archive_reply_keyboard(rows):
-    """Explicit bottom-only keyboard for archive browsing and actions."""
+    """Archive controls followed by the same single-row bottom navigation."""
     keyboard = [
         [KeyboardButton(label if len(str(label)) <= 64 else str(label)[:63] + "…")
          for label in row]
         for row in rows if row
     ]
-    # Archive is nested under Content Management. One contextual Back button
-    # is enough; repeated Back presses move through archive -> content -> Admin.
-    keyboard.append([KeyboardButton("⚙️ پنل مدیریت"), KeyboardButton("🏠 منوی اصلی")])
-    keyboard.append([KeyboardButton("🔙 بازگشت")])
+    keyboard.append([
+        KeyboardButton("🏠 منوی اصلی"),
+        KeyboardButton("⚙️ پنل مدیریت"),
+        KeyboardButton("🔙 بازگشت"),
+    ])
     keyboard = _dedupe_navigation_rows(keyboard)
     return ReplyKeyboardMarkup(keyboard, resize_keyboard=True, is_persistent=True,
                                one_time_keyboard=False,
                                input_field_placeholder="مورد آرشیو را انتخاب کنید...")
-
-
 def archive_action_from_text(text):
     """Resolve archive reply-keyboard labels, tolerating Telegram Unicode variants."""
     import re
@@ -1106,6 +1086,8 @@ def archive_action_from_text(text):
 
 async def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Route taps on the bottom keyboard to the existing callback actions."""
+    if update.effective_user:
+        _BOTTOM_NAV_ADMIN.set(is_admin(update.effective_user.id))
     text = (update.message.text or "").strip()
     main_routes = {
         "🔙 بازگشت": "back",
@@ -1340,12 +1322,12 @@ def admin_keyboard():
         [InlineKeyboardButton("🧾 پیگیری درخواست خریداران", callback_data="admin_sec_buyer_requests")],
         [InlineKeyboardButton("📊 گزارش‌ها", callback_data="admin_sec_reports"),
          InlineKeyboardButton("⚙️ تنظیمات", callback_data="admin_sec_settings")],
-        [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")]
     ])
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
+    _BOTTOM_NAV_ADMIN.set(is_admin(user.id))
     db.execute(
         """INSERT INTO users(id,username,created,first_name,last_name) VALUES(?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET username=excluded.username,
@@ -1389,7 +1371,7 @@ async def show_catalog(query, category, parent_id=None, page=0):
             "SELECT * FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
             (int(parent_id or 0),)
         ).fetchone()
-        if not parent or not (has_purchase_access(uid, parent) or has_vip_access(uid, parent)):
+        if not parent or (not is_admin(uid) and not (has_purchase_access(uid, parent) or has_vip_access(uid, parent))):
             await query.edit_message_text(
                 "برای مشاهده قسمت‌های این سریال، ابتدا باید دسترسی خرید تکی یا VIP داشته باشید.",
                 reply_markup=TelegramInlineKeyboardMarkup([
@@ -1442,7 +1424,7 @@ async def show_catalog(query, category, parent_id=None, page=0):
         if not rows:
             title += "\nمحتوایی ثبت نشده است."
         buttons.extend(home_menu_button_rows(is_admin(query.from_user.id)))
-        markup = InlineKeyboardMarkup(buttons, navigation=False)
+        markup = InlineKeyboardMarkup(buttons, navigation=True)
     elif category == "episode":
         # Never expose an episode catalogue until the caller has a valid entitlement.
         uid = int(query.from_user.id)
@@ -4301,6 +4283,8 @@ def _reschedule_episode_batch(context, user_id, chat_id):
 
 
 async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user:
+        _BOTTOM_NAV_ADMIN.set(is_admin(update.effective_user.id))
     raw_q = update.callback_query
     if raw_q is None:
         return
@@ -4888,7 +4872,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # from episode lists, archive item actions, price editors and subscription
     # management sub-pages too (not only from the top-level menus).
     nav_prefixes = (
-        "product_", "plan_", "episodes_", "archive_",
+        "product_", "plan_", "episodes_", "viewseries_", "archive_",
         "series_finish_", "series_reopen_", "vip_edit_", "vip_setprice_",
         "vip_toggle_", "vip_plan_toggle_", "bulkprice_", "pickprice_", "seriesprice_",
         "sub_suspend_", "sub_resume_", "deactivate_", "activate_", "delete_",
@@ -4925,68 +4909,13 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     log.warning("Could not remove cancelled database restore staging file")
         history_stack = context.user_data.setdefault("nav_history", [])
         current_page = str(context.user_data.get("current_page") or "")
-        # Deep pages return to the heading of their active workflow in one
-        # Back action. The heading itself then returns to its parent menu.
-        back_anchor_prefixes = ()
-        if current_page.startswith(("choose_series_", "episode_batch_")):
-            back_anchor_prefixes = ("add_episode", "series_upload_review", "add_series", "add_series_new")
-        elif current_page in ("series_name_prompt", "series_episode_count_prompt",
-                              "series_price_choice", "series_price_manual"):
-            back_anchor_prefixes = ("add_series_new", "add_series")
-        elif current_page.startswith(("archive_open_", "archive_preview_", "archive_editname_",
-                                      "archive_editnumber_", "archive_editprice_", "archive_replace_",
-                                      "archive_dups_", "series_finish_", "series_reopen_")):
-            back_anchor_prefixes = (
-                "archive_series", "manage_products", "manage_inactive", "manage_delete",
-                "series_upload_review", "series_status_review",
-            )
-        elif current_page.startswith("delete_"):
-            back_anchor_prefixes = ("manage_delete",)
-        elif current_page.startswith(("activate_", "deactivate_")):
-            back_anchor_prefixes = ("manage_products", "manage_inactive")
-        elif current_page.startswith("retry_delivery_attempt_"):
-            back_anchor_prefixes = ("failed_deliveries",)
-        elif current_page.startswith("receipt_delete_"):
-            back_anchor_prefixes = ("receipt_archive",)
-        elif current_page.startswith(("vip_edit_", "vip_setprice_", "vip_plan_toggle_")):
-            back_anchor_prefixes = ("prices",)
-        elif current_page.startswith("vip_toggle_"):
-            back_anchor_prefixes = ("vip_catalog",)
-        elif current_page.startswith(("seriesprice_", "bulkprice_", "pickprice_")):
-            back_anchor_prefixes = ("product_prices",)
-        elif current_page == "finish_price_selection":
-            back_anchor_prefixes = ("pickprice_",)
-        elif current_page.startswith(("episode_renumber_series_", "episode_renumber_pick_")):
-            back_anchor_prefixes = ("episode_renumber_menu",)
-        elif current_page.startswith("customer_history_"):
-            back_anchor_prefixes = ("customer_lookup", "customers")
-        elif current_page.startswith("vip_migration_review_user_"):
-            back_anchor_prefixes = ("vip_migration_review",)
-        elif current_page.startswith("sub_suspend_") or current_page.startswith("sub_resume_"):
-            back_anchor_prefixes = ("manage_subscriptions",)
-        elif current_page.startswith("teaser_build_"):
-            back_anchor_prefixes = ("teaser_series", "archive_series")
-        elif current_page == "archive_search_results":
-            back_anchor_prefixes = ("archive_search",)
-        elif current_page.startswith("product_") and current_page.split("_", 1)[1].isdigit():
-            back_anchor_prefixes = ("episodes_", "view_series", "series")
-        elif current_page.startswith("plan_"):
-            back_anchor_prefixes = ("vip", "vip_catalog")
-        elif current_page in ("admin_backup", "admin_restore_prompt"):
-            back_anchor_prefixes = ("admin_sec_maintenance",)
-        back_anchor = next(
-            (entry for entry in reversed(history_stack)
-             if any(entry == prefix or entry.startswith(prefix) for prefix in back_anchor_prefixes)),
-            None,
-        )
+        # Back always consumes exactly one recorded navigation level.
+        # Workflow-specific cleanup above remains intact; when history is empty,
+        # the inference fallback below recovers the appropriate root/section.
         if current_page.startswith("admin_section_page_"):
             section_parts = current_page.split("_")
             section_name = section_parts[3] if len(section_parts) > 3 else "series"
             action = f"admin_sec_{section_name}"
-        elif back_anchor:
-            anchor_index = len(history_stack) - 1 - history_stack[::-1].index(back_anchor)
-            del history_stack[anchor_index:]
-            action = back_anchor
         elif history_stack:
             action = history_stack.pop()
         else:
@@ -5200,6 +5129,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "👤 پنل اصلی کاربران\n\nبخش موردنظر را انتخاب کنید:",
             reply_markup=main_keyboard(is_admin(uid)),
         )
+        await q.message.reply_text(
+            "برای جابه‌جایی بین صفحه‌ها از نوار ثابت پایین استفاده کنید.",
+            reply_markup=persistent_main_keyboard(is_admin(uid)),
+        )
         return
 
     if action == "admin":
@@ -5253,7 +5186,6 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 ("➕ افزودن سریال", "add_series"),
                 ("➕ افزودن قسمت", "add_episode"),
                 ("🗂 مدیریت سریال‌ها", "manage_products"),
-                ("🗃 آرشیو سریال‌ها", "archive_series"),
                 ("🔢 شماره‌گذاری قسمت", "episode_renumber_menu"),
             ]),
             "delivery": ("📨 کنترل ارسال", [
@@ -5781,17 +5713,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if action == "series":
-        if is_admin(uid):
-            # Admins must never enter the customer purchase catalog from a
-            # stale inline button or an alternate navigation entry point.
-            await q.message.reply_text(
-                "🗃 آرشیو مدیریتی سریال‌ها:",
-                reply_markup=TelegramInlineKeyboardMarkup([
-                    [InlineKeyboardButton("🗃 مشاهده آرشیو سریال‌ها", callback_data="archive_series")],
-                    [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
-                ])
-            )
-            return
+        # The owner sees the same series catalogue, but episode access below
+        # is a read-only preview; customer purchase and delivery rules are unchanged.
         await show_catalog(q, "series")
         return
 
@@ -5833,16 +5756,76 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Keep named actions such as "product_prices" available to their own handlers below.
     if action.startswith("product_") and action.split("_", 1)[1].isdigit():
         pid = int(action.split("_", 1)[1])
-        if is_admin(uid):
-            await q.message.reply_text(
-                "🗂 برای مدیریت این سریال، از آرشیو سریال‌ها وارد شوید؛ مسیر خرید مشتری برای مدیر نمایش داده نمی‌شود.",
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🗃 مشاهده آرشیو سریال‌ها", callback_data="archive_series")],
-                                                   [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")]])
-            )
-            return
         p = db.execute("SELECT * FROM products WHERE id=? AND active=1", (pid,)).fetchone()
         if not p:
             await q.edit_message_text("این محتوا در دسترس نیست.")
+            return
+        if is_admin(uid):
+            if p["category"] == "series":
+                await show_catalog(q, "view_episode", pid, 0)
+                return
+            if p["category"] == "episode":
+                if not p["file_id"]:
+                    await q.answer("فایل این قسمت در آرشیو موجود نیست.", show_alert=True)
+                    return
+                parent = db.execute(
+                    "SELECT name FROM products WHERE id=? AND category='series'",
+                    (p["parent_id"],)
+                ).fetchone()
+                series_name = parent["name"] if parent else "سریال"
+                caption = f"🎬 پیش‌نمایش مدیریتی\n{series_name}\n{p['name']}"
+                try:
+                    document_fallback_sent = False
+                    if p["file_type"] == "document":
+                        # Telegram file_ids are media-type specific. If this MP4 was
+                        # originally uploaded as a document, download and re-upload it
+                        # through send_video so the admin gets an inline player.
+                        try:
+                            await context.bot.send_video(
+                                chat_id=uid, video=p["file_id"], caption=caption,
+                                supports_streaming=True, protect_content=False
+                            )
+                        except Exception as media_error:
+                            if media_error.__class__.__name__ != "BadRequest":
+                                raise
+                            log.info("Document file_id rejected as video; attempting video re-upload episode=%s", pid)
+                            video_buffer = io.BytesIO()
+                            try:
+                                telegram_file = await context.bot.get_file(p["file_id"])
+                                await telegram_file.download_to_memory(out=video_buffer)
+                                video_buffer.seek(0)
+                                filename = str(p["file_name"] or f"episode_{pid}.mp4")
+                                await context.bot.send_video(
+                                    chat_id=uid,
+                                    video=InputFile(video_buffer, filename=filename),
+                                    caption=caption,
+                                    supports_streaming=True,
+                                    protect_content=False
+                                )
+                            except Exception:
+                                log.exception("Could not re-upload archived document as inline video episode=%s", pid)
+                                await context.bot.send_document(
+                                    chat_id=uid, document=p["file_id"], caption=caption,
+                                    protect_content=False
+                                )
+                                document_fallback_sent = True
+                    else:
+                        await context.bot.send_video(
+                            chat_id=uid, video=p["file_id"], caption=caption,
+                            supports_streaming=True, protect_content=False
+                        )
+                    if document_fallback_sent:
+                        await q.answer(
+                            "تلگرام پخش مستقیم این فایل را نپذیرفت؛ فایل اصلی برای حفظ دسترسی ارسال شد.",
+                            show_alert=True
+                        )
+                    else:
+                        await q.answer("ویدئو برای مشاهده مدیر ارسال شد.")
+                except Exception:
+                    log.exception("Admin catalogue preview failed user=%s episode=%s", uid, pid)
+                    await q.answer("نمایش این قسمت ناموفق بود؛ نوع فایل یا شناسه آن را بررسی کنید.", show_alert=True)
+                return
+            await q.answer("فقط سریال‌ها و قسمت‌های آن‌ها در این بخش قابل مشاهده‌اند.", show_alert=True)
             return
         if p["category"] not in ("series", "episode"):
             await q.message.reply_text("بخش فیلم حذف شده است؛ فقط سریال‌ها در دسترس هستند.")
@@ -5986,7 +5969,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
                 [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")],
                 [InlineKeyboardButton("🔙 بازگشت", callback_data="back")]
-            ], navigation=False))
+            ], navigation=True))
         return
 
     if action == "vip":
@@ -6004,10 +5987,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         buttons.append([InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")])
         if not any(row and getattr(row[0], "callback_data", "").startswith("plan_") for row in buttons):
             await q.edit_message_text("در حال حاضر پلن فعالی برای خرید وجود ندارد.",
-                                      reply_markup=InlineKeyboardMarkup(buttons, navigation=False))
+                                      reply_markup=InlineKeyboardMarkup(buttons, navigation=True))
             return
         await q.edit_message_text("👑 اشتراک Diamond VIP\nمدت اشتراک را انتخاب کنید:",
-                                  reply_markup=InlineKeyboardMarkup(buttons, navigation=False))
+                                  reply_markup=InlineKeyboardMarkup(buttons, navigation=True))
         return
 
     if action.startswith("plan_"):
@@ -6017,7 +6000,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
                     [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")],
                     [InlineKeyboardButton("🔙 بازگشت", callback_data="back")]
-                ], navigation=False))
+                ], navigation=True))
             return
         months = int(action.split("_", 1)[1])
         if months not in range(1, 13):
@@ -6058,7 +6041,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if action == "my_subscription":
         if is_admin(uid):
             await q.edit_message_text("💎 وضعیت حساب مدیر\n\nدسترسی کامل به تمام منوها و محتوای مدیریتی فعال است.\nبرای مدیر خرید اشتراک یا پرداخت لازم نیست.",
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")], [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")]], navigation=False))
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")], [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")]], navigation=True))
             return
         sub = db.execute("SELECT * FROM subscriptions WHERE user_id=?", (uid,)).fetchone()
         if not sub:
@@ -6066,7 +6049,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "هنوز اشتراک VIP برای حساب شما ثبت نشده است.",
                 reply_markup=InlineKeyboardMarkup(
                     [[InlineKeyboardButton("👑 خرید اشتراک", callback_data="vip")]] +
-                    home_menu_button_rows(is_admin(uid)), navigation=False)
+                    home_menu_button_rows(is_admin(uid)), navigation=True)
             )
             return
 
@@ -6106,7 +6089,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             reply_markup=InlineKeyboardMarkup(
                 ([[InlineKeyboardButton("📚 انتخاب سریال‌های VIP", callback_data="vip_catalog")]] if active and vip_catalog_requires_selection() else []) +
                 [[InlineKeyboardButton("📚 محتوای دریافت‌شده در VIP", callback_data="vip_history")]] +
-                home_menu_button_rows(is_admin(uid)), navigation=False)
+                home_menu_button_rows(is_admin(uid)), navigation=True)
         )
         return
 
@@ -6190,7 +6173,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         buttons.extend(home_menu_button_rows(is_admin(uid)))
         await q.edit_message_text(
             clean_user_message_text("\n".join(lines)),
-            reply_markup=InlineKeyboardMarkup(buttons, navigation=False)
+            reply_markup=InlineKeyboardMarkup(buttons, navigation=True)
         )
         return
 
@@ -6269,7 +6252,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         buttons.extend(home_menu_button_rows(is_admin(uid)))
         await q.edit_message_text(
             clean_user_message_text("\n".join(lines)),
-            reply_markup=InlineKeyboardMarkup(buttons, navigation=False)
+            reply_markup=InlineKeyboardMarkup(buttons, navigation=True)
         )
         return
 
@@ -7057,20 +7040,14 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 for s in series
             ]
             buttons = [series_buttons[i:i + 2] for i in range(0, len(series_buttons), 2)]
-            buttons.append([
-                InlineKeyboardButton("🔙 بازگشت", callback_data="back"),
-                InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin"),
-                InlineKeyboardButton("🏠 منوی اصلی", callback_data="home"),
-            ])
-            await q.message.reply_text("سریال را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(buttons, navigation=False))
+            await q.message.reply_text("سریال را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(buttons))
             return
         context.user_data["admin_state"] = "new_name"
         context.user_data["new_kind"] = "series"
-        prompt = await q.message.reply_text("نام سریال را بفرستید. برای لغو و بازگشت به منوی سریال‌ها، دکمه بازگشت پایین را بزنید.",
-                                            reply_markup=TelegramInlineKeyboardMarkup([
-                                                [InlineKeyboardButton("🔙 بازگشت", callback_data="back")],
-                                                [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
-                                            ]))
+        prompt = await q.message.reply_text(
+            "نام سریال را بفرستید. برای لغو و بازگشت به منوی سریال‌ها، از دکمه‌های نوار پایین استفاده کنید.",
+            reply_markup=persistent_back_only_keyboard()
+        )
         context.user_data["series_flow_chat_id"] = prompt.chat_id
         context.user_data["series_flow_message_id"] = prompt.message_id
         return

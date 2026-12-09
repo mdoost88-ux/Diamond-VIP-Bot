@@ -38,8 +38,52 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('callback_data="history"', body)
         self.assertIn("خرید تکی سریال", body)
         self.assertIn("خرید اشتراک VIP", body)
+        self.assertIn("if admin:", body)
+        self.assertIn("else:", body)
+        self.assertNotIn('callback_data="admin"', body)
+        self.assertNotIn('callback_data="home"', body)
+
+    def test_admin_user_panel_shows_only_free_series_catalogue(self):
+        node = next(n for n in self.tree.body
+                    if isinstance(n, ast.FunctionDef) and n.name == "main_keyboard")
+        body = ast.get_source_segment(self.source, node)
+        admin_branch = body.split("if admin:", 1)[1].split("else:", 1)[0]
         customer_branch = body.split("else:", 1)[1]
-        self.assertNotIn("پنل مدیریت", customer_branch)
+        self.assertIn('callback_data="view_series"', admin_branch)
+        for route in ("series", "vip", "vip_catalog", "history", "my_subscription"):
+            self.assertNotIn(f'callback_data="{route}"', admin_branch)
+        for route in ("series", "view_series", "vip", "vip_catalog", "history", "my_subscription"):
+            self.assertIn(f'callback_data="{route}"', customer_branch)
+        self.assertNotIn('callback_data="admin"', body)
+        self.assertNotIn('callback_data="home"', body)
+
+    def test_read_only_catalogue_is_moved_out_of_admin_series_management_section(self):
+        section_start = self.source.index('"series": ("🎬 سریال‌ها و قسمت‌ها"')
+        section_end = self.source.index('"delivery": ("📨 کنترل ارسال"', section_start)
+        section = self.source[section_start:section_end]
+        self.assertNotIn('("🗃 آرشیو سریال‌ها", "archive_series")', section)
+        self.assertIn('callback_data="view_series"', self.source)
+        self.assertIn('callback_data="series"', self.source)
+
+    def test_admin_catalog_preview_is_separate_from_customer_delivery(self):
+        callbacks = next(n for n in self.tree.body
+                         if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
+        body = ast.get_source_segment(self.source, callbacks)
+        product_start = body.index('if action.startswith("product_")')
+        product_end = body.index('if action.startswith("buy_"):', product_start)
+        product = body[product_start:product_end]
+        self.assertIn('if is_admin(uid):', product)
+        self.assertIn('await show_catalog(q, "view_episode", pid, 0)', product)
+        self.assertIn('supports_streaming=True', product)
+        self.assertIn('protect_content=False', product)
+        self.assertIn('get_file(p["file_id"])', product)
+        self.assertIn('download_to_memory(out=video_buffer)', product)
+        self.assertIn('InputFile(video_buffer, filename=filename)', product)
+        self.assertIn('document_fallback_sent = True', product)
+        self.assertIn('if document_fallback_sent:', product)
+        self.assertIn('if has_purchase_access(uid, parent) or has_vip_access(uid, parent):', product)
+        self.assertIn('send_episode_delivery_round(', product)
+        self.assertIn('not is_admin(uid) and not (has_purchase_access(uid, parent)', self.source)
 
     def test_persistent_customer_navigation_matches_customer_panel(self):
         node = next(n for n in self.tree.body
@@ -50,6 +94,10 @@ class MainPanelNavigationTests(unittest.TestCase):
             self.assertIn(label, body)
         self.assertIn('"👁 مشاهده سریال‌ها": "view_series"', self.source)
         self.assertIn('"🔢 انتخاب سریال‌های VIP": "vip_catalog"', self.source)
+        self.assertIn('if admin:', body)
+        self.assertIn('footer.append(KeyboardButton("⚙️ پنل مدیریت"))', body)
+        self.assertIn('footer.append(KeyboardButton("🔙 بازگشت"))', body)
+        self.assertIn('rows.append(footer)', body)
 
     def test_read_only_series_viewer_is_present_and_separate(self):
         node = next(n for n in self.tree.body
@@ -123,15 +171,14 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('KeyboardButton("📊 گزارش‌ها")', body)
         self.assertNotIn("تنظیمات", body)
 
-    def test_add_episode_selector_keeps_back_admin_and_home_at_bottom(self):
+    def test_add_episode_selector_uses_shared_bottom_navigation(self):
         start = self.source.index('if action == "add_episode":')
         end = self.source.index('if action.startswith("choose_series_"):', start)
         body = self.source[start:end]
-        for label, callback in (("🔙 بازگشت", "back"),
-                                ("⚙️ پنل مدیریت", "admin"),
-                                ("🏠 منوی اصلی", "home")):
-            self.assertIn(f'InlineKeyboardButton("{label}", callback_data="{callback}")', body)
-        self.assertIn('navigation=False', body)
+        for label in ("🔙 بازگشت", "⚙️ پنل مدیریت", "🏠 منوی اصلی"):
+            self.assertNotIn(f'InlineKeyboardButton("{label}"', body)
+        self.assertIn("InlineKeyboardMarkup(buttons)", body)
+        self.assertNotIn("navigation=False", body)
 
     def test_admin_pages_keep_back_admin_and_home_controls_at_bottom(self):
         persistent = next(n for n in self.tree.body
@@ -254,7 +301,8 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('callback_data="admin_sec_reports"', body)
         self.assertIn('callback_data="admin_sec_buyer_requests"', body)
         self.assertIn('callback_data="admin_sec_settings"', body)
-        self.assertEqual(body.count("InlineKeyboardButton("), 8)
+        self.assertEqual(body.count("InlineKeyboardButton("), 7)
+        self.assertNotIn('callback_data="home"', body)
         self.assertNotIn("مدیریت مشتریان", body)
         self.assertNotIn("گزارش‌های مدیریتی", body)
 
@@ -323,15 +371,12 @@ class MainPanelNavigationTests(unittest.TestCase):
                          if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
         body = ast.get_source_segment(self.source, callbacks)
         self.assertIn('"receipt_delete_", "retry_delivery_attempt_"', body)
-        self.assertIn('elif current_page.startswith("delete_"):', body)
-        self.assertIn('back_anchor_prefixes = ("manage_delete",)', body)
-        self.assertIn('elif current_page.startswith("retry_delivery_attempt_"):', body)
-        self.assertIn('back_anchor_prefixes = ("failed_deliveries",)', body)
-        self.assertIn('elif current_page.startswith("receipt_delete_"):', body)
-        self.assertIn('back_anchor_prefixes = ("receipt_archive",)', body)
         self.assertIn('("manage_delete", ("delete_",))', body)
         self.assertIn('("failed_deliveries", ("retry_delivery_attempt_",))', body)
         self.assertIn('("receipt_archive", ("receipt_delete_",))', body)
+        self.assertIn('("admin_sec_series", ("add_episode",', body)
+        self.assertIn('("admin_sec_finance", ("prices",', body)
+        self.assertIn('action = history_stack.pop()', body)
 
     def test_new_series_wizard_back_returns_to_its_entry_menu(self):
         callbacks = next(n for n in self.tree.body
@@ -340,33 +385,44 @@ class MainPanelNavigationTests(unittest.TestCase):
         for route in ("series_name_prompt", "series_episode_count_prompt",
                       "series_price_choice", "series_price_manual"):
             self.assertIn(f'"{route}"', body)
-        self.assertIn('back_anchor_prefixes = ("add_series_new", "add_series")', body)
         self.assertIn('("add_series_new", ("series_name_prompt", "series_episode_count_prompt", "series_price_choice", "series_price_manual"))', body)
+        self.assertIn('if is_admin(uid) and inferred_heading:', body)
+        self.assertIn('action = inferred_heading', body)
+        self.assertIn('action = history_stack.pop()', body)
 
-    def test_back_jumps_to_workflow_heading_from_deep_pages(self):
+    def test_back_consumes_exactly_one_history_level_before_fallback(self):
         callbacks = next(n for n in self.tree.body
                          if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
         body = ast.get_source_segment(self.source, callbacks)
-        self.assertIn('if current_page.startswith(("choose_series_", "episode_batch_")):', body)
-        self.assertIn('back_anchor_prefixes = ("add_episode", "series_upload_review", "add_series", "add_series_new")', body)
-        self.assertIn('elif current_page.startswith(("vip_edit_", "vip_setprice_", "vip_plan_toggle_")):', body)
-        self.assertIn('elif current_page.startswith("vip_toggle_"):', body)
-        self.assertIn('back_anchor_prefixes = ("vip_catalog",)', body)
-        self.assertIn('elif current_page.startswith(("seriesprice_", "bulkprice_", "pickprice_")):', body)
-        self.assertIn('elif current_page == "finish_price_selection":', body)
-        self.assertIn('back_anchor_prefixes = ("pickprice_",)', body)
-        self.assertIn('back_anchor_prefixes = ("product_prices",)', body)
-        self.assertIn('if back_anchor:', body)
-        self.assertIn('del history_stack[anchor_index:]', body)
+        start = body.index('if is_back:')
+        end = body.index('elif action == "admin" and is_admin(uid):', start)
+        back = body[start:end]
+        self.assertIn('elif history_stack:', back)
+        self.assertIn('action = history_stack.pop()', back)
+        self.assertNotIn('back_anchor_prefixes', back)
+        self.assertNotIn('del history_stack[anchor_index:]', back)
+        self.assertIn('if current_page.startswith("admin_section_page_"):', back)
+        self.assertIn('if is_admin(uid) and current_page == "admin":', back)
+        self.assertIn('else:\n                action = "home"', back)
 
-    def test_series_status_actions_keep_their_review_list_as_back_target(self):
+
+    def test_series_catalog_detail_is_one_navigation_level_after_series_list(self):
         callbacks = next(n for n in self.tree.body
                          if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
         body = ast.get_source_segment(self.source, callbacks)
-        start = body.index('elif current_page.startswith(("archive_open_"')
-        end = body.index('elif current_page.startswith(("vip_edit_"', start)
-        archive_back = body[start:end]
-        self.assertIn('"series_upload_review", "series_status_review"', archive_back)
+        self.assertIn('"viewseries_"', body)
+        self.assertIn('if (action in nav_actions or action.startswith(nav_prefixes)', body)
+        self.assertIn('history_stack.append(current_page)', body)
+
+    def test_series_status_detail_pages_are_recorded_for_single_step_back(self):
+        callbacks = next(n for n in self.tree.body
+                         if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
+        body = ast.get_source_segment(self.source, callbacks)
+        self.assertIn('"archive_"', body)
+        self.assertIn('"series_finish_"', body)
+        self.assertIn('"series_reopen_"', body)
+        self.assertIn('if (action in nav_actions or action.startswith(nav_prefixes)', body)
+        self.assertIn('history_stack.append(current_page)', body)
 
     def test_back_fallback_infers_workflow_heading_before_admin_section(self):
         callbacks = next(n for n in self.tree.body
@@ -434,8 +490,9 @@ class MainPanelNavigationTests(unittest.TestCase):
                          if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
         body = ast.get_source_segment(self.source, callbacks)
         self.assertIn('"admin_backup", "admin_restore_prompt"', body)
-        self.assertIn('elif current_page in ("admin_backup", "admin_restore_prompt"):', body)
-        self.assertIn('back_anchor_prefixes = ("admin_sec_maintenance",)', body)
+        self.assertIn('("admin_sec_maintenance", ("admin_backup", "admin_restore_prompt"))', body)
+        self.assertIn('if is_admin(uid) and inferred_heading:', body)
+        self.assertIn('if is_admin(uid) and inferred_parent:', body)
 
     def test_restore_cancel_returns_to_maintenance_and_cleans_staging(self):
         callbacks = next(n for n in self.tree.body
@@ -720,6 +777,56 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn("FROM delivery_round_episodes r", body)
         self.assertIn("JOIN products p ON p.id=r.episode_id", body)
         self.assertIn('len(round_episodes) != int(round_row["expected_count"])', body)
+
+
+    def test_manager_navigation_footer_is_one_bottom_row_on_main_admin_and_archive_pages(self):
+        for name in ("persistent_main_keyboard", "persistent_admin_keyboard", "persistent_back_only_keyboard", "archive_reply_keyboard"):
+            node = next(n for n in self.tree.body
+                        if isinstance(n, ast.FunctionDef) and n.name == name)
+            body = ast.get_source_segment(self.source, node)
+            self.assertIn('KeyboardButton("🏠 منوی اصلی")', body)
+            self.assertIn('KeyboardButton("⚙️ پنل مدیریت")', body)
+            self.assertIn('KeyboardButton("🔙 بازگشت")', body)
+        main = next(n for n in self.tree.body if isinstance(n, ast.FunctionDef) and n.name == "persistent_main_keyboard")
+        main_body = ast.get_source_segment(self.source, main)
+        self.assertIn('footer.append(KeyboardButton("⚙️ پنل مدیریت"))', main_body)
+        admin = next(n for n in self.tree.body if isinstance(n, ast.FunctionDef) and n.name == "persistent_admin_keyboard")
+        admin_body = ast.get_source_segment(self.source, admin)
+        self.assertIn('KeyboardButton("🏠 منوی اصلی"),\n        KeyboardButton("⚙️ پنل مدیریت"),\n        KeyboardButton("🔙 بازگشت")', admin_body)
+
+    def test_panel_inline_menus_do_not_duplicate_bottom_navigation(self):
+        main = next(n for n in self.tree.body if isinstance(n, ast.FunctionDef) and n.name == "main_keyboard")
+        main_body = ast.get_source_segment(self.source, main)
+        self.assertNotIn('callback_data="home"', main_body)
+        self.assertNotIn('callback_data="admin"', main_body)
+        admin = next(n for n in self.tree.body if isinstance(n, ast.FunctionDef) and n.name == "admin_keyboard")
+        admin_body = ast.get_source_segment(self.source, admin)
+        self.assertNotIn('callback_data="home"', admin_body)
+
+    def test_opening_customer_panel_installs_persistent_bottom_navigation(self):
+        callbacks = next(n for n in self.tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
+        body = ast.get_source_segment(self.source, callbacks)
+        start = body.index('if action == "user_panel":')
+        end = body.index('if action == "admin":', start)
+        panel = body[start:end]
+        self.assertIn("persistent_main_keyboard(is_admin(uid))", panel)
+        self.assertIn("reply_text(", panel)
+
+
+    def test_shared_markup_footer_is_a_single_row_and_admin_only_for_owner(self):
+        node = next(n for n in self.tree.body
+                    if isinstance(n, ast.FunctionDef) and n.name == "InlineKeyboardMarkup")
+        body = ast.get_source_segment(self.source, node)
+        self.assertIn('footer = [KeyboardButton("🏠 منوی اصلی")]', body)
+        self.assertIn('_BOTTOM_NAV_ADMIN.get()', body)
+        self.assertIn('footer.append(KeyboardButton("⚙️ پنل مدیریت"))', body)
+        self.assertIn('footer.append(KeyboardButton("🔙 بازگشت"))', body)
+        self.assertIn('keyboard_rows.append(footer)', body)
+        self.assertIn('shared_labels = {"🔙 بازگشت", "🏠 منوی اصلی", "⚙️ پنل مدیریت", "🔙 پنل مدیریت"}', self.source)
+
+    def test_bottom_navigation_context_is_set_for_callbacks_and_text_keyboard(self):
+        self.assertIn('_BOTTOM_NAV_ADMIN.set(is_admin(update.effective_user.id))', self.source)
+        self.assertIn('_BOTTOM_NAV_ADMIN = ContextVar("diamond_bottom_nav_admin", default=False)', self.source)
 
 
 if __name__ == "__main__":

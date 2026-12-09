@@ -685,7 +685,7 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn("existing_round", body)
         self.assertIn("delivery_round_episodes", body)
         self.assertIn("r.status IN ('incomplete','sending')", body)
-        self.assertIn("e.status IN ('failed','pending')", body)
+        self.assertIn("e.status IN ('failed','pending','unknown')", body)
         self.assertIn('access_type = str(existing_round["access_type"])', body)
 
     def test_permanent_purchase_uses_one_round_for_all_initial_episodes(self):

@@ -5838,11 +5838,26 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 caption = f"🎬 پیش‌نمایش مدیریتی\n{series_name}\n{p['name']}"
                 try:
                     if p["file_type"] == "document":
-                        # Existing Telegram document file_ids cannot be converted to streamable video.
-                        await context.bot.send_document(
-                            chat_id=uid, document=p["file_id"], caption=caption,
-                            protect_content=False
-                        )
+                        # Try Telegram's video endpoint first so video documents can play inline.
+                        # If Telegram rejects this file_id as the wrong media type, preserve
+                        # access by sending the original document instead.
+                        try:
+                            await context.bot.send_video(
+                                chat_id=uid, video=p["file_id"], caption=caption,
+                                supports_streaming=True, protect_content=False
+                            )
+                        except Exception as media_error:
+                            if media_error.__class__.__name__ != "BadRequest":
+                                raise
+                            log.info("Telegram rejected document file_id as video; falling back to document episode=%s", pid)
+                            await context.bot.send_document(
+                                chat_id=uid, document=p["file_id"], caption=caption,
+                                protect_content=False
+                            )
+                            await q.answer(
+                                "این فایل در تلگرام به‌صورت سند ذخیره شده و پخش مستقیم آن پذیرفته نشد؛ نسخه اصلی ارسال شد.",
+                                show_alert=True
+                            )
                     else:
                         await context.bot.send_video(
                             chat_id=uid, video=p["file_id"], caption=caption,

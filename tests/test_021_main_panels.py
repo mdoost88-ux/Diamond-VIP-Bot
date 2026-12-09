@@ -278,6 +278,8 @@ class MainPanelNavigationTests(unittest.TestCase):
                        "receipt_page_", "history_page_", "vip_history_page_"):
             self.assertIn(f'"{prefix}"', body)
         self.assertIn('is_pagination = action.startswith(pagination_prefixes)', body)
+        self.assertIn('if action.startswith("customer_history_"):', body)
+        self.assertIn('is_pagination = int(action.rsplit("_", 1)[1]) > 0', body)
         self.assertIn('and not is_pagination', body)
         self.assertIn('"vip_migration_review_user_"', body)
 

@@ -2794,6 +2794,17 @@ async def render_customer_history(message, user_id, offset=0):
                    NULL
             FROM delivery_attempts d LEFT JOIN products p ON p.id=d.product_id WHERE d.user_id=?
             UNION ALL
+            SELECT d.last_attempt_at,'وضعیت فعلی تحویل قسمت',d.episode_id,d.status,
+                   COALESCE(p.name,'قسمت حذف‌شده') || ' | سریال #' || COALESCE(p.parent_id,0) ||
+                   ' | ' || COALESCE(d.error,''),
+                   NULL
+            FROM vip_episode_deliveries d LEFT JOIN products p ON p.id=d.episode_id WHERE d.user_id=?
+            UNION ALL
+            SELECT d.last_attempt_at,'وضعیت دسترسی سریال VIP',d.product_id,d.status,
+                   COALESCE(p.name,'سریال حذف‌شده') || ' | ' || COALESCE(d.error,''),
+                   NULL
+            FROM vip_deliveries d LEFT JOIN products p ON p.id=d.product_id WHERE d.user_id=?
+            UNION ALL
             SELECT a.acknowledged_at,'تأیید دریافت',a.id,'تأیید مشتری',
                    COALESCE(p.name,'قسمت حذف‌شده') || ' | پیام #' || a.message_id,
                    NULL
@@ -2804,7 +2815,7 @@ async def render_customer_history(message, user_id, offset=0):
             FROM admin_logs l WHERE l.details LIKE ?
         ) AS customer_events
     """
-    params = (uid, uid, uid, uid, uid, uid, f"%user={uid}%")
+    params = (uid, uid, uid, uid, uid, uid, uid, uid, f"%user={uid}%")
     total = int(db.execute("SELECT COUNT(*) FROM (" + event_sql + ")", params).fetchone()[0])
     rows = db.execute(
         event_sql + " ORDER BY event_at DESC,item_id DESC LIMIT ? OFFSET ?",

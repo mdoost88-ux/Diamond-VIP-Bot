@@ -2811,6 +2811,18 @@ async def deliver_series_batch(update, context, series_id, start_index=0, round_
         if not round_row or round_row["access_type"] != access_type or round_row["status"] == "acknowledged":
             await query.answer("نوبت تحویل معتبر نیست.", show_alert=True)
             return
+        # Keep the episode set frozen for this round; newly published episodes
+        # belong to a later round and must not invalidate an in-progress batch.
+        round_episodes = db.execute(
+            """SELECT p.* FROM delivery_round_episodes r
+               JOIN products p ON p.id=r.episode_id
+               WHERE r.round_id=? ORDER BY p.episode_number,p.id""",
+            (int(round_id),)
+        ).fetchall()
+        if len(round_episodes) != int(round_row["expected_count"]):
+            await query.answer("فهرست آرشیو این نوبت تغییر کرده است؛ برای ادامه به مدیر اطلاع دهید.", show_alert=True)
+            return
+        episodes = list(round_episodes)
     round_id = int(round_id)
     end_index = min(len(episodes), start_index + 8)
     sent_count = 0

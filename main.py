@@ -5835,6 +5835,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 series_name = parent["name"] if parent else "سریال"
                 caption = f"🎬 پیش‌نمایش مدیریتی\n{series_name}\n{p['name']}"
                 try:
+                    document_fallback_sent = False
                     if p["file_type"] == "document":
                         # Telegram file_ids are media-type specific. If this MP4 was
                         # originally uploaded as a document, download and re-upload it
@@ -5867,16 +5868,19 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                                     chat_id=uid, document=p["file_id"], caption=caption,
                                     protect_content=False
                                 )
-                                await q.answer(
-                                    "تلگرام این فایل را به‌صورت ویدئوی قابل پخش نپذیرفت؛ فایل اصلی برای حفظ دسترسی ارسال شد.",
-                                    show_alert=True
-                                )
+                                document_fallback_sent = True
                     else:
                         await context.bot.send_video(
                             chat_id=uid, video=p["file_id"], caption=caption,
                             supports_streaming=True, protect_content=False
                         )
-                    await q.answer("ویدئو برای مشاهده مدیر ارسال شد.")
+                    if document_fallback_sent:
+                        await q.answer(
+                            "تلگرام پخش مستقیم این فایل را نپذیرفت؛ فایل اصلی برای حفظ دسترسی ارسال شد.",
+                            show_alert=True
+                        )
+                    else:
+                        await q.answer("ویدئو برای مشاهده مدیر ارسال شد.")
                 except Exception:
                     log.exception("Admin catalogue preview failed user=%s episode=%s", uid, pid)
                     await q.answer("نمایش این قسمت ناموفق بود؛ نوع فایل یا شناسه آن را بررسی کنید.", show_alert=True)

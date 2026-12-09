@@ -49,7 +49,7 @@ class DuplicateSeriesNameTests(unittest.TestCase):
             ("شهر‌زاد",),
         )
         self.db.commit()
-        found = self.helpers["_find_duplicate_series"]("شهرزاد")
+        found = self.helpers["_find_duplicate_series"]("شهر زاد")
         self.assertIsNotNone(found)
         self.assertEqual(found["id"], 1)
 

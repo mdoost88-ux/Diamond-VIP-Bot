@@ -6365,7 +6365,11 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if not series:
                 await q.message.reply_text("ابتدا یک سریال ثبت کنید.")
                 return
-            buttons = [[InlineKeyboardButton(s["name"], callback_data=f"choose_series_{s['id']}")] for s in series]
+            series_buttons = [
+                InlineKeyboardButton(s["name"], callback_data=f"choose_series_{s['id']}")
+                for s in series
+            ]
+            buttons = [series_buttons[i:i + 2] for i in range(0, len(series_buttons), 2)]
             buttons.append([InlineKeyboardButton("🔙 بازگشت", callback_data="back")])
             await q.message.reply_text("سریال را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(buttons, navigation=False))
             return
@@ -7499,10 +7503,11 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 ])
             )
             return
-        buttons = [
-            [InlineKeyboardButton(f"📺 {str(p['name'])[:48]}", callback_data=f"archive_open_{int(p['id'])}")]
+        series_buttons = [
+            InlineKeyboardButton(f"📺 {str(p['name'])[:48]}", callback_data=f"archive_open_{int(p['id'])}")
             for p in rows
         ]
+        buttons = [series_buttons[i:i + 2] for i in range(0, len(series_buttons), 2)]
         buttons.append([InlineKeyboardButton("➕ افزودن سریال", callback_data="add_series")])
         buttons.append([InlineKeyboardButton("↩️ بازگشت به مدیریت سریال‌ها", callback_data="admin_sec_series")])
         await q.edit_message_text(
@@ -7519,7 +7524,11 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not rows:
             await q.message.reply_text("سریالی برای مدیریت حذف وجود ندارد.", reply_markup=persistent_admin_keyboard("content"))
             return
-        buttons = [[InlineKeyboardButton(("📺 " if r["active"] else "⏸ ") + str(r["name"])[:48], callback_data=f"delete_series_{int(r['id'])}")] for r in rows]
+        series_buttons = [
+            InlineKeyboardButton("📺 " + str(r["name"])[:48], callback_data=f"delete_series_{int(r['id'])}")
+            for r in rows
+        ]
+        buttons = [series_buttons[i:i + 2] for i in range(0, len(series_buttons), 2)]
         buttons.append([InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin"), InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")])
         await q.edit_message_text("🗑 حذف محتوا\nابتدا سریال موردنظر را انتخاب کنید:", reply_markup=TelegramInlineKeyboardMarkup(buttons))
         return
@@ -7531,7 +7540,15 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         series = db.execute("SELECT id,name FROM products WHERE id=? AND category='series' AND deleted_at IS NULL", (series_id,)).fetchone()
         if not series: return
         episodes = db.execute("SELECT id,episode_number,name,active FROM products WHERE parent_id=? AND category='episode' AND deleted_at IS NULL ORDER BY CASE WHEN episode_number>0 THEN episode_number ELSE 999999 END,id", (series_id,)).fetchall()
-        buttons = [[InlineKeyboardButton(f"{'✅' if e['active'] else '⏸'} قسمت {_episode_display_number(e):02d}" if _episode_display_number(e) else f"⏸ قسمت بدون شماره #{e['id']}", callback_data=f"delete_{int(e['id'])}")] for e in episodes]
+        episode_buttons = [
+            InlineKeyboardButton(
+                f"🗑 قسمت {_episode_display_number(e):02d}" if _episode_display_number(e)
+                else f"🗑 بدون شماره #{e['id']}",
+                callback_data=f"delete_{int(e['id'])}"
+            )
+            for e in episodes
+        ]
+        buttons = [episode_buttons[i:i + 4] for i in range(0, len(episode_buttons), 4)]
         buttons.append([InlineKeyboardButton("🔙 بازگشت به سریال", callback_data=f"delete_series_{series_id}")])
         await q.edit_message_text(f"🗑 حذف قسمت از سریال «{series['name']}»\nقسمت موردنظر را انتخاب کنید:", reply_markup=TelegramInlineKeyboardMarkup(buttons))
         return

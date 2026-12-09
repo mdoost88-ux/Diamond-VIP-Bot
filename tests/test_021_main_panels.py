@@ -138,8 +138,19 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('callback_data="back"', section_body)
         self.assertIn('callback_data="admin"', section_body)
         self.assertIn('callback_data="home"', section_body)
-        self.assertIn('context.user_data["nav_history"] = ["home", "admin"]', section_body)
         self.assertIn('context.user_data["current_page"] = f"admin_section_{section}"', section_body)
+        self.assertNotIn('context.user_data["nav_history"] = ["home", "admin"]', section_body)
+
+    def test_back_returns_to_the_current_menu_heading_not_always_admin(self):
+        callbacks = next(n for n in self.tree.body
+                         if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
+        body = ast.get_source_segment(self.source, callbacks)
+        self.assertIn('is_admin_section_pagination = action.startswith("admin_section_page_")', body)
+        self.assertIn('and not is_admin_section_pagination', body)
+        self.assertNotIn('history_stack.append("admin")', body)
+        self.assertIn('context.user_data["current_page"] = f"admin_section_{section}"', body)
+        self.assertIn('if history_stack:', body)
+        self.assertIn('action = history_stack.pop()', body)
 
     def test_owner_backup_and_staged_restore_are_wired(self):
         self.assertIn('if action == "admin_backup":', self.source)

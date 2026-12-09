@@ -4608,6 +4608,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 ("👑 قیمت و وضعیت پلن‌های VIP", "prices"),
                 ("🎬 قیمت پیش‌فرض سریال‌ها", "product_prices"),
                 ("🗃 مدیریت سریال‌ها و قیمت هر سریال", "archive_series"),
+                ("🛟 تهیه نسخه پشتیبان", "admin_backup"),
+                ("♻️ بازیابی نسخه پشتیبان", "admin_restore_prompt"),
                 ("ℹ️ وضعیت تنظیمات", "admin_settings_info"),
             ]),
         }
@@ -4638,6 +4640,116 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if action.startswith(("admin_role_", "admin_roles_info")):
         await q.answer("مدیریت نقش‌ها از منوی عملیاتی حذف شده است.", show_alert=True)
+        return
+
+    if action == "admin_backup":
+        if not is_admin(uid):
+            return
+        backup_path = f"{DB_PATH}.backup-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(3)}.sqlite3"
+        backup_db = None
+        try:
+            db.commit()
+            backup_db = sqlite3.connect(backup_path)
+            db.backup(backup_db)
+            backup_db.close()
+            backup_db = None
+            check_db = sqlite3.connect(backup_path)
+            integrity = check_db.execute("PRAGMA integrity_check").fetchone()
+            check_db.close()
+            if not integrity or integrity[0] != "ok":
+                raise RuntimeError("نسخه پشتیبان از آزمون سلامت SQLite عبور نکرد.")
+            with open(backup_path, "rb") as backup_file:
+                await context.bot.send_document(
+                    chat_id=uid, document=backup_file,
+                    filename=os.path.basename(backup_path),
+                    caption="🛟 نسخه پشتیبان پایگاه داده Diamond VIP\nاین فایل را در محل امن نگهداری کنید."
+                )
+            log_admin(uid, "database_backup_created", f"file={os.path.basename(backup_path)}")
+            await q.answer("نسخه پشتیبان سالم تهیه و برای مدیر ارسال شد.")
+        except Exception as backup_error:
+            log.exception("Database backup failed")
+            await q.answer("تهیه نسخه پشتیبان ناموفق بود؛ گزارش خطا ثبت شد.", show_alert=True)
+        finally:
+            if backup_db is not None:
+                backup_db.close()
+            try:
+                if os.path.exists(backup_path):
+                    os.remove(backup_path)
+            except OSError:
+                log.warning("Could not remove temporary database backup file")
+
+        return
+
+    if action == "admin_restore_prompt":
+        if not is_admin(uid):
+            return
+        context.user_data["awaiting_db_restore_upload"] = True
+        await q.edit_message_text(
+            "♻️ بازیابی نسخه پشتیبان\n\nفایل پشتیبان معتبر SQLite با پسوند .db یا .sqlite یا .sqlite3 را ارسال کنید. "
+            "پس از بررسی سلامت فایل، پیش از جایگزینی پایگاه داده تأیید نهایی از شما گرفته می‌شود. "
+            "این کار اطلاعات فعلی را با اطلاعات نسخه پشتیبان جایگزین می‌کند.",
+            reply_markup=TelegramInlineKeyboardMarkup([
+                [InlineKeyboardButton("لغو", callback_data="admin")],
+            ])
+        )
+        return
+
+    if action == "admin_restore_confirm":
+        if not is_admin(uid):
+            return
+        restore_path = context.user_data.get("pending_db_restore_path")
+        if not restore_path or not os.path.isfile(restore_path):
+            context.user_data.pop("pending_db_restore_path", None)
+            await q.answer("فایل بازیابی پیدا نشد؛ دوباره آن را ارسال کنید.", show_alert=True)
+            return
+        candidate = None
+        safety_path = f"{DB_PATH}.pre-restore-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(3)}.sqlite3"
+        safety_db = None
+        try:
+            candidate = sqlite3.connect(restore_path)
+            candidate.row_factory = sqlite3.Row
+            integrity = candidate.execute("PRAGMA integrity_check").fetchone()
+            tables = {row[0] for row in candidate.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            required = {"users", "products", "orders", "subscriptions", "admin_logs"}
+            if not integrity or integrity[0] != "ok" or not required.issubset(tables):
+                raise ValueError("فایل پشتیبان سالم یا متعلق به ساختار Diamond VIP نیست.")
+            db.commit()
+            safety_db = sqlite3.connect(safety_path)
+            db.backup(safety_db)
+            safety_db.close()
+            safety_db = None
+            candidate.backup(db)
+            db.commit()
+            restored_check = db.execute("PRAGMA integrity_check").fetchone()
+            if not restored_check or restored_check[0] != "ok":
+                raise RuntimeError("آزمون سلامت پس از بازیابی ناموفق بود.")
+            log_admin(uid, "database_backup_restored", f"source={os.path.basename(restore_path)}; safety={os.path.basename(safety_path)}")
+            context.user_data.pop("pending_db_restore_path", None)
+            await q.edit_message_text(
+                "✅ نسخه پشتیبان بازیابی شد. یک نسخه ایمنی از پایگاه داده قبلی نیز در مسیر داده‌های ربات نگهداری شد.",
+                reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")]])
+            )
+        except Exception as restore_error:
+            log.exception("Database restore failed")
+            try:
+                if safety_db is None and os.path.exists(safety_path):
+                    safety_db = sqlite3.connect(safety_path)
+                if safety_db is not None:
+                    safety_db.backup(db)
+                    db.commit()
+            except Exception:
+                log.exception("Automatic rollback after database restore failure failed")
+            await q.answer("بازیابی انجام نشد؛ نسخه فعلی حفظ/بازیابی شد و خطا ثبت شد.", show_alert=True)
+        finally:
+            if candidate is not None:
+                candidate.close()
+            if safety_db is not None:
+                safety_db.close()
+            try:
+                if os.path.exists(restore_path):
+                    os.remove(restore_path)
+            except OSError:
+                pass
         return
 
     if action == "admin_settings_info":
@@ -8658,10 +8770,48 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update.effective_user.id):
         return
+    msg = update.message
+    if context.user_data.get("awaiting_db_restore_upload"):
+        if not msg.document:
+            await msg.reply_text("برای بازیابی فقط فایل پشتیبان SQLite را به‌صورت سند ارسال کنید.")
+            return
+        file_name = str(msg.document.file_name or "").lower()
+        if not file_name.endswith((".db", ".sqlite", ".sqlite3")) or int(msg.document.file_size or 0) > 50 * 1024 * 1024:
+            await msg.reply_text("فایل باید با پسوند .db، .sqlite یا .sqlite3 باشد و حداکثر ۵۰ مگابایت حجم داشته باشد.")
+            return
+        restore_path = f"{DB_PATH}.restore-{secrets.token_hex(8)}.sqlite3"
+        try:
+            telegram_file = await context.bot.get_file(msg.document.file_id)
+            await telegram_file.download_to_drive(custom_path=restore_path)
+            candidate = sqlite3.connect(restore_path)
+            integrity = candidate.execute("PRAGMA integrity_check").fetchone()
+            tables = {row[0] for row in candidate.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            candidate.close()
+            required = {"users", "products", "orders", "subscriptions", "admin_logs"}
+            if not integrity or integrity[0] != "ok" or not required.issubset(tables):
+                raise ValueError("ساختار یا سلامت پایگاه داده معتبر نیست.")
+            context.user_data["pending_db_restore_path"] = restore_path
+            context.user_data["awaiting_db_restore_upload"] = False
+            await msg.reply_text(
+                "⚠️ فایل پشتیبان سالم است. با تأیید، اطلاعات فعلی پایگاه داده با این نسخه جایگزین می‌شود. "
+                "پیش از جایگزینی یک نسخه ایمنی از پایگاه داده فعلی تهیه خواهد شد. آیا ادامه می‌دهید؟",
+                reply_markup=TelegramInlineKeyboardMarkup([
+                    [InlineKeyboardButton("♻️ تأیید و بازیابی", callback_data="admin_restore_confirm")],
+                    [InlineKeyboardButton("لغو", callback_data="admin")],
+                ])
+            )
+        except Exception:
+            log.exception("Uploaded database backup validation failed")
+            try:
+                if os.path.exists(restore_path):
+                    os.remove(restore_path)
+            except OSError:
+                pass
+            await msg.reply_text("فایل پشتیبان قابل تأیید نیست؛ پایگاه داده فعلی تغییری نکرد.")
+        return
     if not admin_can_text_state(update.effective_user.id, context.user_data.get("admin_state")):
         await update.message.reply_text("سطح دسترسی شما اجازه بارگذاری این فایل را نمی‌دهد.")
         return
-    msg = update.message
     if context.user_data.get("admin_state") == "episode_batch_collect":
         collecting = context.user_data.get("episode_batch_collect")
         if not collecting:

@@ -2070,8 +2070,15 @@ async def show_vip_series_choices(bot, user_id, message=None, notice=None, user_
         else:
             await bot.send_message(user_id, "اشتراک VIP شما فعال نیست.")
         return
+    # Only explicitly classified ongoing series are eligible for a new VIP selection.
+    # Completed and legacy-unclassified titles remain out of the customer catalog
+    # until an administrator reviews/classifies them.
     rows = db.execute(
-        "SELECT id,name FROM products WHERE category='series' AND active=1 AND deleted_at IS NULL ORDER BY name COLLATE NOCASE"
+        "SELECT p.id,p.name FROM products p "
+        "JOIN series_status st ON st.series_id=p.id AND st.status='ongoing' "
+        "WHERE p.category='series' AND p.active=1 AND p.deleted_at IS NULL "
+        "AND NOT EXISTS (SELECT 1 FROM series_completion sc WHERE sc.series_id=p.id) "
+        "ORDER BY p.name COLLATE NOCASE"
     ).fetchall()
     period = current_vip_period(user_id, now())
     if not period:
@@ -4490,11 +4497,20 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not series:
             await q.answer("این سریال در دسترس نیست.", show_alert=True)
             return
+        if get_series_status(series_id) != "ongoing":
+            await q.answer("این سریال هنوز برای انتخاب VIP تأیید نشده یا پایان‌یافته است.", show_alert=True)
+            return
         if has_purchase_access(uid, series):
             await q.answer("این سریال قبلاً دائمی خریداری شده؛ سهمیه VIP مصرف نشد.", show_alert=True)
             return
         try:
             db.execute("BEGIN IMMEDIATE")
+            # Recheck classification under the quota transaction so a title
+            # that was completed/withdrawn cannot consume a selection.
+            if get_series_status(series_id) != "ongoing":
+                db.rollback()
+                await q.answer("وضعیت سریال تغییر کرده یا تأیید نشده است؛ سهمیه مصرف نشد.", show_alert=True)
+                return
             period = current_vip_period(uid, now())
             if not period:
                 db.rollback()

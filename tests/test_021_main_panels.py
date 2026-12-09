@@ -327,6 +327,18 @@ class MainPanelNavigationTests(unittest.TestCase):
         menu_end = body.index('if action.startswith("episode_renumber_series_"):', menu_start)
         self.assertIn('callback_data="back"', body[menu_start:menu_end])
 
+    def test_restore_cancel_returns_to_maintenance_and_cleans_staging(self):
+        callbacks = next(n for n in self.tree.body
+                         if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
+        body = ast.get_source_segment(self.source, callbacks)
+        self.assertIn('"admin_restore_prompt"', body)
+        self.assertIn('if current_before_back == "admin_restore_prompt":', body)
+        self.assertIn('context.user_data.pop("awaiting_db_restore_upload", None)', body)
+        self.assertIn('context.user_data.pop("pending_db_restore_path", None)', body)
+        start = body.index('if action == "admin_restore_prompt":')
+        end = body.index('if action == "admin_restore_confirm":', start)
+        self.assertIn('callback_data="back"', body[start:end])
+
     def test_orders_and_failed_delivery_back_return_to_their_section(self):
         pending = self.source[self.source.index("async def render_pending_orders("):
                               self.source.index("# Episode identity helpers", self.source.index("async def render_pending_orders("))]

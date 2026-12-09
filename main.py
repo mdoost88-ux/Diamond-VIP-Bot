@@ -3991,7 +3991,7 @@ def _normalize_series_name(value):
     """Normalize Persian/Arabic spelling and spacing for duplicate series checks."""
     name = unicodedata.normalize("NFKC", str(value or "")).casefold()
     name = name.translate(str.maketrans({"ي": "ی", "ى": "ی", "ك": "ک", "ۀ": "ه", "ة": "ه"}))
-    name = name.replace("\\u200c", " ").replace("\\u200f", "").replace("\\u200e", "")
+    name = name.replace("\u200c", " ").replace("\u200f", "").replace("\u200e", "")
     name = "".join(ch for ch in unicodedata.normalize("NFKD", name)
                    if unicodedata.category(ch) != "Mn")
     return " ".join(name.split())

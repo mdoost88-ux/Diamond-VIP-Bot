@@ -53,12 +53,12 @@ class VipCompletionTimingTests(unittest.TestCase):
     def test_completion_at_exact_subscription_start_is_not_auto_delivered(self):
         self.assertFalse(self.eligible("2026-12-08T10:00:00+00:00"))
 
-    def test_completion_after_subscription_start_is_auto_eligible_even_same_day(self):
-        self.assertTrue(self.eligible("2026-12-08T10:00:01+00:00"))
+    def test_completion_after_subscription_start_still_requires_explicit_quota_selection(self):
+        self.assertFalse(self.eligible("2026-12-08T10:00:01+00:00"))
 
-    def test_ongoing_series_is_auto_eligible(self):
+    def test_ongoing_series_still_requires_explicit_quota_selection(self):
         helper = load_helper(self.db, "ongoing")
-        self.assertTrue(helper(42, 7))
+        self.assertFalse(helper(42, 7))
 
 
 

@@ -297,6 +297,16 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('and not is_pagination', body)
         self.assertIn('"vip_migration_review_user_"', body)
 
+    def test_receipt_delete_and_delivery_retry_are_navigation_pages(self):
+        callbacks = next(n for n in self.tree.body
+                         if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
+        body = ast.get_source_segment(self.source, callbacks)
+        nav_start = body.index("nav_prefixes = (")
+        nav_end = body.index("nav_actions = {", nav_start)
+        nav = body[nav_start:nav_end]
+        self.assertIn('"receipt_delete_"', nav)
+        self.assertIn('"retry_delivery_attempt_"', nav)
+
     def test_delete_retry_and_receipt_confirmation_back_to_their_menu_headings(self):
         callbacks = next(n for n in self.tree.body
                          if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")

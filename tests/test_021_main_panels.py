@@ -316,5 +316,16 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn("db.rollback()", body)
 
 
+    def test_repeated_vip_plan_tap_reuses_existing_pending_order(self):
+        start = self.source.index('if action.startswith("plan_"):')
+        end = self.source.index('if action == "my_subscription":', start)
+        body = self.source[start:end]
+        self.assertIn("SELECT id FROM orders WHERE user_id=? AND product_id=? AND status='pending'", body)
+        self.assertIn("(uid, -months)", body)
+        self.assertIn('context.user_data["waiting_receipt"] = int(pending["id"])', body)
+        self.assertIn("سفارش تکراری ساخته نمی‌شود", body)
+        self.assertLess(body.index("if pending:"), body.index('INSERT INTO orders'))
+
+
 if __name__ == "__main__":
     unittest.main()

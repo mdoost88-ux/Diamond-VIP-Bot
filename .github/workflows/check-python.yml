@@ -4,6 +4,7 @@ on:
     branches:
       - fix/019-customer-delivery-navigation
       - fix/020-work
+      - fix/020-integration
   pull_request:
     branches:
       - main

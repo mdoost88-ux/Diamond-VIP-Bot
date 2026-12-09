@@ -6093,12 +6093,16 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if series_state is None:
                 lines.extend(["", "⚠️ وضعیت انتشار: نامشخص (سریال قدیمی؛ نیازمند بررسی مدیر)",
                               "تا تعیین وضعیت، تحویل خودکار VIP برای این سریال انجام نمی‌شود."])
-                inline_rows.append([InlineKeyboardButton("⏳ تعیین وضعیت: در حال پخش", callback_data=f"series_set_ongoing_{pid}")])
-                inline_rows.append([InlineKeyboardButton("🏁 تعیین وضعیت: پایان‌یافته", callback_data=f"series_set_completed_{pid}")])
+                inline_rows.append([
+                    InlineKeyboardButton("⏳ در حال انتشار", callback_data=f"series_set_ongoing_{pid}"),
+                    InlineKeyboardButton("🏁 پایان‌یافته", callback_data=f"series_set_completed_{pid}"),
+                ])
             elif series_state == "waiting":
                 lines.append("⏸ وضعیت انتشار: در انتظار ادامه؛ سریال پایان‌یافته نیست.")
-                inline_rows.append([InlineKeyboardButton("▶️ بازگشت به در حال انتشار", callback_data=f"series_set_ongoing_{pid}")])
-                inline_rows.append([InlineKeyboardButton("🏁 اعلام پایان سریال", callback_data=f"series_finish_{pid}")])
+                inline_rows.append([
+                    InlineKeyboardButton("▶️ ادامه انتشار", callback_data=f"series_set_ongoing_{pid}"),
+                    InlineKeyboardButton("🏁 پایان سریال", callback_data=f"series_finish_{pid}"),
+                ])
             elif completed:
                 completion = db.execute(
                     "SELECT actual_episode_count,completed_at FROM series_completion WHERE series_id=?",
@@ -6108,12 +6112,14 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     lines.append(f"تعداد واقعی قسمت‌های ثبت‌شده هنگام پایان: {int(completion['actual_episode_count'])}")
                     lines.append(f"تاریخ ثبت پایان: {format_jalali_datetime(completion['completed_at'])}")
                 lines.append("دسترسی تکمیل VIP برای این سریال متوقف شده است.")
-                inline_rows.append([InlineKeyboardButton("↩️ بازگرداندن به در حال انتشار", callback_data=f"series_reopen_{pid}")])
+                inline_rows.append([InlineKeyboardButton("↩️ بازگشایی سریال", callback_data=f"series_reopen_{pid}")])
             elif series_state == "ongoing":
                 lines.append("⏳ وضعیت انتشار: در حال انتشار.")
-                inline_rows.append([InlineKeyboardButton("⏸ در انتظار ادامه", callback_data=f"series_set_waiting_{pid}")])
-                inline_rows.append([InlineKeyboardButton("✅ اعلام پایان سریال", callback_data=f"series_finish_{pid}")])
-            inline_rows.append([InlineKeyboardButton("🔄 تازه‌سازی همین صفحه", callback_data=f"archive_open_{pid}_p{episode_page}")])
+                inline_rows.append([
+                    InlineKeyboardButton("⏸ انتظار ادامه", callback_data=f"series_set_waiting_{pid}"),
+                    InlineKeyboardButton("🏁 پایان سریال", callback_data=f"series_finish_{pid}"),
+                ])
+            inline_rows.append([InlineKeyboardButton("🔄 تازه‌سازی", callback_data=f"archive_open_{pid}_p{episode_page}")])
 
             episodes = db.execute(
                 "SELECT id,name,active,file_id,episode_number,file_name FROM products WHERE parent_id=? AND category='episode' AND deleted_at IS NULL",
@@ -6248,11 +6254,15 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             inline_rows.append([InlineKeyboardButton("📥 ثبت فایل قسمت", callback_data=f"archive_replace_{pid}")])
         # Episode labels are intentionally not editable: only their numeric order is managed.
         if product["category"] == "series":
-            inline_rows.append([InlineKeyboardButton("✏️ تغییر نام سریال", callback_data=f"archive_editname_{pid}")])
-        if product["category"] == "episode":
-            inline_rows.append([InlineKeyboardButton("🔢 اصلاح شماره قسمت", callback_data=f"archive_editnumber_{pid}")])
-        # Series and episodes remain available; repair only a broken file instead of disabling content.
-        inline_rows.append([InlineKeyboardButton("🗑 حذف کامل محتوا", callback_data=f"delete_{pid}")])
+            inline_rows.append([
+                InlineKeyboardButton("✏️ تغییر نام", callback_data=f"archive_editname_{pid}"),
+                InlineKeyboardButton("🗑 حذف سریال", callback_data=f"delete_{pid}"),
+            ])
+        elif product["category"] == "episode":
+            inline_rows.append([
+                InlineKeyboardButton("🔢 اصلاح شماره", callback_data=f"archive_editnumber_{pid}"),
+                InlineKeyboardButton("🗑 حذف قسمت", callback_data=f"delete_{pid}"),
+            ])
         inline_rows.append([InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin"),
                             InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")])
 
@@ -6562,14 +6572,13 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if action == "prices":
         if not is_admin(uid): return
-        buttons = []
+        plan_buttons = []
         for m in range(1,13):
             pr = db.execute("SELECT value FROM settings WHERE key=?", (f"vip_{m}",)).fetchone()
             en = db.execute("SELECT value FROM settings WHERE key=?", (f"vip_enabled_{m}",)).fetchone()
             label = f"{m} ماه | {money(pr['value']) if pr and int(pr['value'])>0 else 'قیمت ثبت نشده'} | {'فعال' if en and en['value']=='1' else 'غیرفعال'}"
-            buttons.append([InlineKeyboardButton(label, callback_data=f"vip_edit_{m}")])
-        # Keep navigation visible after opening this screen: Back returns to
-        # the Admin panel, while Home and Admin remain explicit destinations.
+            plan_buttons.append(InlineKeyboardButton(label, callback_data=f"vip_edit_{m}"))
+        buttons = [plan_buttons[i:i + 2] for i in range(0, len(plan_buttons), 2)]
         buttons.append([InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")])
         base_row = db.execute("SELECT value FROM settings WHERE key='vip_base_price'").fetchone()
         base_value = int(base_row["value"]) if base_row else VIP_BASE_PRICE_INITIAL
@@ -6629,13 +6638,15 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 reply_markup=persistent_back_only_keyboard(),
             )
             return
-        buttons = [
-            [InlineKeyboardButton(
+        price_buttons = [
+            InlineKeyboardButton(
                 f"{row['name']} | {money(row['price'])}",
                 callback_data=f"seriesprice_{row['id']}"
-            )]
+            )
             for row in rows
         ]
+        buttons = [price_buttons[i:i + 2] for i in range(0, len(price_buttons), 2)]
+        buttons.append([InlineKeyboardButton("🔙 بازگشت", callback_data="admin_sec_series")])
         await q.message.reply_text(
             "💰 مدیریت قیمت سریال‌ها\n\nنام سریال موردنظر را انتخاب کنید؛ سپس قیمت همان سریال را وارد خواهید کرد.",
             reply_markup=InlineKeyboardMarkup(buttons),

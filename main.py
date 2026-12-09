@@ -1774,7 +1774,7 @@ def delivery_error_is_ambiguous(error):
     name = type(error).__name__.casefold()
     message = str(error).casefold()
     markers = (
-        "timeout", "timed out", "network", "connection reset",
+        "timeout", "timed out", "timedout", "network", "connection reset",
         "connection aborted", "connection lost", "server disconnected",
         "gateway timeout", "temporarily unavailable", "remote protocol error"
     )

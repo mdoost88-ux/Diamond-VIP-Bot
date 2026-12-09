@@ -4552,6 +4552,14 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if action == "admin":
         if not is_admin(uid):
             return
+        pending_restore = context.user_data.pop("pending_db_restore_path", None)
+        context.user_data.pop("awaiting_db_restore_upload", None)
+        if pending_restore:
+            try:
+                if os.path.exists(pending_restore):
+                    os.remove(pending_restore)
+            except OSError:
+                log.warning("Could not remove cancelled database restore staging file")
         context.user_data["bottom_menu"] = "admin"
         context.user_data["current_page"] = "admin"
         await q.edit_message_text("💎 Diamond VIP | پنل مدیریت\n\nیکی از ۶ بخش را انتخاب کنید:",

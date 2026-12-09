@@ -6534,14 +6534,35 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not is_admin(uid):
             return
         cutoff = stamp(now() - timedelta(hours=24))
-        cur = db.execute(
-            "DELETE FROM orders WHERE status='pending' "
-            "AND (receipt_file_id IS NULL OR TRIM(receipt_file_id)='') AND (receipt_type IS NULL OR TRIM(receipt_type)='') AND created<=?",
-            (cutoff,)
-        )
-        db.commit()
-        if cur.rowcount:
-            log_admin(uid, "delete_all_pending_orders", f"count={cur.rowcount}")
+        try:
+            db.execute("SAVEPOINT purge_old_pending_orders")
+            ids = [int(row["id"]) for row in db.execute(
+                "SELECT id FROM orders WHERE status='pending' "
+                "AND (receipt_file_id IS NULL OR TRIM(receipt_file_id)='') "
+                "AND (receipt_type IS NULL OR TRIM(receipt_type)='') AND created<=?",
+                (cutoff,)
+            ).fetchall()]
+            if ids:
+                placeholders = ",".join("?" for _ in ids)
+                db.execute(f"DELETE FROM payment_receipts WHERE order_id IN ({placeholders})", ids)
+                cur = db.execute(
+                    "DELETE FROM orders WHERE id IN (" + placeholders + ") AND status='pending' "
+                    "AND (receipt_file_id IS NULL OR TRIM(receipt_file_id)='') "
+                    "AND (receipt_type IS NULL OR TRIM(receipt_type)='') AND created<=?",
+                    (*ids, cutoff)
+                )
+            else:
+                cur = None
+            if cur and cur.rowcount:
+                db.execute("INSERT INTO admin_logs(admin_id,action,details,created) VALUES(?,?,?,?)",
+                           (int(uid), "delete_all_pending_orders", f"count={cur.rowcount};linked_receipts_deleted=1", stamp()))
+            db.execute("RELEASE SAVEPOINT purge_old_pending_orders")
+            db.commit()
+        except Exception:
+            db.execute("ROLLBACK TO SAVEPOINT purge_old_pending_orders")
+            db.execute("RELEASE SAVEPOINT purge_old_pending_orders")
+            db.rollback()
+            raise
         await render_pending_orders(raw_q.message, offset=0, edit=True)
         return
 

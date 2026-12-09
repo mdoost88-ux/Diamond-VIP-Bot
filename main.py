@@ -4618,42 +4618,42 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if section == "buyers":
             section = "customers"  # compatibility with old keyboards
         sections = {
-            "customers": ("👥 مدیریت مشتریان", [
-                ("🔎 جست‌وجو و پرونده کامل مشتری", "customer_lookup"),
+            "customers": ("👥 مشتریان", [
+                ("🔎 پرونده مشتری", "customer_lookup"),
                 ("👥 آمار مشتریان", "customers"),
-                ("📋 سفارش‌های در انتظار", "orders"),
-                ("👑 مدیریت اشتراک‌های VIP", "manage_subscriptions"),
-                ("➕ افزودن/تمدید دستی VIP", "manualsub"),
-                ("🧩 بررسی سوابق قدیمی VIP", "vip_migration_review"),
+                ("📋 سفارش‌های منتظر", "orders"),
+                ("👑 اشتراک‌های VIP", "manage_subscriptions"),
+                ("➕ تمدید دستی VIP", "manualsub"),
+                ("🧩 سوابق قدیمی VIP", "vip_migration_review"),
             ]),
-            "finance": ("💰 امور مالی و فروش", [
+            "finance": ("💰 امور مالی", [
                 ("🧾 آرشیو رسیدها", "receipt_archive"),
             ]),
-            "series": ("🎬 مدیریت سریال و قسمت‌ها", [
+            "series": ("🎬 سریال‌ها و قسمت‌ها", [
                 ("➕ افزودن سریال", "add_series"),
                 ("➕ افزودن قسمت", "add_episode"),
-                ("🗂 فهرست و مدیریت سریال‌ها", "manage_products"),
-                ("🗃 آرشیو و پایان سریال", "archive_series"),
-                ("🔢 تغییر شماره قسمت", "episode_renumber_menu"),
+                ("🗂 مدیریت سریال‌ها", "manage_products"),
+                ("🗃 آرشیو سریال‌ها", "archive_series"),
+                ("🔢 شماره‌گذاری قسمت", "episode_renumber_menu"),
                 ("💰 قیمت سریال‌ها", "product_prices"),
-                ("👑 قیمت پلن‌های VIP", "prices"),
+                ("👑 قیمت پلن VIP", "prices"),
             ]),
             "delivery": ("📨 کنترل ارسال", [
-                ("⚠️ صف ارسال‌های ناموفق و نامشخص", "failed_deliveries"),
+                ("⚠️ صف ارسال‌های ناموفق", "failed_deliveries"),
             ]),
-            "reports": ("📊 گزارش‌های مدیریتی", [
-                ("📊 گزارش فروش تکی و VIP", "reports"),
-                ("📨 گزارش تحویل خرید تکی", "delivery_report_purchase"),
-                ("💎 گزارش تحویل VIP", "delivery_report_vip"),
-                ("📈 داشبورد مدیریتی", "dashboard"),
+            "reports": ("📊 گزارش‌ها", [
+                ("📊 گزارش فروش", "reports"),
+                ("📨 تحویل خرید تکی", "delivery_report_purchase"),
+                ("💎 تحویل VIP", "delivery_report_vip"),
+                ("📈 داشبورد", "dashboard"),
                 ("📚 گزارش سریال‌ها", "catalog_report"),
             ]),
-            "settings": ("⚙️ تنظیمات ربات", [
-                ("👑 قیمت و وضعیت پلن‌های VIP", "prices"),
-                ("🎬 قیمت پیش‌فرض سریال‌ها", "product_prices"),
-                ("🗃 مدیریت سریال‌ها و قیمت هر سریال", "archive_series"),
-                ("🛟 تهیه نسخه پشتیبان", "admin_backup"),
-                ("♻️ بازیابی نسخه پشتیبان", "admin_restore_prompt"),
+            "settings": ("⚙️ تنظیمات", [
+                ("👑 پلن‌های VIP", "prices"),
+                ("🎬 قیمت سریال‌ها", "product_prices"),
+                ("🗃 تنظیمات آرشیو", "archive_series"),
+                ("🛟 پشتیبان‌گیری", "admin_backup"),
+                ("♻️ بازیابی پشتیبان", "admin_restore_prompt"),
                 ("ℹ️ وضعیت تنظیمات", "admin_settings_info"),
             ]),
         }
@@ -4662,11 +4662,15 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         title, entries = sections[section]
         allowed_entries = [(label, dest) for label, dest in entries if admin_can_callback(uid, dest)]
-        page_size = 2
+        page_size = 4
         total_pages = max(1, (len(allowed_entries) + page_size - 1) // page_size)
         section_page = min(section_page, total_pages - 1)
         visible_entries = allowed_entries[section_page * page_size:(section_page + 1) * page_size]
-        rows = [[InlineKeyboardButton(label, callback_data=dest)] for label, dest in visible_entries]
+        rows = [
+            [InlineKeyboardButton(label, callback_data=dest)
+             for label, dest in visible_entries[i:i + 2]]
+            for i in range(0, len(visible_entries), 2)
+        ]
         page_nav = []
         if section_page > 0:
             page_nav.append(InlineKeyboardButton("⬅️ صفحه قبل", callback_data=f"admin_section_page_{section}_{section_page-1}"))
@@ -4674,10 +4678,12 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             page_nav.append(InlineKeyboardButton("صفحه بعد ➡️", callback_data=f"admin_section_page_{section}_{section_page+1}"))
         if page_nav:
             rows.append(page_nav)
-        rows.append([InlineKeyboardButton("🔙 بازگشت به پنل مدیریت", callback_data="admin")])
-        rows.append([InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")])
+        rows.append([
+            InlineKeyboardButton("🔙 بازگشت", callback_data="admin"),
+            InlineKeyboardButton("🏠 منوی اصلی", callback_data="home"),
+        ])
         await q.edit_message_text(
-            f"💎 Diamond VIP\\n{title}\\nصفحه {section_page+1} از {total_pages}\\n\\nحداکثر دو گزینه عملیاتی در هر صفحه:",
+            f"💎 Diamond VIP\\n{title}\\nصفحه {section_page+1} از {total_pages}\\n\\nیک گزینه را انتخاب کنید:",
             reply_markup=TelegramInlineKeyboardMarkup(rows)
         )
         return

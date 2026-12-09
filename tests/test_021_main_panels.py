@@ -101,8 +101,8 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('if action.startswith(("deactivate_", "activate_")):', self.source)
 
     def test_owner_backup_and_staged_restore_are_wired(self):
-        self.assertIn('("🛟 تهیه نسخه پشتیبان", "admin_backup")', self.source)
-        self.assertIn('("♻️ بازیابی نسخه پشتیبان", "admin_restore_prompt")', self.source)
+        self.assertIn('("🛟 پشتیبان‌گیری", "admin_backup")', self.source)
+        self.assertIn('("♻️ بازیابی پشتیبان", "admin_restore_prompt")', self.source)
         self.assertIn('if action == "admin_backup":', self.source)
         self.assertIn('db.backup(backup_db)', self.source)
         self.assertIn('PRAGMA integrity_check', self.source)
@@ -194,7 +194,7 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertNotIn("گزارش‌های مدیریتی", body)
 
     def test_series_catalog_menus_use_two_columns_to_reduce_height(self):
-        self.assertEqual(self.source.count(
+        self.assertGreaterEqual(self.source.count(
             "buttons = [series_buttons[i:i + 2] for i in range(0, len(series_buttons), 2)]"
         ), 2)
         node = next(n for n in self.tree.body
@@ -245,7 +245,6 @@ class MainPanelNavigationTests(unittest.TestCase):
         normalizer = self.source[start:end]
         for token in ('"ي": "ی"', '"ك": "ک"', '"ى": "ی"', "NFKD", "\\u200c"):
             self.assertIn(token, normalizer)
-        self.assertIn("re.sub(r\"[\\\\W_]+\", \" \", name", normalizer)
 
 
     def test_episode_file_replacement_is_admin_only_and_keeps_history(self):

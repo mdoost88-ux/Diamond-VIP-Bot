@@ -2795,17 +2795,31 @@ async def render_customer_history(message, user_id, offset=0):
             await message.reply_text(text_value, reply_markup=TelegramInlineKeyboardMarkup(buttons))
 
 
+def mark_stale_episode_deliveries_unknown(minutes=15):
+    """Mark interrupted sends unknown instead of blindly resending possibly delivered media."""
+    cutoff = stamp(now() - timedelta(minutes=max(1, int(minutes))))
+    cur = db.execute(
+        "UPDATE vip_episode_deliveries SET status='unknown',"
+        "error=COALESCE(error,'نتیجه ارسال تلگرام پس از توقف فرایند قابل احراز نیست؛ بررسی دستی لازم است') "
+        "WHERE status='sending' AND last_attempt_at IS NOT NULL AND last_attempt_at<=?",
+        (cutoff,)
+    )
+    db.commit()
+    return max(0, int(cur.rowcount or 0))
+
+
 async def show_failed_deliveries(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update.effective_user.id):
         return
+    mark_stale_episode_deliveries_unknown()
     rows = db.execute("""SELECT * FROM (
-        SELECT d.user_id,d.product_id AS content_id,d.error,d.retry_count,p.name,'سریال' AS kind,d.created_at
+        SELECT d.user_id,d.product_id AS content_id,d.error,d.retry_count,p.name,'سریال' AS kind,d.created_at,d.status
         FROM vip_deliveries d JOIN products p ON p.id=d.product_id
         WHERE d.status IN ('failed','pending')
         UNION ALL
-        SELECT d.user_id,d.episode_id AS content_id,d.error,0 AS retry_count,p.name,'قسمت' AS kind,d.created_at
+        SELECT d.user_id,d.episode_id AS content_id,d.error,0 AS retry_count,p.name,'قسمت' AS kind,d.created_at,d.status
         FROM vip_episode_deliveries d JOIN products p ON p.id=d.episode_id
-        WHERE d.status IN ('failed','pending')
+        WHERE d.status IN ('failed','pending','unknown')
     ) ORDER BY created_at DESC LIMIT 25""").fetchall()
     attempts = db.execute(
         "SELECT id,user_id,product_id,access_type,error_text FROM delivery_attempts "
@@ -2816,8 +2830,14 @@ async def show_failed_deliveries(update: Update, context: ContextTypes.DEFAULT_T
         return
     lines = ["⚠️ ارسال‌های نیازمند بررسی:"]
     for r in rows:
-        lines.append(f"کاربر {r['user_id']} | {r['kind']} {r['name']} | تلاش: {r['retry_count']} | {str(r['error'] or 'در انتظار')[:100]}")
-    buttons = [[InlineKeyboardButton("🔄 تلاش مجدد همه", callback_data="retry_failed")]]
+        lines.append(f"کاربر {r['user_id']} | {r['kind']} {r['name']} | وضعیت: {r['status']} | تلاش: {r['retry_count']} | {str(r['error'] or 'در انتظار')[:100]}")
+    buttons = [[InlineKeyboardButton("🔄 تلاش مجدد موارد ناموفق/در انتظار", callback_data="retry_failed")]]
+    for r in rows:
+        if r["kind"] == "قسمت" and r["status"] == "unknown":
+            buttons.append([InlineKeyboardButton(
+                f"⚠️ بررسی و تلاش مجدد قسمت {r['content_id']} برای کاربر {r['user_id']}",
+                callback_data=f"retry_unknown_episode_{int(r['user_id'])}_{int(r['content_id'])}"
+            )])
     for attempt in attempts:
         product = db.execute("SELECT name FROM products WHERE id=?", (int(attempt["product_id"]),)).fetchone()
         name = product["name"] if product else f"محتوا #{attempt['product_id']}"
@@ -4415,6 +4435,49 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await raw_q.edit_message_reply_markup(reply_markup=None)
             except Exception:
                 pass
+        return
+
+    if action.startswith("retry_unknown_episode_"):
+        if not is_admin(uid):
+            return
+        try:
+            parts = action.split("_")
+            target_uid, episode_id = int(parts[-2]), int(parts[-1])
+        except (TypeError, ValueError):
+            await q.answer("شناسه ارسال نامعتبر است.", show_alert=True)
+            return
+        episode = db.execute(
+            "SELECT * FROM products WHERE id=? AND category='episode' AND active=1 "
+            "AND deleted_at IS NULL AND file_id IS NOT NULL", (episode_id,)
+        ).fetchone()
+        parent = db.execute(
+            "SELECT * FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
+            (int(episode["parent_id"]),)
+        ).fetchone() if episode else None
+        if not episode or not parent or not (has_purchase_access(target_uid, parent) or has_vip_access(target_uid, parent)):
+            await q.message.reply_text("دسترسی معتبر برای این قسمت پیدا نشد؛ ارسال مجدد انجام نشد.")
+            return
+        if not claim_episode_delivery(target_uid, episode_id):
+            await q.message.reply_text("سوابق نشان می‌دهد این قسمت قبلاً ارسال شده یا در حال ارسال است؛ ارسال مجدد متوقف شد.")
+            return
+        access_type = "purchase" if has_purchase_access(target_uid, parent) else "vip"
+        try:
+            sent = await send_stored_media(
+                context.bot, target_uid, episode,
+                f"{parent['name']} - قسمت {_episode_display_number(episode):02d} - {episode['name']}",
+                reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton(
+                    "✅ دریافت کردم", callback_data=f"delivery_ack_{episode_id}"
+                )]])
+            )
+            log_delivery_message(target_uid, episode_id, sent)
+            finish_episode_delivery(target_uid, episode_id, "sent")
+            record_delivery_attempt(target_uid, episode, access_type, "admin_retry_unknown", "sent", message=sent)
+            log_content_delivery(target_uid, episode_id, access_type, "admin_retry_unknown")
+            await q.message.reply_text("ارسال مجدد ثبت شد. وضعیت قبلی نامشخص بود؛ ممکن است تلگرام ارسال قبلی را پذیرفته باشد.")
+        except Exception as exc:
+            finish_episode_delivery(target_uid, episode_id, "failed", exc)
+            record_delivery_attempt(target_uid, episode, access_type, "admin_retry_unknown", "failed", error=exc)
+            await q.message.reply_text("تلاش مجدد ناموفق بود؛ خطا ثبت شد.")
         return
 
     if action.startswith("retry_delivery_attempt_"):

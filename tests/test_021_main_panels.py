@@ -297,6 +297,18 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('and not is_pagination', body)
         self.assertIn('"vip_migration_review_user_"', body)
 
+    def test_delete_retry_and_receipt_confirmation_back_to_their_menu_headings(self):
+        callbacks = next(n for n in self.tree.body
+                         if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
+        body = ast.get_source_segment(self.source, callbacks)
+        self.assertIn('"receipt_delete_", "retry_delivery_attempt_"', body)
+        self.assertIn('elif current_page.startswith("delete_"):', body)
+        self.assertIn('back_anchor_prefixes = ("manage_delete",)', body)
+        self.assertIn('elif current_page.startswith("retry_delivery_attempt_"):', body)
+        self.assertIn('back_anchor_prefixes = ("failed_deliveries",)', body)
+        self.assertIn('elif current_page.startswith("receipt_delete_"):', body)
+        self.assertIn('back_anchor_prefixes = ("receipt_archive",)', body)
+
     def test_new_series_wizard_back_returns_to_its_entry_menu(self):
         callbacks = next(n for n in self.tree.body
                          if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")

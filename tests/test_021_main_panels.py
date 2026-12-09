@@ -292,6 +292,17 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('if back_anchor:', body)
         self.assertIn('del history_stack[anchor_index:]', body)
 
+    def test_back_fallback_infers_workflow_heading_before_admin_section(self):
+        callbacks = next(n for n in self.tree.body
+                         if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
+        body = ast.get_source_segment(self.source, callbacks)
+        self.assertIn('admin_heading_routes = (', body)
+        self.assertIn('("add_episode", ("choose_series_", "episode_batch_"))', body)
+        self.assertIn('("prices", ("vip_edit_", "vip_setprice_", "vip_toggle_"))', body)
+        self.assertIn('("product_prices", ("seriesprice_",))', body)
+        self.assertIn('if is_admin(uid) and inferred_heading:', body)
+        self.assertIn('action = inferred_heading', body)
+
     def test_back_fallback_infers_the_parent_admin_section(self):
         callbacks = next(n for n in self.tree.body
                          if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")

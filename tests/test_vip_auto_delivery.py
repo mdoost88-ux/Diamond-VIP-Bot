@@ -318,12 +318,7 @@ class PermanentPurchaseEpisodeNotificationTests(unittest.IsolatedAsyncioTestCase
 
     def test_delivery_round_acknowledgement_uses_one_button_on_the_final_media(self):
         source = SOURCE.read_text(encoding="utf-8")
-        import re
-        legacy_buttons = re.findall(
-            r'reply_markup=(\\w+)\\(\\[\\[InlineKeyboardButton\\(\\s*"✅ دریافت کردم",\\s*callback_data=f"delivery_ack_',
-            source
-        )
-        self.assertEqual([], legacy_buttons)
+        self.assertNotIn('callback_data=f"delivery_ack_', source)
         self.assertIn('callback_data=f"delivery_round_ack_{int(round_id)}"', source)
         self.assertIn("await bot.edit_message_reply_markup(", source)
         self.assertIn("last_customer_message_id", source)

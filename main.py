@@ -930,12 +930,12 @@ def money(value):
 def main_keyboard(admin=False):
     """Customer panel: single-series purchase and VIP remain separate workflows."""
     rows = [
-        [InlineKeyboardButton("🛒 خرید تکی سریال", callback_data="series")],
-        [InlineKeyboardButton("👁 مشاهده سریال‌ها", callback_data="view_series")],
-        [InlineKeyboardButton("💎 خرید اشتراک VIP", callback_data="vip")],
-        [InlineKeyboardButton("🔢 انتخاب سریال‌های VIP", callback_data="vip_catalog")],
-        [InlineKeyboardButton("📦 سفارش‌های من", callback_data="history")],
-        [InlineKeyboardButton("📅 وضعیت اشتراک من", callback_data="my_subscription")],
+        [InlineKeyboardButton("🛒 خرید تکی", callback_data="series"),
+         InlineKeyboardButton("👁 مشاهده سریال‌ها", callback_data="view_series")],
+        [InlineKeyboardButton("💎 خرید VIP", callback_data="vip"),
+         InlineKeyboardButton("🔢 انتخاب سریال VIP", callback_data="vip_catalog")],
+        [InlineKeyboardButton("📦 سفارش‌های من", callback_data="history"),
+         InlineKeyboardButton("📅 وضعیت اشتراک", callback_data="my_subscription")],
         [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")],
     ]
     return InlineKeyboardMarkup(rows)
@@ -969,14 +969,13 @@ def persistent_home_keyboard(admin=False):
 def persistent_main_keyboard(admin=False):
     """Compact customer navigation with separate purchase, viewing and VIP routes."""
     rows = [
-        [KeyboardButton("🛒 خرید تکی سریال")],
-        [KeyboardButton("👁 مشاهده سریال‌ها")],
+        [KeyboardButton("🛒 خرید تکی سریال"), KeyboardButton("👁 مشاهده سریال‌ها")],
         [KeyboardButton("💎 خرید اشتراک VIP"), KeyboardButton("🔢 انتخاب سریال‌های VIP")],
         [KeyboardButton("📦 سفارش‌های من"), KeyboardButton("📅 وضعیت اشتراک من")],
-        [KeyboardButton("🔙 بازگشت"), KeyboardButton("🏠 منوی اصلی")],
     ]
     if admin:
-        rows.insert(-1, [KeyboardButton("⚙️ پنل مدیریت")])
+        rows.append([KeyboardButton("⚙️ پنل مدیریت")])
+    rows.append([KeyboardButton("🔙 بازگشت"), KeyboardButton("🏠 منوی اصلی")])
     return ReplyKeyboardMarkup(rows, resize_keyboard=True, is_persistent=True,
                                one_time_keyboard=False,
                                input_field_placeholder="یک بخش را انتخاب کنید...")
@@ -995,20 +994,15 @@ def persistent_admin_keyboard(section="admin"):
     """Compact admin navigation with one customer area and persistent navigation."""
     if section == "content":
         rows = [
-            [KeyboardButton("🗃 آرشیو سریال‌ها")],
-            [KeyboardButton("🗂 فهرست و مدیریت سریال‌ها")],
-            [KeyboardButton("🗑 حذف محتوا")],
+            [KeyboardButton("🗃 آرشیو سریال‌ها"), KeyboardButton("🗂 مدیریت سریال‌ها")],
+            [KeyboardButton("🗑 حذف محتوا"), KeyboardButton("⚙️ پنل مدیریت")],
             [KeyboardButton("🔙 بازگشت"), KeyboardButton("🏠 منوی اصلی")],
-            [KeyboardButton("⚙️ پنل مدیریت")],
         ]
     else:
         rows = [
-            [KeyboardButton("👥 مدیریت مشتریان")],
-            [KeyboardButton("💰 امور مالی و فروش")],
-            [KeyboardButton("🎬 مدیریت سریال و قسمت‌ها")],
-            [KeyboardButton("📨 کنترل ارسال")],
-            [KeyboardButton("📊 گزارش‌های مدیریتی")],
-            [KeyboardButton("⚙️ تنظیمات ربات")],
+            [KeyboardButton("👥 مشتریان"), KeyboardButton("💰 امور مالی")],
+            [KeyboardButton("🎬 آرشیو سریال‌ها"), KeyboardButton("📨 کنترل ارسال")],
+            [KeyboardButton("📊 گزارش‌ها"), KeyboardButton("⚙️ تنظیمات")],
             [KeyboardButton("🔙 بازگشت"), KeyboardButton("🏠 منوی اصلی")],
         ]
     rows = _dedupe_navigation_rows(rows)

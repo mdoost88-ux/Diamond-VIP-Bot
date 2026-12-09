@@ -266,6 +266,23 @@ class MainPanelNavigationTests(unittest.TestCase):
             self.assertIn(short_label, self.source)
 
 
+    def test_admin_section_navigation_preserves_heading_as_back_target(self):
+        callbacks = next(n for n in self.tree.body
+                         if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
+        body = ast.get_source_segment(self.source, callbacks)
+        self.assertIn('elif action.startswith("admin_sec_") and is_admin(uid):', body)
+        self.assertIn('target_index = len(history_stack) - 1 - history_stack[::-1].index(target_page)', body)
+        self.assertIn('del history_stack[target_index:]', body)
+        self.assertNotIn('admin_root_actions', body)
+
+    def test_archive_navigation_keeps_the_real_parent_menu(self):
+        callbacks = next(n for n in self.tree.body
+                         if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
+        body = ast.get_source_segment(self.source, callbacks)
+        self.assertIn('elif action in ("archive_series", "archive_admin") and is_admin(uid):', body)
+        self.assertIn('elif current_page and current_page != target_page:', body)
+        self.assertNotIn('context.user_data["nav_history"] = ["admin"]', body)
+
     def test_episode_renumbering_back_returns_to_menu_heading(self):
         callbacks = next(n for n in self.tree.body
                          if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")

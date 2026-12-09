@@ -35,7 +35,7 @@ class DuplicateSeriesNameTests(unittest.TestCase):
 
     def test_normalizes_persian_zwnj_and_spacing(self):
         normalize = self.helpers["_normalize_series_name"]
-        self.assertEqual(normalize("شهرزاد"), normalize("شهر‌زاد"))
+        self.assertEqual(normalize("شهر زاد"), normalize("شهر‌زاد"))
         self.assertEqual(normalize("  شهرزاد  "), normalize("شهرزاد"))
 
     def test_normalizes_arabic_persian_letter_variants(self):

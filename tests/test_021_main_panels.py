@@ -330,7 +330,8 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('("add_episode", ("choose_series_", "episode_batch_"))', body)
         self.assertIn('("prices", ("vip_edit_", "vip_setprice_", "vip_plan_toggle_"))', body)
         self.assertIn('("vip_catalog", ("vip_toggle_",))', body)
-        self.assertIn('("product_prices", ("seriesprice_",))', body)
+        self.assertIn('("product_prices", ("seriesprice_", "bulkprice_", "pickprice_"))', body)
+        self.assertIn('("pickprice_", ("finish_price_selection",))', body)
         self.assertIn('if is_admin(uid) and inferred_heading:', body)
         self.assertIn('action = inferred_heading', body)
 

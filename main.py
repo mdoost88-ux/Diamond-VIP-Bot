@@ -828,19 +828,25 @@ def admin_can_callback(user_id, action):
     if action in ("home", "back", "admin", "admin_sec_roles"):
         return True
     if role == "viewer":
-        return action in ("dashboard", "reports", "catalog_report", "admin_sec_reports")
+        return (action in ("dashboard", "reports", "catalog_report", "admin_sec_reports")
+                or action.startswith("admin_section_page_reports_"))
     if role == "support":
-        return action in ("customers", "customer_lookup", "failed_deliveries", "retry_failed", "admin_sec_customers",
-                          "admin_sec_delivery") or action.startswith(("customer_", "retry_delivery_attempt_", "resend_"))
+        return (action in ("customers", "customer_lookup", "failed_deliveries", "retry_failed",
+                           "admin_sec_customers", "admin_sec_delivery")
+                or action.startswith(("customer_", "retry_delivery_attempt_", "resend_",
+                                      "admin_section_page_customers_", "admin_section_page_delivery_")))
     if role == "finance":
-        return action in ("orders", "receipt_archive", "reports", "dashboard", "manage_subscriptions", "manualsub",
-                          "prices", "admin_sec_buyers", "admin_sec_finance", "admin_sec_reports") or action.startswith(
-                              ("receipt_", "approve_", "reject_", "order_", "vip_setprice_", "vip_plan_toggle_"))
+        return (action in ("orders", "receipt_archive", "reports", "dashboard", "manage_subscriptions", "manualsub",
+                           "prices", "admin_sec_buyers", "admin_sec_finance", "admin_sec_reports",
+                           "delivery_report_purchase", "delivery_report_vip")
+                or action.startswith(("receipt_", "approve_", "reject_", "order_", "vip_setprice_",
+                                      "vip_plan_toggle_", "admin_section_page_finance_", "admin_section_page_reports_")))
     if role == "content":
-        return action in ("archive_series", "manage_products", "manage_inactive", "manage_delete",
-                          "add_series", "add_episode", "product_prices", "admin_sec_series",
-                          "admin_sec_settings", "admin_settings_info") or action.startswith(
-                              ("archive_", "episode_", "series_", "deactivate_", "activate_", "delete_"))
+        return (action in ("archive_series", "manage_products", "manage_inactive", "manage_delete",
+                           "add_series", "add_episode", "product_prices", "admin_sec_series",
+                           "admin_sec_settings", "admin_settings_info")
+                or action.startswith(("archive_", "episode_", "series_", "deactivate_", "activate_", "delete_",
+                                      "admin_section_page_series_", "admin_section_page_settings_")))
     return False
 
 

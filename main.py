@@ -4503,14 +4503,32 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if history_stack:
             action = history_stack.pop()
         else:
-            # Recover a sensible parent when a stale keyboard is pressed after
-            # a restart or when the session history is empty. Admin root goes
-            # Home; Admin child pages go to Admin; Content pages go to Admin.
-            bottom_menu = context.user_data.get("bottom_menu")
-            current_page = context.user_data.get("current_page")
-            if is_admin(uid) and bottom_menu == "content":
+            # Recover the nearest known admin section when a stale keyboard
+            # is pressed after history loss. Only the Admin dashboard itself
+            # falls back to Home; child pages fall back to their own heading.
+            current_page = str(context.user_data.get("current_page") or "")
+            admin_parent_routes = (
+                ("admin_sec_series", ("add_episode", "add_series", "add_series_new", "choose_series_", "episode_", "manage_products", "manage_inactive", "manage_delete", "archive_", "seriesprice_", "series_finish_", "series_reopen_", "teaser_")),
+                ("admin_sec_finance", ("prices", "product_prices", "vip_edit_", "vip_setprice_", "vip_plan_toggle_", "seriesprice_", "bulkprice_", "pickprice_", "receipt_", "purge_")),
+                ("admin_sec_customers", ("customer_", "customers", "orders", "manage_subscriptions", "manualsub", "vip_migration_review")),
+                ("admin_sec_delivery", ("failed_deliveries", "retry_", "delivery_")),
+                ("admin_sec_reports", ("reports", "dashboard", "catalog_report")),
+                ("admin_sec_maintenance", ("admin_backup", "admin_restore")),
+            )
+            inferred_parent = next(
+                (section for section, prefixes in admin_parent_routes
+                 if any(current_page == prefix or current_page.startswith(prefix) for prefix in prefixes)),
+                None,
+            )
+            if is_admin(uid) and inferred_parent:
+                action = inferred_parent
+            elif is_admin(uid) and current_page.startswith("admin_sec_"):
                 action = "admin"
-            elif is_admin(uid) and bottom_menu == "admin" and current_page != "admin":
+            elif is_admin(uid) and current_page == "admin":
+                action = "home"
+            elif is_admin(uid) and context.user_data.get("bottom_menu") == "content":
+                action = "admin_sec_series"
+            elif is_admin(uid) and context.user_data.get("bottom_menu") == "admin":
                 action = "admin"
             else:
                 action = "home"
@@ -4581,7 +4599,14 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         is_admin_section_pagination = action.startswith("admin_section_page_")
         if (action in nav_actions or action.startswith(nav_prefixes)) and action != current_page and not is_admin_section_pagination:
             history_stack = context.user_data.setdefault("nav_history", [])
-            if current_page:
+            # Explicit links such as "back to customer search" or "back to
+            # archive" may target a page already on the stack. Trim to that
+            # page's parent rather than pushing the current child and creating
+            # a Back loop.
+            if action in history_stack:
+                target_index = len(history_stack) - 1 - history_stack[::-1].index(action)
+                del history_stack[target_index:]
+            elif current_page:
                 history_stack.append(current_page)
             context.user_data["current_page"] = action
 

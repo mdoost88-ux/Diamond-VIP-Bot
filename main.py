@@ -963,12 +963,12 @@ def persistent_home_keyboard(admin=False):
 
 
 def persistent_main_keyboard(admin=False):
-    """Navigation keyboard for every page reached after the home screen."""
+    """Compact customer navigation with separate purchase, viewing and VIP routes."""
     rows = [
-        [KeyboardButton("📺 سریال‌ها")],
-        [KeyboardButton("👑 اشتراک VIP"), KeyboardButton("📅 اشتراک من")],
-        [KeyboardButton("🧾 گزارش خرید تکی سریال")],
-        [KeyboardButton("💎 گزارش اشتراک VIP")],
+        [KeyboardButton("🛒 خرید تکی سریال")],
+        [KeyboardButton("👁 مشاهده سریال‌ها")],
+        [KeyboardButton("💎 خرید اشتراک VIP"), KeyboardButton("🔢 انتخاب سریال‌های VIP")],
+        [KeyboardButton("📦 سفارش‌های من"), KeyboardButton("📅 وضعیت اشتراک من")],
         [KeyboardButton("🔙 بازگشت"), KeyboardButton("🏠 منوی اصلی")],
     ]
     if admin:
@@ -1082,9 +1082,13 @@ async def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYP
     main_routes = {
         "🔙 بازگشت": "back",
         "👤 پنل اصلی کاربران": "user_panel",
-        "📺 سریال‌ها": "series",
-        "👑 اشتراک VIP": "vip", "📅 اشتراک من": "my_subscription",
-        "🧾 گزارش خرید تکی سریال": "history", "🧾 سوابق خرید": "history",
+        "📺 سریال‌ها": "series", "🛒 خرید تکی سریال": "series",
+        "👁 مشاهده سریال‌ها": "view_series",
+        "👑 اشتراک VIP": "vip", "💎 خرید اشتراک VIP": "vip",
+        "🔢 انتخاب سریال‌های VIP": "vip_catalog",
+        "📦 سفارش‌های من": "history", "🧾 گزارش خرید تکی سریال": "history",
+        "🧾 سوابق خرید": "history", "📅 اشتراک من": "my_subscription",
+        "📅 وضعیت اشتراک من": "my_subscription",
         "💎 گزارش اشتراک VIP": "vip_history", "🏠 منوی اصلی": "home",
         "⚙️ پنل مدیریت": "admin",
     }

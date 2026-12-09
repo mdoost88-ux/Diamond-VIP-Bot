@@ -1045,6 +1045,7 @@ def persistent_admin_keyboard(section="admin"):
         rows = [
             [KeyboardButton("👥 مشتریان"), KeyboardButton("💰 امور مالی")],
             [KeyboardButton("🎬 آرشیو سریال‌ها"), KeyboardButton("📨 کنترل ارسال")],
+            [KeyboardButton("🧾 پیگیری درخواست خریداران")],
             [KeyboardButton("📊 گزارش‌ها")],
             [KeyboardButton("🔙 بازگشت"), KeyboardButton("🏠 منوی اصلی")],
         ]
@@ -1135,6 +1136,7 @@ async def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYP
     }
     admin_routes = {
         "👥 مشتریان": "admin_sec_customers",
+        "🧾 پیگیری درخواست خریداران": "admin_sec_buyer_requests",
         "💰 امور مالی": "admin_sec_finance",
         "🎬 آرشیو سریال‌ها": "admin_sec_series",
         "📨 کنترل ارسال": "admin_sec_delivery",
@@ -1349,6 +1351,7 @@ def admin_keyboard():
          InlineKeyboardButton("💰 امور مالی", callback_data="admin_sec_finance")],
         [InlineKeyboardButton("🎬 سریال‌ها و قسمت‌ها", callback_data="admin_sec_series"),
          InlineKeyboardButton("📨 کنترل ارسال", callback_data="admin_sec_delivery")],
+        [InlineKeyboardButton("🧾 پیگیری درخواست خریداران", callback_data="admin_sec_buyer_requests")],
         [InlineKeyboardButton("📊 گزارش‌ها", callback_data="admin_sec_reports"),
          InlineKeyboardButton("🛟 پشتیبان‌گیری", callback_data="admin_sec_maintenance")],
         [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")]
@@ -4787,7 +4790,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["bottom_menu"] = "users"
         await q.edit_message_text(
             "👤 پنل اصلی کاربران\n\nبخش موردنظر را انتخاب کنید:",
-            reply_markup=main_keyboard(False),
+            reply_markup=main_keyboard(is_admin(uid)),
         )
         return
 
@@ -4846,6 +4849,13 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             ]),
             "delivery": ("📨 کنترل ارسال", [
                 ("⚠️ صف ارسال‌های ناموفق", "failed_deliveries"),
+            ]),
+            "buyer_requests": ("🧾 پیگیری درخواست خریداران", [
+                ("📋 سفارش‌های در انتظار بررسی", "orders"),
+                ("🧾 آرشیو رسیدها", "receipt_archive"),
+                ("📨 پیگیری تحویل خرید تکی", "delivery_report_purchase"),
+                ("💎 پیگیری تحویل اشتراک VIP", "delivery_report_vip"),
+                ("⚠️ ارسال‌های ناموفق", "failed_deliveries"),
             ]),
             "reports": ("📊 گزارش‌ها", [
                 ("📊 گزارش فروش", "reports"),

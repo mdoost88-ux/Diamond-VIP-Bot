@@ -266,6 +266,18 @@ class MainPanelNavigationTests(unittest.TestCase):
             self.assertIn(short_label, self.source)
 
 
+    def test_pagination_does_not_add_back_history_levels(self):
+        callbacks = next(n for n in self.tree.body
+                         if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
+        body = ast.get_source_segment(self.source, callbacks)
+        self.assertIn('pagination_prefixes = (', body)
+        for prefix in ("admin_section_page_", "episode_page_", "orders_page_",
+                       "receipt_page_", "customer_history_", "history_page_", "vip_history_page_"):
+            self.assertIn(f'"{prefix}"', body)
+        self.assertIn('is_pagination = action.startswith(pagination_prefixes)', body)
+        self.assertIn('and not is_pagination', body)
+        self.assertIn('"vip_migration_review_user_"', body)
+
     def test_back_fallback_infers_the_parent_admin_section(self):
         callbacks = next(n for n in self.tree.body
                          if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")

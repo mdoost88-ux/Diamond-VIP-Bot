@@ -7966,7 +7966,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if action.startswith(("approve_", "reject_")):
-        if not is_admin(uid):
+        if not admin_can_callback(uid, action):
+            await q.answer("سطح دسترسی شما برای تأیید یا رد رسید کافی نیست.", show_alert=True)
             return
         approve = action.startswith("approve_")
         oid = int(action.split("_", 1)[1])

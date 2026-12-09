@@ -340,6 +340,18 @@ class PermanentPurchaseEpisodeNotificationTests(unittest.IsolatedAsyncioTestCase
         self.assertIn("await refresh_delivery_round_admin_report", source)
 
 
+    def test_vip_series_selection_creates_one_round_for_all_available_episodes(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        start = source.index("async def process_vip_delivery(")
+        end = source.index("\n\nasync def deliver_catalog_to_vip(", start)
+        body = source[start:end]
+        self.assertIn("create_delivery_round(", body)
+        self.assertIn('"vip_series_selection"', body)
+        self.assertIn("set_delivery_round_episode(", body)
+        self.assertIn("await finalize_delivery_round(context.bot, round_id)", body)
+        self.assertNotIn('callback_data=f"delivery_ack_', body)
+
+
 
 if __name__ == "__main__":
     unittest.main()

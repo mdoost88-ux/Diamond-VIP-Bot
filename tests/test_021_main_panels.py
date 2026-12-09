@@ -327,5 +327,21 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertLess(body.index("if pending:"), body.index('INSERT INTO orders'))
 
 
+    def test_archive_search_finds_partial_series_and_episode_names(self):
+        start = self.source.index('if action == "archive_search_results":')
+        end = self.source.index('if action.startswith("archive_dups_confirm_")', start)
+        body = self.source[start:end]
+        self.assertIn("category IN ('series','episode')", body)
+        self.assertIn("parent.name AS series_name", body)
+        self.assertIn("def _search_key(value):", body)
+        self.assertIn('value.replace("ي", "ی").replace("ى", "ی").replace("ك", "ک")', body)
+        self.assertIn('if needle in searchable:', body)
+        self.assertIn('f"🎞 #{row[\'id\']}', body)
+        self.assertIn("سریال یا قسمتی با نام", body)
+
+    def test_archive_search_prompt_mentions_series_and_episodes(self):
+        self.assertIn("نام کامل یا بخشی از نام سریال یا قسمت را بنویسید", self.source)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -3576,8 +3576,9 @@ def _normalize_episode_filename(value):
     return " ".join(name.split())
 
 
-def _find_episode_duplicate(parent_id, file_id=None, file_unique_id=None, file_name=None):
-    """Find the same upload anywhere in this series, including pending rows and batch queues."""
+def _find_episode_duplicate(parent_id, file_id=None, file_unique_id=None, file_name=None,
+                            exclude_session_id=None):
+    """Find the same upload in this series, optionally excluding the caller's own batch queue."""
     products = db.execute(
         "SELECT id,episode_number,name,file_name,active,file_id,file_unique_id "
         "FROM products WHERE parent_id=? AND category='episode' AND deleted_at IS NULL ORDER BY id",
@@ -3592,8 +3593,9 @@ def _find_episode_duplicate(parent_id, file_id=None, file_unique_id=None, file_n
     queued = db.execute(
         "SELECT i.file_id,i.file_unique_id,i.file_name,i.source_chat_id,i.source_message_id "
         "FROM episode_batch_items i JOIN episode_batch_sessions s ON s.id=i.session_id "
-        "WHERE s.parent_id=? AND s.status='collecting' ORDER BY i.id",
-        (int(parent_id),),
+        "WHERE s.parent_id=? AND s.status='collecting' "
+        "AND (? IS NULL OR s.id<>?) ORDER BY i.id",
+        (int(parent_id), exclude_session_id, exclude_session_id),
     ).fetchall()
     for row in queued:
         if ((file_unique_id and row["file_unique_id"] == file_unique_id)

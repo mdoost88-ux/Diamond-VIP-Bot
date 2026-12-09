@@ -3440,10 +3440,11 @@ async def _finish_episode_batch_job(context: ContextTypes.DEFAULT_TYPE, user_id=
             item.get("file_name"), exclude_session_id=collecting.get("session_id")
         )
         if duplicate:
+            existing_id = int(duplicate["id"]) if duplicate.get("id") is not None else None
             combined.append({"kind": "duplicate", "batch_index": index, "file_id": item["file_id"],
-                             "existing_id": int(duplicate["id"]), "existing_number": int(duplicate["episode_number"] or 0),
-                             "existing_name": duplicate["name"], "source_chat_id": item["source_chat_id"],
-                             "message_id": item["message_id"]})
+                             "existing_id": existing_id, "existing_number": int(duplicate.get("episode_number") or 0),
+                             "existing_name": duplicate.get("name") or "فایل در صف آپلود",
+                             "source_chat_id": item["source_chat_id"], "message_id": item["message_id"]})
         else:
             auto_number = int(item.get("episode_number") or 0)
             combined.append({"kind": "new", "batch_index": index,

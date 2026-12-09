@@ -4503,13 +4503,50 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 except OSError:
                     log.warning("Could not remove cancelled database restore staging file")
         history_stack = context.user_data.setdefault("nav_history", [])
-        if history_stack:
+        current_page = str(context.user_data.get("current_page") or "")
+        # Deep pages return to the heading of their active workflow in one
+        # Back action. The heading itself then returns to its parent menu.
+        back_anchor_prefixes = ()
+        if current_page.startswith(("choose_series_", "episode_batch_")):
+            back_anchor_prefixes = ("add_episode", "series_upload_review", "add_series", "add_series_new")
+        elif current_page.startswith(("archive_open_", "archive_preview_", "archive_editname_",
+                                      "archive_editnumber_", "archive_editprice_", "archive_replace_",
+                                      "archive_dups_", "series_finish_", "series_reopen_")):
+            back_anchor_prefixes = ("archive_series", "manage_products", "manage_inactive", "manage_delete")
+        elif current_page.startswith(("vip_edit_", "vip_setprice_", "vip_toggle_")):
+            back_anchor_prefixes = ("prices",)
+        elif current_page.startswith("seriesprice_"):
+            back_anchor_prefixes = ("product_prices",)
+        elif current_page.startswith(("episode_renumber_series_", "episode_renumber_pick_")):
+            back_anchor_prefixes = ("episode_renumber_menu",)
+        elif current_page.startswith("customer_history_"):
+            back_anchor_prefixes = ("customer_lookup", "customers")
+        elif current_page.startswith("vip_migration_review_user_"):
+            back_anchor_prefixes = ("vip_migration_review",)
+        elif current_page.startswith("sub_suspend_") or current_page.startswith("sub_resume_"):
+            back_anchor_prefixes = ("manage_subscriptions",)
+        elif current_page.startswith("teaser_build_"):
+            back_anchor_prefixes = ("teaser_series", "archive_series")
+        elif current_page == "archive_search_results":
+            back_anchor_prefixes = ("archive_search",)
+        elif current_page.startswith("product_") and current_page.split("_", 1)[1].isdigit():
+            back_anchor_prefixes = ("episodes_", "view_series", "series")
+        elif current_page.startswith("plan_"):
+            back_anchor_prefixes = ("vip", "vip_catalog")
+        back_anchor = next(
+            (entry for entry in reversed(history_stack)
+             if any(entry == prefix or entry.startswith(prefix) for prefix in back_anchor_prefixes)),
+            None,
+        )
+        if back_anchor:
+            anchor_index = len(history_stack) - 1 - history_stack[::-1].index(back_anchor)
+            del history_stack[anchor_index:]
+            action = back_anchor
+        elif history_stack:
             action = history_stack.pop()
         else:
-            # Recover the nearest known admin section when a stale keyboard
-            # is pressed after history loss. Only the Admin dashboard itself
-            # falls back to Home; child pages fall back to their own heading.
-            current_page = str(context.user_data.get("current_page") or "")
+            # Recover the nearest known admin section when session history is
+            # unavailable. An admin section heading itself returns to Admin.
             admin_parent_routes = (
                 ("admin_sec_series", ("add_episode", "add_series", "add_series_new", "choose_series_", "episode_", "manage_products", "manage_inactive", "manage_delete", "archive_", "series_", "series_upload_review", "series_status_review", "teaser_")),
                 ("admin_sec_finance", ("prices", "product_prices", "vip_edit_", "vip_setprice_", "vip_plan_toggle_", "seriesprice_", "bulkprice_", "pickprice_", "receipt_")),

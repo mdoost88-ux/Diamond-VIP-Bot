@@ -275,5 +275,49 @@ class ReceiptDeletionTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM admin_logs").fetchone()[0], 0)
 
 
+    def test_all_receipt_kinds_and_unrecognized_statuses_remain_deletable(self):
+        # Archived receipts are keyed by order_id; their media kind must not
+        # restrict deletion. Unknown/legacy statuses must also remain removable.
+        self.db.execute("ALTER TABLE payment_receipts ADD COLUMN receipt_type TEXT")
+        cases = [
+            (1101, "approved", "photo", 1100),
+            (1102, "pending", "document", 1200),
+            (1103, "rejected", "other", 1300),
+            (1104, "fake", "fake", 1400),
+            (1105, "other", "legacy", 1500),
+        ]
+        for order_id, status, receipt_type, amount in cases:
+            self.db.execute(
+                "INSERT INTO orders VALUES(?,7,123,?,?,?)",
+                (order_id, amount, status, "2026-12-01T00:00:00+00:00")
+            )
+            self.db.execute(
+                "INSERT INTO payment_receipts(order_id,user_id,amount,product_id,status,created,receipt_type) "
+                "VALUES(?,7,?,123,?,?,?)",
+                (order_id, amount, status, "2026-12-01T00:00:00+00:00", receipt_type)
+            )
+        self.db.commit()
+
+        for order_id, status, receipt_type, amount in cases:
+            result = self.delete(order_id, 9286109408)
+            self.assertIsNotNone(result, (status, receipt_type))
+            self.assertEqual(
+                result["sales_deduction"],
+                amount if status == "approved" else 0,
+                (status, receipt_type)
+            )
+            self.assertIsNone(
+                self.db.execute("SELECT 1 FROM orders WHERE id=?", (order_id,)).fetchone()
+            )
+            self.assertIsNone(
+                self.db.execute("SELECT 1 FROM payment_receipts WHERE order_id=?", (order_id,)).fetchone()
+            )
+
+        self.assertEqual(
+            self.db.execute("SELECT COUNT(*) FROM admin_logs WHERE action='delete_order_and_receipt'").fetchone()[0],
+            len(cases)
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -7034,11 +7034,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         context.user_data["admin_state"] = "new_name"
         context.user_data["new_kind"] = "series"
-        prompt = await q.message.reply_text("نام سریال را بفرستید. برای لغو و بازگشت به منوی سریال‌ها، دکمه بازگشت پایین را بزنید.",
-                                            reply_markup=TelegramInlineKeyboardMarkup([
-                                                [InlineKeyboardButton("🔙 بازگشت", callback_data="back")],
-                                                [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
-                                            ]))
+        prompt = await q.message.reply_text(
+            "نام سریال را بفرستید. برای لغو و بازگشت به منوی سریال‌ها، از دکمه‌های نوار پایین استفاده کنید.",
+            reply_markup=persistent_back_only_keyboard()
+        )
         context.user_data["series_flow_chat_id"] = prompt.chat_id
         context.user_data["series_flow_message_id"] = prompt.message_id
         return

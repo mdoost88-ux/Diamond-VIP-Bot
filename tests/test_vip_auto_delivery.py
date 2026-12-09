@@ -215,6 +215,8 @@ class PermanentPurchaseEpisodeNotificationTests(unittest.IsolatedAsyncioTestCase
         )
         async def send_stored_media(bot, user_id, episode, caption, reply_markup=None):
             return await sender(bot, user_id, episode, caption, reply_markup)
+        async def async_stub(*args, **kwargs):
+            return True
         helper_nodes = {
             item.name: item for item in tree.body
             if isinstance(item, ast.FunctionDef)
@@ -225,6 +227,11 @@ class PermanentPurchaseEpisodeNotificationTests(unittest.IsolatedAsyncioTestCase
             "send_stored_media": send_stored_media,
             "log_delivery_message": lambda user_id, product_id, message: None,
             "record_delivery_attempt": lambda *args, **kwargs: None,
+            "create_delivery_round": lambda user_id, series_id, access_type, episode_ids: 17,
+            "set_delivery_round_episode": lambda *args, **kwargs: None,
+            "finalize_delivery_round": async_stub,
+            "refresh_delivery_round_admin_report": async_stub,
+            "record_vip_series_start": lambda *args, **kwargs: None,
             "log_content_delivery": lambda user_id, product_id, access_type, event_type: self.db.execute(
                 "INSERT INTO content_delivery_logs VALUES(?,?,?,?,?)",
                 (user_id, product_id, access_type, event_type, "2026-12-08T12:00:00+00:00")
@@ -238,11 +245,14 @@ class PermanentPurchaseEpisodeNotificationTests(unittest.IsolatedAsyncioTestCase
             helper_nodes["claim_episode_delivery"],
             helper_nodes["delivery_error_is_ambiguous"],
             helper_nodes["finish_episode_delivery"],
+            next(item for item in tree.body
+                 if isinstance(item, ast.AsyncFunctionDef)
+                 and item.name == "send_episode_delivery_round"),
         ]
         exec(compile(ast.Module(body=helpers + [node], type_ignores=[]), str(SOURCE), "exec"), namespace)
         return namespace["notify_purchased_series_episode"]
 
-    async def test_sends_episode_media_with_receipt_button_and_deduplicates_success(self):
+    async def test_sends_episode_media_as_one_delivery_round_and_deduplicates_success(self):
         sent = []
 
         async def sender(bot, user_id, episode, caption, reply_markup):
@@ -262,7 +272,7 @@ class PermanentPurchaseEpisodeNotificationTests(unittest.IsolatedAsyncioTestCase
         self.assertEqual(len(sent), 1)
         self.assertEqual(sent[0][0:2], (7, 501))
         self.assertIn("Episode 7", sent[0][2])
-        self.assertIn("delivery_ack_501", str(sent[0][3]))
+        self.assertIsNone(sent[0][3])
         status = self.db.execute(
             "SELECT status FROM vip_episode_deliveries WHERE user_id=7 AND episode_id=501"
         ).fetchone()["status"]

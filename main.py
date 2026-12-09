@@ -4476,7 +4476,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "episode_renumber_series_", "episode_renumber_pick_", "teaser_build_", "choose_series_",
         "episode_page_", "orders_page_", "receipt_page_",
         "seriesprice_", "pickprice_", "bulkprice_",
-        "episode_batch_count_", "episode_batch_resume_", "customer_history_", "history_page_", "vip_history_page_", "admin_sec_", "admin_section_page_",
+        "episode_batch_count_", "episode_batch_resume_", "customer_history_", "history_page_", "vip_history_page_", "vip_migration_review_user_", "admin_sec_", "admin_section_page_",
     )
     nav_actions = {
         "home", "series", "vip", "my_subscription",
@@ -4582,8 +4582,12 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         current_page = context.user_data.get("current_page", "home")
         # Pagination stays inside the same menu heading; it must not add a
         # fake history level or make Back reopen the previous numbered page.
-        is_admin_section_pagination = action.startswith("admin_section_page_")
-        if (action in nav_actions or action.startswith(nav_prefixes)) and action != current_page and not is_admin_section_pagination:
+        pagination_prefixes = (
+            "admin_section_page_", "episode_page_", "orders_page_", "receipt_page_",
+            "customer_history_", "history_page_", "vip_history_page_",
+        )
+        is_pagination = action.startswith(pagination_prefixes)
+        if (action in nav_actions or action.startswith(nav_prefixes)) and action != current_page and not is_pagination:
             history_stack = context.user_data.setdefault("nav_history", [])
             # Explicit links such as "back to customer search" or "back to
             # archive" may target a page already on the stack. Trim to that

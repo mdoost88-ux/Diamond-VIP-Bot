@@ -1546,7 +1546,7 @@ def set_delivery_round_episode(round_id, episode_id, status, message_id=None, er
     counts = db.execute(
         """SELECT COUNT(*) AS total,
                   SUM(CASE WHEN status='sent' THEN 1 ELSE 0 END) AS sent,
-                  SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed
+                  SUM(CASE WHEN status IN ('failed','unknown') THEN 1 ELSE 0 END) AS failed
            FROM delivery_round_episodes WHERE round_id=?""", (int(round_id),)
     ).fetchone()
     db.execute(
@@ -1582,6 +1582,7 @@ async def refresh_delivery_round_admin_report(bot, round_id):
         display_name, username = "قابل دریافت نبود", None
     sent = sum(1 for item in items if item["status"] == "sent")
     failed = [item for item in items if item["status"] == "failed"]
+    unknown = [item for item in items if item["status"] == "unknown"]
     pending = sum(1 for item in items if item["status"] == "pending")
     if row["status"] == "acknowledged":
         ack_status = "✅ دریافت کامل توسط خریدار تأیید شد"
@@ -1600,7 +1601,7 @@ async def refresh_delivery_round_admin_report(bot, round_id):
         f"شناسه نوبت: {int(round_id)} | شناسه سریال: {int(row['series_id'])}",
         f"وضعیت پرداخت/دسترسی: {'پرداخت تأییدشده' if row['access_type']=='purchase' else 'اشتراک VIP معتبر یا حق دسترسی ثبت‌شده'}",
         f"کل قسمت‌ها: {int(row['expected_count'])}",
-        f"ارسال موفق: {sent} | در انتظار: {pending} | ناموفق: {len(failed)}",
+        f"ارسال موفق: {sent} | در انتظار: {pending} | ناموفق: {len(failed)} | نامشخص: {len(unknown)}",
         f"وضعیت دریافت: {ack_status}",
         "",
         "فهرست فایل‌ها:"
@@ -1608,7 +1609,9 @@ async def refresh_delivery_round_admin_report(bot, round_id):
     for item in items:
         filename = str(item["file_name"] or item["name"] or "نامشخص")
         label = "ارسال موفق" if item["status"] == "sent" else (
-            "ناموفق" if item["status"] == "failed" else "در انتظار"
+            "ناموفق" if item["status"] == "failed" else (
+                "نتیجه نامشخص" if item["status"] == "unknown" else "در انتظار"
+            )
         )
         episode_no = item["episode_number"] or item["episode_id"]
         lines.append(
@@ -1620,7 +1623,7 @@ async def refresh_delivery_round_admin_report(bot, round_id):
                 f"  منبع ثبت فایل در تلگرام: chat_id={int(item['source_chat_id'])} "
                 f"| message_id={int(item['source_message_id'])}"
             )
-        if item["status"] == "failed" and item["error_text"]:
+        if item["status"] in ("failed", "unknown") and item["error_text"]:
             lines.append(f"  علت: {str(item['error_text'])[:250]}")
     report = "\n".join(lines)
     if len(report) > 3900:
@@ -1652,7 +1655,7 @@ async def send_episode_delivery_round(bot, user_id, series, episode, access_type
            JOIN delivery_round_episodes e ON e.round_id=r.id
            WHERE r.user_id=? AND r.series_id=? AND e.episode_id=?
              AND r.status IN ('incomplete','sending')
-             AND e.status IN ('failed','pending')
+             AND e.status IN ('failed','pending','unknown')
            ORDER BY r.id DESC LIMIT 1""",
         (uid, int(series["id"]), int(episode["id"]))
     ).fetchone()
@@ -1675,12 +1678,12 @@ async def send_episode_delivery_round(bot, user_id, series, episode, access_type
         await finalize_delivery_round(bot, round_id)
         return message
     except Exception as exc:
-        set_delivery_round_episode(round_id, int(episode["id"]), "failed", error=exc)
+        delivery_status = "unknown" if delivery_error_is_ambiguous(exc) else "failed"
+        set_delivery_round_episode(round_id, int(episode["id"]), delivery_status, error=exc)
         db.execute("UPDATE delivery_rounds SET status='incomplete' WHERE id=?", (round_id,))
         db.commit()
         record_delivery_attempt(
-            uid, episode, access_type, event_type,
-            "unknown" if delivery_error_is_ambiguous(exc) else "failed", error=exc
+            uid, episode, access_type, event_type, delivery_status, error=exc
         )
         await refresh_delivery_round_admin_report(bot, round_id)
         raise
@@ -2734,8 +2737,9 @@ async def deliver_purchased_product(bot, user_id, product, event_type="initial")
             sent_count += 1
             await asyncio.sleep(0.35)
         except Exception as delivery_error:
-            set_delivery_round_episode(round_id, int(episode["id"]), "failed", error=delivery_error)
-            record_delivery_attempt(uid, episode, "purchase", "initial_episode_delivery", "failed", error=delivery_error)
+            delivery_status = "unknown" if delivery_error_is_ambiguous(delivery_error) else "failed"
+            set_delivery_round_episode(round_id, int(episode["id"]), delivery_status, error=delivery_error)
+            record_delivery_attempt(uid, episode, "purchase", "initial_episode_delivery", delivery_status, error=delivery_error)
             log.exception("Initial permanent-purchase episode delivery failed user=%s episode=%s",
                           user_id, episode["id"])
             db.execute("UPDATE delivery_rounds SET status='incomplete' WHERE id=?", (round_id,))
@@ -2837,8 +2841,9 @@ async def deliver_series_batch(update, context, series_id, start_index=0, round_
             last_message_id = int(sent.message_id)
             sent_count += 1
         except Exception as delivery_error:
-            set_delivery_round_episode(round_id, int(episode["id"]), "failed", error=delivery_error)
-            record_delivery_attempt(uid, episode, access_type, "series_batch_download", "failed", error=delivery_error)
+            delivery_status = "unknown" if delivery_error_is_ambiguous(delivery_error) else "failed"
+            set_delivery_round_episode(round_id, int(episode["id"]), delivery_status, error=delivery_error)
+            record_delivery_attempt(uid, episode, access_type, "series_batch_download", delivery_status, error=delivery_error)
             log.exception("Series batch delivery failed user=%s episode=%s", uid, episode["id"])
             db.execute("UPDATE delivery_rounds SET status='incomplete' WHERE id=?", (round_id,))
             db.commit()
@@ -2986,7 +2991,7 @@ async def process_vip_delivery(context, user_id, product_id, allow_retry=True):
                 except Exception as episode_error:
                     episode_status = "unknown" if delivery_error_is_ambiguous(episode_error) else "failed"
                     finish_episode_delivery(int(user_id), episode_id, episode_status, episode_error)
-                    set_delivery_round_episode(round_id, episode_id, "failed", error=episode_error)
+                    set_delivery_round_episode(round_id, episode_id, episode_status, error=episode_error)
                     record_delivery_attempt(
                         int(user_id), episode, "vip", "vip_series_selection",
                         episode_status, error=episode_error

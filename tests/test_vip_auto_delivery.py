@@ -269,6 +269,29 @@ class PermanentPurchaseEpisodeNotificationTests(unittest.IsolatedAsyncioTestCase
         self.assertEqual(second, "sent")
         self.assertEqual(attempts, [502, 502])
 
+    async def test_ambiguous_network_result_is_not_retried_automatically(self):
+        attempts = []
+
+        async def sender(bot, user_id, episode, caption, reply_markup):
+            attempts.append(episode["id"])
+            raise TimeoutError("network timeout while sending media")
+
+        notify = self.load_notifier(sender)
+        context = type("Context", (), {"bot": object()})()
+        series = {"id": 50, "name": "Test Series"}
+        episode = {"id": 503, "episode_number": 9, "name": "Episode 9", "file_id": "file-503"}
+
+        first = await notify(context, 7, series, episode)
+        second = await notify(context, 7, series, episode)
+        status = self.db.execute(
+            "SELECT status FROM vip_episode_deliveries WHERE user_id=7 AND episode_id=503"
+        ).fetchone()["status"]
+
+        self.assertEqual(first, "unknown")
+        self.assertEqual(second, "skipped")
+        self.assertEqual(status, "unknown")
+        self.assertEqual(attempts, [503])
+
     def test_episode_acknowledgements_use_message_attached_inline_keyboards(self):
         source = SOURCE.read_text(encoding="utf-8")
         import re

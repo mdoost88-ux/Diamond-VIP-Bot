@@ -56,6 +56,16 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn("has_purchase_access(uid, parent) or has_vip_access(uid, parent)", catalog_body)
         self.assertIn("view_episode_page_", self.source)
 
+    def test_series_management_does_not_offer_activate_or_deactivate(self):
+        self.assertIn('("🗂 فهرست و مدیریت سریال‌ها", "manage_products")', self.source)
+        start = self.source.index('if action == "manage_products":')
+        end = self.source.index('if action == "manage_delete":', start)
+        listing = self.source[start:end]
+        self.assertIn('callback_data=f"archive_open_', listing)
+        self.assertNotIn("deactivate_", listing)
+        self.assertNotIn("activate_", listing)
+        self.assertIn('if action.startswith(("deactivate_", "activate_")):', self.source)
+
     def test_admin_panel_remains_owner_only(self):
         node = next(n for n in self.tree.body
                     if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "callbacks")

@@ -1006,7 +1006,7 @@ def persistent_admin_keyboard(section="admin"):
                                input_field_placeholder="گزینه مدیریتی را انتخاب کنید...")
 
 
-def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Route taps on the bottom keyboard to the existing callback actions."""
     text = (update.message.text or "").strip()
     main_routes = {

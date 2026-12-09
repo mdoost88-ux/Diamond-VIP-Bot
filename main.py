@@ -583,10 +583,11 @@ series_default_row = db.execute("SELECT value FROM settings WHERE key='default_s
 series_default_price = int(series_default_row["value"]) if series_default_row else 200000
 db.execute("UPDATE products SET price=? WHERE category='series' AND price<=0", (series_default_price,))
 db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_products_channel_message ON products(source_chat_id, source_message_id) WHERE source_chat_id IS NOT NULL AND source_message_id IS NOT NULL")
-# Recover interrupted in-flight rows after a process restart. Telegram delivery is at-least-once,
-# so a crash after Telegram accepted a message but before SQLite commit can rarely duplicate it.
+# Recover interrupted in-flight rows after a process restart. A Telegram media
+# send may have been accepted before the process crashed, so episode sends are
+# marked unknown and require an explicit admin decision; never auto-resend them.
 db.execute("UPDATE vip_deliveries SET status='pending', retry_at=NULL WHERE status='sending'")
-db.execute("UPDATE vip_episode_deliveries SET status='failed',error=COALESCE(error,'ارسال در زمان توقف ربات ناتمام ماند') WHERE status='sending'")
+db.execute("UPDATE vip_episode_deliveries SET status='unknown',error=COALESCE(error,'نتیجه ارسال هنگام توقف ربات نامشخص است؛ بررسی مدیر لازم است') WHERE status='sending'")
 db.commit()
 
 

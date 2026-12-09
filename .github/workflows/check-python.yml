@@ -16,8 +16,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - name: Install runtime dependency
-        run: python -m pip install "python-telegram-bot[job-queue]==21.6"
+      - name: Install FadeHost runtime dependencies
+        run: python -m pip install "python-telegram-bot[job-queue]==21.11.1" "Pillow==13.0.0"
+      - name: Show tested runtime versions
+        run: python -m pip show python-telegram-bot Pillow APScheduler
       - name: Compile release source and tests
         run: |
           python -m py_compile main.py main_019.py
@@ -37,7 +39,7 @@ jobs:
           and DB_PATH through the hosting provider's environment settings.
           Do not place tokens, database files, or private credentials in this archive.
           Take a backup of the production SQLite database before replacing the source.
-          This archive has passed the repository's automated validation workflow.
+          Automated validation uses the FadeHost runtime versions PTB 21.11.1 and Pillow 13.0.0.
           Live Telegram/FadeHost testing is still required before production deployment.
           EOF
           (cd release && sha256sum main.py requirements.txt > SHA256.txt)

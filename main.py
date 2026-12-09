@@ -8,6 +8,7 @@ import hashlib
 import re
 import sys
 import unicodedata
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 
 from telegram import (Update, Bot, InputFile, InlineKeyboardButton, InlineKeyboardMarkup as TelegramInlineKeyboardMarkup,
@@ -22,6 +23,7 @@ from telegram.ext import (
 # reply keyboards cannot open URLs.
 _BOTTOM_ACTIONS = {}
 _BOTTOM_KEY_SEQUENCE = 0
+_BOTTOM_NAV_ADMIN = ContextVar("diamond_bottom_nav_admin", default=False)
 
 def _dedupe_navigation_rows(rows):
     """Remove repeated navigation buttons while preserving all other choices."""
@@ -53,6 +55,11 @@ def _bottom_unique_suffix(number=None):
 def InlineKeyboardMarkup(rows, navigation=True):
     global _BOTTOM_KEY_SEQUENCE
     rows = _dedupe_navigation_rows(rows)
+    if navigation:
+        shared_labels = {"🔙 بازگشت", "🏠 منوی اصلی", "⚙️ پنل مدیریت", "🔙 پنل مدیریت"}
+        rows = [[button for button in row if str(button.text).strip() not in shared_labels]
+                for row in rows]
+        rows = [row for row in rows if row]
     normalized_rows = []
     contains_url = False
     for row in rows:
@@ -98,42 +105,13 @@ def InlineKeyboardMarkup(rows, navigation=True):
         return ReplyKeyboardMarkup(keyboard_rows, resize_keyboard=True, is_persistent=True,
                                    one_time_keyboard=False, input_field_placeholder="یک گزینه را انتخاب کنید...")
 
-    # If the screen already defines an exact Back button, use shared history.
-    has_back = False
-    for row in normalized_rows:
-        for button in row:
-            if str(button.text).strip() == "🔙 بازگشت":
-                has_back = True
-                break
-        if has_back:
-            break
-    if not has_back:
-        _BOTTOM_KEY_SEQUENCE += 1
-        back_text = "🔙 بازگشت" + _bottom_unique_suffix(_BOTTOM_KEY_SEQUENCE)
-        _BOTTOM_ACTIONS[back_text] = "back"
-        if "db" in globals():
-            db.execute("INSERT OR REPLACE INTO bottom_keyboard_actions(key_text,action,created_at) VALUES(?,?,?)",
-                       (back_text, "back", datetime.now(timezone.utc).isoformat()))
-        keyboard_rows.append([KeyboardButton(back_text)])
-    else:
-        # Exact Back labels supplied by individual screens are normalized to
-        # the shared history action by the text router below.
-        pass
-
-    # Treat every visible spelling of the Home action as the same navigation
-    # control (e.g. both "🏠 منوی اصلی" and legacy "🔙 منوی اصلی").
-    # The old exact-match check appended a second Home button to screens that
-    # already supplied the legacy label.
-    has_home = any("منوی اصلی" in str(button.text).strip()
-                   for row in normalized_rows for button in row)
-    if not has_home:
-        _BOTTOM_KEY_SEQUENCE += 1
-        home_text = "🏠 منوی اصلی" + _bottom_unique_suffix(_BOTTOM_KEY_SEQUENCE)
-        _BOTTOM_ACTIONS[home_text] = "home"
-        if "db" in globals():
-            db.execute("INSERT OR REPLACE INTO bottom_keyboard_actions(key_text,action,created_at) VALUES(?,?,?)",
-                       (home_text, "home", datetime.now(timezone.utc).isoformat()))
-        keyboard_rows.append([KeyboardButton(home_text)])
+    # Generic navigation controls are centralized in one footer row. Remove
+    # legacy copies from page content so they never appear above the footer.
+    footer = [KeyboardButton("🏠 منوی اصلی")]
+    if _BOTTOM_NAV_ADMIN.get():
+        footer.append(KeyboardButton("⚙️ پنل مدیریت"))
+    footer.append(KeyboardButton("🔙 بازگشت"))
+    keyboard_rows.append(footer)
     if "db" in globals():
         db.commit()
     return ReplyKeyboardMarkup(keyboard_rows, resize_keyboard=True, is_persistent=True,
@@ -956,7 +934,7 @@ def main_keyboard(admin=False):
          InlineKeyboardButton("📅 وضعیت اشتراک", callback_data="my_subscription")],
     ]
     # Navigation lives in the persistent bottom keyboard, not inside page content.
-    return InlineKeyboardMarkup(rows)
+    return InlineKeyboardMarkup(rows, navigation=False)
 
 def home_menu_button_rows(admin=False):
     """Show purchase/history destinations only to customers, never to the owner."""
@@ -1098,6 +1076,8 @@ def archive_action_from_text(text):
 
 async def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Route taps on the bottom keyboard to the existing callback actions."""
+    if update.effective_user:
+        _BOTTOM_NAV_ADMIN.set(is_admin(update.effective_user.id))
     text = (update.message.text or "").strip()
     main_routes = {
         "🔙 بازگشت": "back",
@@ -1332,11 +1312,12 @@ def admin_keyboard():
         [InlineKeyboardButton("🧾 پیگیری درخواست خریداران", callback_data="admin_sec_buyer_requests")],
         [InlineKeyboardButton("📊 گزارش‌ها", callback_data="admin_sec_reports"),
          InlineKeyboardButton("⚙️ تنظیمات", callback_data="admin_sec_settings")],
-    ])
+    ], navigation=False)
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
+    _BOTTOM_NAV_ADMIN.set(is_admin(user.id))
     db.execute(
         """INSERT INTO users(id,username,created,first_name,last_name) VALUES(?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET username=excluded.username,
@@ -4292,6 +4273,8 @@ def _reschedule_episode_batch(context, user_id, chat_id):
 
 
 async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user:
+        _BOTTOM_NAV_ADMIN.set(is_admin(update.effective_user.id))
     raw_q = update.callback_query
     if raw_q is None:
         return

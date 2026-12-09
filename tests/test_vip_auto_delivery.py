@@ -194,7 +194,7 @@ class PermanentPurchaseEpisodeNotificationTests(unittest.IsolatedAsyncioTestCase
             "log": type("Logger", (), {"exception": staticmethod(lambda *a, **k: None)})(),
             "_episode_display_number": lambda episode: episode["episode_number"],
             "InlineKeyboardButton": lambda text, callback_data=None: (text, callback_data),
-            "InlineKeyboardMarkup": lambda rows: rows,
+            "TelegramInlineKeyboardMarkup": lambda rows: rows,
         }
         exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), namespace)
         return namespace["notify_purchased_series_episode"]
@@ -249,6 +249,17 @@ class PermanentPurchaseEpisodeNotificationTests(unittest.IsolatedAsyncioTestCase
         self.assertEqual(failed_status, "failed")
         self.assertEqual(second, "sent")
         self.assertEqual(attempts, [502, 502])
+
+    def test_episode_acknowledgements_use_message_attached_inline_keyboards(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        import re
+        matches = re.findall(
+            r'reply_markup=(\\w+)\\(\\[\\[InlineKeyboardButton\\(\\s*"✅ دریافت کردم",\\s*callback_data=f"delivery_ack_',
+            source
+        )
+        self.assertGreaterEqual(len(matches), 7)
+        self.assertTrue(all(name == "TelegramInlineKeyboardMarkup" for name in matches))
+
 
 
 if __name__ == "__main__":

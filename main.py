@@ -8100,24 +8100,66 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text("نام قسمت نباید خالی باشد و حداکثر ۱۸۰ نویسه است. نام را دوباره بفرستید؛ برای لغو از دکمه بازگشت استفاده کنید.")
             return
         parent_id = int(pending.get("parent_id") or 0)
-        parent = db.execute("SELECT id,name FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL", (parent_id,)).fetchone()
-        if not parent:
-            context.user_data.pop("pending_single_episode", None)
-            context.user_data["admin_state"] = None
-            await update.message.reply_text("سریال انتخاب‌شده دیگر فعال نیست؛ هیچ فایلی ثبت نشد.", reply_markup=persistent_admin_keyboard("content"))
-            return
         number = int(pending.get("episode_number") or 0)
-        occupied = db.execute("SELECT id FROM products WHERE parent_id=? AND category='episode' AND deleted_at IS NULL AND episode_number=? LIMIT 1", (parent_id, number)).fetchone()
-        if number < 1 or occupied:
-            context.user_data.pop("pending_single_episode", None)
-            context.user_data["admin_state"] = None
-            await update.message.reply_text("شماره قسمت دیگر آزاد نیست یا معتبر نیست؛ هیچ فایلی ثبت نشد. دوباره قسمت را اضافه کنید.", reply_markup=persistent_admin_keyboard("content"))
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            parent = db.execute(
+                "SELECT id,name FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
+                (parent_id,),
+            ).fetchone()
+            if not parent:
+                db.rollback()
+                context.user_data.pop("pending_single_episode", None)
+                context.user_data["admin_state"] = None
+                await update.message.reply_text(
+                    "سریال انتخاب‌شده در دسترس نیست؛ هیچ فایلی ثبت نشد.",
+                    reply_markup=persistent_admin_keyboard("content"),
+                )
+                return
+            duplicate = _find_episode_duplicate(
+                parent_id, pending.get("file_id"), pending.get("file_unique_id"), pending.get("file_name")
+            )
+            if duplicate:
+                db.rollback()
+                context.user_data.pop("pending_single_episode", None)
+                context.user_data["admin_state"] = None
+                await update.message.reply_text(
+                    "⚠️ این قسمت قبلاً در همین سریال ثبت شده است؛ ثبت تکراری انجام نشد.",
+                    reply_markup=persistent_admin_keyboard("content"),
+                )
+                return
+            occupied = db.execute(
+                "SELECT id FROM products WHERE parent_id=? AND category='episode' "
+                "AND deleted_at IS NULL AND episode_number=? LIMIT 1",
+                (parent_id, number),
+            ).fetchone()
+            if number < 1 or occupied:
+                db.rollback()
+                context.user_data.pop("pending_single_episode", None)
+                context.user_data["admin_state"] = None
+                await update.message.reply_text(
+                    "شماره قسمت دیگر آزاد نیست یا معتبر نیست؛ هیچ فایلی ثبت نشد. دوباره قسمت را اضافه کنید.",
+                    reply_markup=persistent_admin_keyboard("content"),
+                )
+                return
+            cur = db.execute(
+                "INSERT INTO products(name,category,price,file_id,file_type,parent_id,published_at,"
+                "source_chat_id,source_message_id,episode_number,file_unique_id,file_name) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (episode_name, "episode", 0, pending["file_id"], pending["file_type"], parent_id,
+                 stamp(), pending["source_chat_id"], pending["source_message_id"], number,
+                 pending.get("file_unique_id"), pending.get("file_name")),
+            )
+            episode_id = cur.lastrowid
+            db.commit()
+        except Exception:
+            db.rollback()
+            log.exception("Atomic single episode registration failed parent=%s", parent_id)
+            await update.message.reply_text(
+                "❌ ثبت قسمت انجام نشد؛ فایل ارسالی حذف نشده است. دوباره از آرشیو اقدام کنید.",
+                reply_markup=persistent_admin_keyboard("content"),
+            )
             return
-        cur = db.execute(
-            "INSERT INTO products(name,category,price,file_id,file_type,parent_id,published_at,source_chat_id,source_message_id,episode_number,file_unique_id,file_name) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-            (episode_name, "episode", 0, pending["file_id"], pending["file_type"], parent_id, stamp(), pending["source_chat_id"], pending["source_message_id"], number, pending.get("file_unique_id"), pending.get("file_name")))
-        episode_id = cur.lastrowid
-        db.commit()
         context.user_data.pop("pending_single_episode", None)
         context.user_data.pop("pending_episode_number", None)
         context.user_data["admin_state"] = None

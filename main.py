@@ -7981,7 +7981,17 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             db.execute("UPDATE orders SET status='rejected' WHERE id=?", (oid,))
             db.execute("UPDATE payment_receipts SET status='rejected' WHERE order_id=?", (oid,))
             db.commit()
-            await context.bot.send_message(order["user_id"], f"❌ پرداخت سفارش {oid} تأیید نشد.")
+            customer_notified = True
+            try:
+                await context.bot.send_message(order["user_id"], f"❌ پرداخت سفارش {oid} تأیید نشد.")
+            except Exception:
+                customer_notified = False
+                log.exception("Rejected receipt customer notification failed order_id=%s user_id=%s",
+                              oid, order["user_id"])
+            admin_result = f"❌ رسید سفارش {oid} رد شد و وضعیت آن در سوابق مالی ثبت شد."
+            if not customer_notified:
+                admin_result += "\n⚠️ پیام اطلاع‌رسانی به مشتری ارسال نشد؛ احتمالاً ربات در دسترس او نیست."
+            await raw_q.message.reply_text(admin_result)
             await render_pending_orders(raw_q.message, offset=0, edit=True)
             return
 
@@ -8030,7 +8040,18 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 )
             except Exception:
                 log.exception("VIP activation notice failed user=%s", order["user_id"])
-            await deliver_catalog_to_vip(context, order["user_id"])
+            try:
+                await deliver_catalog_to_vip(context, order["user_id"])
+                await raw_q.message.reply_text(
+                    f"✅ رسید سفارش {oid} تأیید شد؛ اشتراک VIP فعال و فهرست سریال‌ها برای مشتری ارسال شد."
+                )
+            except Exception:
+                log.exception("VIP catalog delivery failed after approval order_id=%s user_id=%s",
+                              oid, order["user_id"])
+                await raw_q.message.reply_text(
+                    f"✅ رسید سفارش {oid} تأیید و اشتراک فعال شد، اما ارسال فهرست سریال‌ها با خطا روبه‌رو شد؛ "
+                    "وضعیت مالی محفوظ است و باید تحویل جداگانه پیگیری شود."
+                )
         else:
             p = db.execute("SELECT * FROM products WHERE id=?", (order["product_id"],)).fetchone()
             if not p:
@@ -8063,6 +8084,9 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     "و می‌توان آن را جداگانه پیگیری کرد."
                 )
                 return
+        await raw_q.message.reply_text(
+            f"✅ رسید سفارش {oid} تأیید شد و نتیجهٔ خرید برای مشتری ثبت/ارسال شد."
+        )
         await render_pending_orders(raw_q.message, offset=0, edit=True)
         return
 

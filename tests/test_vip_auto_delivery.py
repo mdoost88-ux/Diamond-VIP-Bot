@@ -201,6 +201,11 @@ class PermanentPurchaseEpisodeNotificationTests(unittest.IsolatedAsyncioTestCase
                 user_id INTEGER, product_id INTEGER, deleted_at TEXT
             )
         """)
+        self.db.execute("""
+            CREATE TABLE delivery_rounds (
+                id INTEGER PRIMARY KEY, status TEXT
+            )
+        """)
         self.db.commit()
 
     def tearDown(self):

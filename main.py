@@ -1027,14 +1027,14 @@ def persistent_admin_keyboard(section="admin"):
         rows = [
             [KeyboardButton("🗃 آرشیو سریال‌ها"), KeyboardButton("🗂 مدیریت سریال‌ها")],
             [KeyboardButton("🗑 حذف محتوا")],
-            [KeyboardButton("🔙 بازگشت"), KeyboardButton("⚙️ پنل مدیریت"), KeyboardButton("🏠 منوی اصلی")],
+            [KeyboardButton("🔙 بازگشت"), KeyboardButton("🏠 منوی اصلی")],
         ]
     else:
         rows = [
             [KeyboardButton("👥 مشتریان"), KeyboardButton("💰 امور مالی")],
             [KeyboardButton("🎬 آرشیو سریال‌ها"), KeyboardButton("📨 کنترل ارسال")],
             [KeyboardButton("📊 گزارش‌ها")],
-            [KeyboardButton("🔙 بازگشت"), KeyboardButton("⚙️ پنل مدیریت"), KeyboardButton("🏠 منوی اصلی")],
+            [KeyboardButton("🔙 بازگشت"), KeyboardButton("🏠 منوی اصلی")],
         ]
     rows = _dedupe_navigation_rows(rows)
     return ReplyKeyboardMarkup(rows, resize_keyboard=True, is_persistent=True,

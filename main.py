@@ -1091,6 +1091,14 @@ async def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYP
         "⚙️ پنل مدیریت": "admin",
     }
     admin_routes = {
+        "👥 مشتریان": "admin_sec_customers",
+        "💰 امور مالی": "admin_sec_finance",
+        "🎬 آرشیو سریال‌ها": "admin_sec_series",
+        "📨 کنترل ارسال": "admin_sec_delivery",
+        "📊 گزارش‌ها": "admin_sec_reports",
+        "⚙️ تنظیمات": "admin_sec_settings",
+        "🗂 مدیریت سریال‌ها": "manage_products",
+        "🗑 حذف محتوا": "manage_delete",
         "👥 مدیریت مشتریان": "admin_sec_customers",
         "👥 ۱. مشتریان": "admin_sec_customers",
         "🛒 ۲. خریداران": "admin_sec_customers",

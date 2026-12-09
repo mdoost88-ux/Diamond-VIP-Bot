@@ -6475,10 +6475,24 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except ValueError:
             await raw_q.message.reply_text("شناسه درخواست نامعتبر است.")
             return
-        cur = db.execute("DELETE FROM orders WHERE id=? AND status='pending'", (oid,))
-        db.commit()
-        if cur.rowcount:
-            log_admin(uid, "delete_pending_order", f"order={oid}")
+        try:
+            db.execute("SAVEPOINT purge_pending_order")
+            exists = db.execute("SELECT id FROM orders WHERE id=? AND status='pending'", (oid,)).fetchone()
+            if exists:
+                db.execute("DELETE FROM payment_receipts WHERE order_id=?", (oid,))
+                cur = db.execute("DELETE FROM orders WHERE id=? AND status='pending'", (oid,))
+                if cur.rowcount:
+                    db.execute("INSERT INTO admin_logs(admin_id,action,details,created) VALUES(?,?,?,?)",
+                               (int(uid), "delete_pending_order", f"order={oid};linked_receipt_deleted=1", stamp()))
+            else:
+                cur = None
+            db.execute("RELEASE SAVEPOINT purge_pending_order")
+            db.commit()
+        except Exception:
+            db.execute("ROLLBACK TO SAVEPOINT purge_pending_order")
+            db.execute("RELEASE SAVEPOINT purge_pending_order")
+            db.rollback()
+            raise
         await render_pending_orders(raw_q.message, offset=0, edit=True)
         return
 

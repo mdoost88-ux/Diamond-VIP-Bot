@@ -382,21 +382,21 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('back_anchor_prefixes = ("add_series_new", "add_series")', body)
         self.assertIn('("add_series_new", ("series_name_prompt", "series_episode_count_prompt", "series_price_choice", "series_price_manual"))', body)
 
-    def test_back_jumps_to_workflow_heading_from_deep_pages(self):
+    def test_back_consumes_exactly_one_history_level_before_fallback(self):
         callbacks = next(n for n in self.tree.body
                          if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
         body = ast.get_source_segment(self.source, callbacks)
-        self.assertIn('if current_page.startswith(("choose_series_", "episode_batch_")):', body)
-        self.assertIn('back_anchor_prefixes = ("add_episode", "series_upload_review", "add_series", "add_series_new")', body)
-        self.assertIn('elif current_page.startswith(("vip_edit_", "vip_setprice_", "vip_plan_toggle_")):', body)
-        self.assertIn('elif current_page.startswith("vip_toggle_"):', body)
-        self.assertIn('back_anchor_prefixes = ("vip_catalog",)', body)
-        self.assertIn('elif current_page.startswith(("seriesprice_", "bulkprice_", "pickprice_")):', body)
-        self.assertIn('elif current_page == "finish_price_selection":', body)
-        self.assertIn('back_anchor_prefixes = ("pickprice_",)', body)
-        self.assertIn('back_anchor_prefixes = ("product_prices",)', body)
-        self.assertIn('if back_anchor:', body)
-        self.assertIn('del history_stack[anchor_index:]', body)
+        start = body.index('if is_back:')
+        end = body.index('elif action == "admin" and is_admin(uid):', start)
+        back = body[start:end]
+        self.assertIn('elif history_stack:', back)
+        self.assertIn('action = history_stack.pop()', back)
+        self.assertNotIn('back_anchor_prefixes', back)
+        self.assertNotIn('del history_stack[anchor_index:]', back)
+        self.assertIn('if current_page.startswith("admin_section_page_"):', back)
+        self.assertIn('if is_admin(uid) and current_page == "admin":', back)
+        self.assertIn('else:\n                action = "home"', back)
+
 
     def test_series_status_actions_keep_their_review_list_as_back_target(self):
         callbacks = next(n for n in self.tree.body

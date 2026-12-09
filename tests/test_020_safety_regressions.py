@@ -231,5 +231,25 @@ class AdminAndReceipt020Tests(unittest.TestCase):
         self.assertNotIn("status IN ('pending','failed','unknown')", retry_body)
 
 
+
+class AdminDeliveryUiRegressionTests(unittest.TestCase):
+    def test_admin_section_edit_uses_inline_keyboard(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        start = source.index('if action.startswith("admin_section_page_"):')
+        end = source.index('if action.startswith(("admin_role_"', start)
+        body = source[start:end]
+        self.assertIn("reply_markup=TelegramInlineKeyboardMarkup(rows)", body)
+        self.assertNotIn("reply_markup=InlineKeyboardMarkup(rows)", body)
+
+    def test_delivery_review_queue_includes_unknown_episode_sends_and_manual_retry(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        start = source.index("async def show_failed_deliveries(")
+        end = source.index("\\n\\nasync def retry_all_failed(", start)
+        body = source[start:end]
+        self.assertIn("d.status IN ('failed','pending','unknown')", body)
+        self.assertIn('status in ("unknown", "failed")', body)
+        self.assertIn('callback_data=f"retry_unknown_episode_', body)
+
+
 if __name__ == "__main__":
     unittest.main()

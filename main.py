@@ -2595,7 +2595,7 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
                     context, user_id, product, published
                 )
                 sent += result == "sent"
-                failed += result == "failed"
+                failed += result in ("failed", "unknown")
             continue
         # Raw period and grace ledgers must not bypass a review that blocks VIP access.
         if vip_migration_access_blocked(user_id):

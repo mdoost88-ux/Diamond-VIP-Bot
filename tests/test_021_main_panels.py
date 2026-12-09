@@ -72,6 +72,8 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('get_file(p["file_id"])', product)
         self.assertIn('download_to_memory(out=video_buffer)', product)
         self.assertIn('InputFile(video_buffer, filename=filename)', product)
+        self.assertIn('document_fallback_sent = True', product)
+        self.assertIn('if document_fallback_sent:', product)
         self.assertIn('if has_purchase_access(uid, parent) or has_vip_access(uid, parent):', product)
         self.assertIn('send_episode_delivery_round(', product)
         self.assertIn('not is_admin(uid) and not (has_purchase_access(uid, parent)', self.source)

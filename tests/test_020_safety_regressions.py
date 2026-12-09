@@ -24,6 +24,8 @@ def load_functions(db, *names, extra=None):
         "now": lambda: NOW,
         "stamp": lambda value=None: (value or NOW).isoformat(),
         "timedelta": timedelta,
+        "ContextTypes": type("ContextTypes", (), {"DEFAULT_TYPE": object}),
+        "log": type("TestLogger", (), {"info": staticmethod(lambda *args, **kwargs: None)})(),
     }
     namespace.update(extra or {})
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(SOURCE), "exec"), namespace)

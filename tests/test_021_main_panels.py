@@ -145,8 +145,9 @@ class MainPanelNavigationTests(unittest.TestCase):
         callbacks = next(n for n in self.tree.body
                          if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
         body = ast.get_source_segment(self.source, callbacks)
-        self.assertIn('is_admin_section_pagination = action.startswith("admin_section_page_")', body)
-        self.assertIn('and not is_admin_section_pagination', body)
+        self.assertIn('pagination_prefixes = (', body)
+        self.assertIn('is_pagination = action.startswith(pagination_prefixes)', body)
+        self.assertIn('and not is_pagination', body)
         self.assertNotIn('history_stack.append("admin")', body)
         self.assertIn('context.user_data["current_page"] = f"admin_sec_{section}"', body)
         self.assertIn('if history_stack:', body)

@@ -940,8 +940,9 @@ def main_keyboard(admin=False):
 def home_menu_button_rows(admin=False):
     """Root destinations kept available on root screens without Back/Home controls."""
     rows = [
-        [InlineKeyboardButton("📺 سریال‌ها", callback_data="series")],
-        [InlineKeyboardButton("👑 اشتراک VIP", callback_data="vip"),
+        [InlineKeyboardButton("🛒 خرید تکی سریال", callback_data="series")],
+        [InlineKeyboardButton("👁 مشاهده سریال‌ها", callback_data="view_series")],
+        [InlineKeyboardButton("💎 خرید اشتراک VIP", callback_data="vip"),
          InlineKeyboardButton("📅 اشتراک من", callback_data="my_subscription")],
         [InlineKeyboardButton("🧾 گزارش خرید تکی سریال", callback_data="history")],
         [InlineKeyboardButton("💎 گزارش اشتراک VIP", callback_data="vip_history")],
@@ -1331,10 +1332,10 @@ async def show_catalog(query, category, parent_id=None, page=0):
             "SELECT id,name FROM products WHERE category='series' AND active=1 "
             "AND (deleted_at IS NULL OR deleted_at='') ORDER BY name COLLATE NOCASE"
         ).fetchall()
-        title = "👁 مشاهده سریال‌ها\\n\\nبرای مشاهده قسمت‌ها، نام سریال را انتخاب کنید:"
+        title = "👁 مشاهده سریال‌ها\n\nبرای مشاهده قسمت‌ها، نام سریال را انتخاب کنید:"
         buttons = [[InlineKeyboardButton(str(row["name"]), callback_data=f"viewseries_{int(row['id'])}")] for row in rows]
         if not rows:
-            title = "👁 مشاهده سریال‌ها\\n\\nفعلاً سریالی در آرشیو ثبت نشده است."
+            title = "👁 مشاهده سریال‌ها\n\nفعلاً سریالی در آرشیو ثبت نشده است."
         buttons.append([InlineKeyboardButton("↩️ بازگشت به پنل کاربران", callback_data="user_panel")])
         await query.edit_message_text(title, reply_markup=TelegramInlineKeyboardMarkup(buttons))
         return

@@ -4566,16 +4566,12 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if current_page and current_page != "episode_renumber_menu":
                 history_stack.append(current_page)
         context.user_data["current_page"] = "episode_renumber_menu"
-    elif action == "add_episode" and is_admin(uid):
-        # Add Episode is a workflow opened from the Admin panel. Anchor its
-        # Back destination to Admin even for users carrying stale session state.
-        history_stack = context.user_data.setdefault("nav_history", [])
-        if context.user_data.get("current_page") != "add_episode":
-            history_stack.append("admin")
-        context.user_data["current_page"] = "add_episode"
     else:
         current_page = context.user_data.get("current_page", "home")
-        if (action in nav_actions or action.startswith(nav_prefixes)) and action != current_page:
+        # Pagination stays inside the same menu heading; it must not add a
+        # fake history level or make Back reopen the previous numbered page.
+        is_admin_section_pagination = action.startswith("admin_section_page_")
+        if (action in nav_actions or action.startswith(nav_prefixes)) and action != current_page and not is_admin_section_pagination:
             history_stack = context.user_data.setdefault("nav_history", [])
             if current_page:
                 history_stack.append(current_page)
@@ -4725,9 +4721,9 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if section not in sections:
             await q.answer("بخش نامعتبر است.", show_alert=True)
             return
-        # Each admin section is a child of the Admin root. Keep Back pointed
-        # to that root even when the section is opened from an older inline page.
-        context.user_data["nav_history"] = ["home", "admin"]
+        # The section title is a real navigation level. Its parent is
+        # whichever page opened the section (normally the Admin dashboard).
+        # Page-number changes remain within this same section title.
         context.user_data["current_page"] = f"admin_section_{section}"
         title, entries = sections[section]
         allowed_entries = [(label, dest) for label, dest in entries if admin_can_callback(uid, dest)]

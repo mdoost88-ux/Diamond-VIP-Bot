@@ -4486,7 +4486,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "series_status_review", "teaser_series", "episode_renumber_menu", "add_series_new",
         "archive_search_results",
         "catalog_report", "reports", "delivery_report_purchase", "delivery_report_vip", "customers", "customer_lookup", "orders", "receipt_archive", "dashboard",
-        "prices", "product_prices", "failed_deliveries", "add_series", "admin_restore_prompt",
+        "prices", "product_prices", "failed_deliveries", "add_series", "admin_backup", "admin_restore_prompt",
         "add_episode", "manualsub", "finish_price_selection",
         "receipt_filter_customer", "receipt_filter_dates", "receipt_filter_amount", "receipt_filter_status",
     }
@@ -4535,6 +4535,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             back_anchor_prefixes = ("episodes_", "view_series", "series")
         elif current_page.startswith("plan_"):
             back_anchor_prefixes = ("vip", "vip_catalog")
+        elif current_page in ("admin_backup", "admin_restore_prompt"):
+            back_anchor_prefixes = ("admin_sec_maintenance",)
         back_anchor = next(
             (entry for entry in reversed(history_stack)
              if any(entry == prefix or entry.startswith(prefix) for prefix in back_anchor_prefixes)),
@@ -4561,7 +4563,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 ("manage_subscriptions", ("sub_suspend_", "sub_resume_")),
                 ("teaser_series", ("teaser_build_",)),
                 ("archive_search", ("archive_search_results",)),
-                ("admin_sec_maintenance", ("admin_restore_prompt",)),
+                ("admin_sec_maintenance", ("admin_backup", "admin_restore_prompt")),
             )
             inferred_heading = next(
                 (heading for heading, prefixes in admin_heading_routes

@@ -82,6 +82,8 @@ class MainPanelNavigationTests(unittest.TestCase):
             self.assertIn(label, body)
         self.assertIn('"👁 مشاهده سریال‌ها": "view_series"', self.source)
         self.assertIn('"🔢 انتخاب سریال‌های VIP": "vip_catalog"', self.source)
+        self.assertIn('if admin:', body)
+        self.assertIn('rows.append([KeyboardButton("⚙️ پنل مدیریت")])', body)
 
     def test_read_only_series_viewer_is_present_and_separate(self):
         node = next(n for n in self.tree.body

@@ -5247,7 +5247,6 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 ("➕ افزودن سریال", "add_series"),
                 ("➕ افزودن قسمت", "add_episode"),
                 ("🗂 مدیریت سریال‌ها", "manage_products"),
-                ("🗃 آرشیو سریال‌ها", "archive_series"),
                 ("🔢 شماره‌گذاری قسمت", "episode_renumber_menu"),
             ]),
             "delivery": ("📨 کنترل ارسال", [

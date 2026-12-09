@@ -179,30 +179,37 @@ class PermanentPurchaseEpisodeNotificationTests(unittest.IsolatedAsyncioTestCase
             if isinstance(item, ast.AsyncFunctionDef)
             and item.name == "notify_purchased_series_episode"
         )
+        async def send_stored_media(bot, user_id, episode, caption, reply_markup=None):
+            return await sender(bot, user_id, episode, caption, reply_markup)
         namespace = {
             "db": self.db,
             "stamp": lambda: "2026-12-08T12:00:00+00:00",
-            "send_secure_access_link": sender,
+            "send_stored_media": send_stored_media,
+            "log_delivery_message": lambda user_id, product_id, message: None,
+            "record_delivery_attempt": lambda *args, **kwargs: None,
             "log_content_delivery": lambda user_id, product_id, access_type, event_type: self.db.execute(
                 "INSERT INTO content_delivery_logs VALUES(?,?,?,?,?)",
                 (user_id, product_id, access_type, event_type, "2026-12-08T12:00:00+00:00")
             ),
             "log": type("Logger", (), {"exception": staticmethod(lambda *a, **k: None)})(),
             "_episode_display_number": lambda episode: episode["episode_number"],
+            "InlineKeyboardButton": lambda text, callback_data=None: (text, callback_data),
+            "InlineKeyboardMarkup": lambda rows: rows,
         }
         exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), namespace)
         return namespace["notify_purchased_series_episode"]
 
-    async def test_sends_fresh_purchase_link_and_deduplicates_success(self):
+    async def test_sends_episode_media_with_receipt_button_and_deduplicates_success(self):
         sent = []
 
-        async def sender(bot, user_id, series, caption, access_type):
-            sent.append((user_id, series["id"], caption, access_type))
+        async def sender(bot, user_id, episode, caption, reply_markup):
+            sent.append((user_id, episode["id"], caption, reply_markup))
+            return type("Message", (), {"message_id": 9001})()
 
         notify = self.load_notifier(sender)
         context = type("Context", (), {"bot": object()})()
         series = {"id": 50, "name": "Test Series"}
-        episode = {"id": 501, "episode_number": 7, "name": "Episode 7"}
+        episode = {"id": 501, "episode_number": 7, "name": "Episode 7", "file_id": "file-501"}
 
         first = await notify(context, 7, series, episode)
         second = await notify(context, 7, series, episode)
@@ -210,45 +217,27 @@ class PermanentPurchaseEpisodeNotificationTests(unittest.IsolatedAsyncioTestCase
         self.assertEqual(first, "sent")
         self.assertEqual(second, "skipped")
         self.assertEqual(len(sent), 1)
-        self.assertEqual(sent[0][0:2], (7, 50))
-        self.assertEqual(sent[0][3], "purchase")
+        self.assertEqual(sent[0][0:2], (7, 501))
         self.assertIn("Episode 7", sent[0][2])
+        self.assertIn("delivery_ack_501", str(sent[0][3]))
         status = self.db.execute(
             "SELECT status FROM vip_episode_deliveries WHERE user_id=7 AND episode_id=501"
         ).fetchone()["status"]
         self.assertEqual(status, "sent")
 
-    async def test_existing_upload_notice_prevents_duplicate_deep_link(self):
-        self.db.execute(
-            "INSERT INTO content_delivery_logs VALUES(7,503,'purchase','new_episode_notice','2026-12-08T12:00:00+00:00')"
-        )
-        self.db.commit()
-        sent = []
-
-        async def sender(*args):
-            sent.append(args)
-
-        notify = self.load_notifier(sender)
-        context = type("Context", (), {"bot": object()})()
-        result = await notify(
-            context, 7, {"id": 50, "name": "Test Series"},
-            {"id": 503, "episode_number": 9, "name": "Episode 9"}
-        )
-        self.assertEqual(result, "skipped")
-        self.assertEqual(sent, [])
-
-    async def test_failed_notification_can_be_retried(self):
+    async def test_failed_media_delivery_can_be_retried(self):
         attempts = []
 
-        async def sender(bot, user_id, series, caption, access_type):
-            attempts.append(access_type)
+        async def sender(bot, user_id, episode, caption, reply_markup):
+            attempts.append(episode["id"])
             if len(attempts) == 1:
                 raise RuntimeError("temporary Telegram failure")
+            return type("Message", (), {"message_id": 9002})()
 
         notify = self.load_notifier(sender)
         context = type("Context", (), {"bot": object()})()
         series = {"id": 50, "name": "Test Series"}
-        episode = {"id": 502, "episode_number": 8, "name": "Episode 8"}
+        episode = {"id": 502, "episode_number": 8, "name": "Episode 8", "file_id": "file-502"}
 
         first = await notify(context, 7, series, episode)
         failed_status = self.db.execute(
@@ -259,7 +248,7 @@ class PermanentPurchaseEpisodeNotificationTests(unittest.IsolatedAsyncioTestCase
         self.assertEqual(first, "failed")
         self.assertEqual(failed_status, "failed")
         self.assertEqual(second, "sent")
-        self.assertEqual(attempts, ["purchase", "purchase"])
+        self.assertEqual(attempts, [502, 502])
 
 
 if __name__ == "__main__":

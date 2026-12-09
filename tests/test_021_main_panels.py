@@ -675,5 +675,26 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn("send_message", body)
 
 
+    def test_failed_episode_retry_rejoins_original_delivery_round(self):
+        start = self.source.index("async def send_episode_delivery_round(")
+        end = self.source.index("\n\nasync def finalize_delivery_round(", start)
+        body = self.source[start:end]
+        self.assertIn("existing_round", body)
+        self.assertIn("delivery_round_episodes", body)
+        self.assertIn("r.status IN ('incomplete','sending')", body)
+        self.assertIn("e.status IN ('failed','pending')", body)
+        self.assertIn('access_type = str(existing_round["access_type"])', body)
+
+    def test_permanent_purchase_uses_one_round_for_all_initial_episodes(self):
+        start = self.source.index("async def deliver_purchased_product(")
+        end = self.source.index("\n\nasync def deliver_series_batch(", start)
+        body = self.source[start:end]
+        self.assertIn("create_delivery_round(", body)
+        self.assertIn("set_delivery_round_episode(", body)
+        self.assertIn("await finalize_delivery_round(bot, round_id)", body)
+        self.assertNotIn('callback_data=f"delivery_ack_', body)
+        self.assertIn("status_message.edit_text", body)
+
+
 if __name__ == "__main__":
     unittest.main()

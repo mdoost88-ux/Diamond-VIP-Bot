@@ -92,6 +92,29 @@ class ExplicitSeriesStatusTests(unittest.TestCase):
         self.assertIn("NOT EXISTS (SELECT 1 FROM series_status", sql)
         self.assertIn("series_completion", sql)
 
+
+    def test_vip_selection_accepts_completed_series_shown_in_catalog(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        callbacks = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "callbacks"
+        )
+        body = ast.get_source_segment(source, callbacks)
+        start = body.index('if action.startswith("vip_toggle_") or action.startswith("vip_pick_"):')
+        end = body.index('if action in ("vip_confirm", "vip_cancel"):', start)
+        selection = body[start:end]
+        self.assertEqual(
+            selection.count('get_series_status(series_id) not in ("ongoing", "completed")'),
+            2,
+        )
+        catalog = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "show_vip_series_choices"
+        )
+        catalog_body = ast.get_source_segment(source, catalog)
+        self.assertIn("st.status IN ('ongoing','completed')", catalog_body)
+
 class VipInitialEpisodeDeliveryTests(unittest.TestCase):
     def test_series_entry_sends_already_uploaded_episodes_in_episode_order(self):
         series = {"id": 50, "name": "Test Series", "category": "series"}

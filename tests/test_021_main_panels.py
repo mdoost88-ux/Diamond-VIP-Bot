@@ -50,6 +50,14 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('if admin:', body)
         self.assertIn('rows.append([InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")])', body)
 
+    def test_read_only_catalogue_is_moved_out_of_admin_series_management_section(self):
+        section_start = self.source.index('"series": ("🎬 سریال‌ها و قسمت‌ها"')
+        section_end = self.source.index('"delivery": ("📨 کنترل ارسال"', section_start)
+        section = self.source[section_start:section_end]
+        self.assertNotIn('("🗃 آرشیو سریال‌ها", "archive_series")', section)
+        self.assertIn('callback_data="view_series"', self.source)
+        self.assertIn('callback_data="series"', self.source)
+
     def test_admin_catalog_preview_is_separate_from_customer_delivery(self):
         callbacks = next(n for n in self.tree.body
                          if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")

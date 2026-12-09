@@ -2962,34 +2962,55 @@ async def show_failed_deliveries(update: Update, context: ContextTypes.DEFAULT_T
     if not is_admin(update.effective_user.id):
         return
     rows = db.execute("""SELECT * FROM (
-        SELECT d.user_id,d.product_id AS content_id,d.error,d.retry_count,p.name,'سریال' AS kind,d.created_at
+        SELECT d.user_id,d.product_id AS content_id,d.error,d.retry_count,p.name,
+               'سریال' AS kind,d.status,d.created_at
         FROM vip_deliveries d JOIN products p ON p.id=d.product_id
-        WHERE d.status IN ('failed','pending')
+        WHERE d.status IN ('failed','pending','unknown')
         UNION ALL
-        SELECT d.user_id,d.episode_id AS content_id,d.error,0 AS retry_count,p.name,'قسمت' AS kind,d.created_at
+        SELECT d.user_id,d.episode_id AS content_id,d.error,0 AS retry_count,p.name,
+               'قسمت' AS kind,d.status,d.created_at
         FROM vip_episode_deliveries d JOIN products p ON p.id=d.episode_id
-        WHERE d.status IN ('failed','pending')
-    ) ORDER BY created_at DESC LIMIT 25""").fetchall()
+        WHERE d.status IN ('failed','pending','unknown')
+    ) ORDER BY created_at DESC LIMIT 50""").fetchall()
     attempts = db.execute(
         "SELECT id,user_id,product_id,access_type,error_text FROM delivery_attempts "
-        "WHERE status='failed' ORDER BY attempted_at DESC LIMIT 15"
+        "WHERE status='failed' ORDER BY attempted_at DESC LIMIT 25"
     ).fetchall()
     if not rows and not attempts:
-        await update.callback_query.message.reply_text("ارسال ناموفقی در صف وجود ندارد.")
+        await update.callback_query.message.reply_text("ارسال ناموفق یا نامشخصی برای بررسی وجود ندارد.")
         return
-    lines = ["⚠️ ارسال‌های نیازمند بررسی:"]
+    status_labels = {
+        "failed": "ناموفق",
+        "pending": "در انتظار",
+        "unknown": "نامشخص؛ نیازمند بررسی",
+    }
+    lines = ["⚠️ صف ارسال‌های نیازمند بررسی:"]
+    buttons = []
     for r in rows:
-        lines.append(f"کاربر {r['user_id']} | {r['kind']} {r['name']} | تلاش: {r['retry_count']} | {str(r['error'] or 'در انتظار')[:100]}")
-    buttons = [[InlineKeyboardButton("🔄 تلاش مجدد همه", callback_data="retry_failed")]]
+        status = str(r["status"] or "pending")
+        lines.append(
+            f"کاربر {r['user_id']} | {r['kind']} {r['name']} | "
+            f"وضعیت: {status_labels.get(status, status)} | "
+            f"{str(r['error'] or 'بدون شرح خطا')[:100]}"
+        )
+        if r["kind"] == "قسمت" and status in ("unknown", "failed"):
+            buttons.append([InlineKeyboardButton(
+                f"🔁 ارسال مجدد قسمت برای کاربر {r['user_id']} (#{r['content_id']})",
+                callback_data=f"retry_unknown_episode_{int(r['user_id'])}_{int(r['content_id'])}"
+            )])
     for attempt in attempts:
         product = db.execute("SELECT name FROM products WHERE id=?", (int(attempt["product_id"]),)).fetchone()
         name = product["name"] if product else f"محتوا #{attempt['product_id']}"
-        lines.append(f"❌ تلاش #{attempt['id']} | کاربر {attempt['user_id']} | {name} | {str(attempt['error_text'] or 'خطا')[:80]}")
+        lines.append(
+            f"❌ تلاش #{attempt['id']} | کاربر {attempt['user_id']} | "
+            f"{name} | {str(attempt['error_text'] or 'خطا')[:80]}"
+        )
         buttons.append([InlineKeyboardButton(
             f"🔁 تلاش مجدد #{attempt['id']}", callback_data=f"retry_delivery_attempt_{int(attempt['id'])}"
         )])
     await update.callback_query.message.reply_text(
-        "\n".join(lines), reply_markup=InlineKeyboardMarkup(buttons, navigation=False)
+        "\\n".join(lines),
+        reply_markup=TelegramInlineKeyboardMarkup(buttons) if buttons else None
     )
 
 
@@ -4550,7 +4571,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         rows.append([InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")])
         await q.edit_message_text(
             f"💎 Diamond VIP\\n{title}\\nصفحه {section_page+1} از {total_pages}\\n\\nحداکثر دو گزینه عملیاتی در هر صفحه:",
-            reply_markup=InlineKeyboardMarkup(rows)
+            reply_markup=TelegramInlineKeyboardMarkup(rows)
         )
         return
 

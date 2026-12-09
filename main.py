@@ -4699,8 +4699,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 ("➕ تمدید دستی VIP", "manualsub"),
                 ("🧩 سوابق قدیمی VIP", "vip_migration_review"),
             ]),
-            "finance": ("💰 امور مالی", [
+            "finance": ("💰 امور مالی و قیمت‌گذاری", [
                 ("🧾 آرشیو رسیدها", "receipt_archive"),
+                ("👑 قیمت و مدیریت پلن‌های VIP", "prices"),
+                ("🎬 قیمت‌گذاری سریال‌ها و قسمت‌ها", "product_prices"),
             ]),
             "series": ("🎬 سریال‌ها و قسمت‌ها", [
                 ("➕ افزودن سریال", "add_series"),
@@ -4708,8 +4710,6 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 ("🗂 مدیریت سریال‌ها", "manage_products"),
                 ("🗃 آرشیو سریال‌ها", "archive_series"),
                 ("🔢 شماره‌گذاری قسمت", "episode_renumber_menu"),
-                ("💰 قیمت سریال‌ها", "product_prices"),
-                ("👑 قیمت پلن VIP", "prices"),
             ]),
             "delivery": ("📨 کنترل ارسال", [
                 ("⚠️ صف ارسال‌های ناموفق", "failed_deliveries"),
@@ -4721,13 +4721,11 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 ("📈 داشبورد", "dashboard"),
                 ("📚 گزارش سریال‌ها", "catalog_report"),
             ]),
-            "settings": ("⚙️ تنظیمات", [
-                ("👑 پلن‌های VIP", "prices"),
-                ("🎬 قیمت سریال‌ها", "product_prices"),
-                ("🗃 تنظیمات آرشیو", "archive_series"),
+            "settings": ("⚙️ تنظیمات عمومی ربات", [
+                ("🗃 تنظیمات و مدیریت آرشیو", "archive_series"),
                 ("🛟 پشتیبان‌گیری", "admin_backup"),
                 ("♻️ بازیابی پشتیبان", "admin_restore_prompt"),
-                ("ℹ️ وضعیت تنظیمات", "admin_settings_info"),
+                ("ℹ️ وضعیت تنظیمات عمومی", "admin_settings_info"),
             ]),
         }
         if section not in sections:
@@ -4878,20 +4876,14 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if action == "admin_settings_info":
         if not is_admin(uid):
             return
-        base_row = db.execute("SELECT value FROM settings WHERE key='vip_base_price'").fetchone()
-        series_row = db.execute("SELECT value FROM settings WHERE key='default_series_price'").fetchone()
-        episode_row = db.execute("SELECT value FROM settings WHERE key='default_episode_price'").fetchone()
         lines = [
-            "⚙️ وضعیت تنظیمات قابل مشاهده",
-            f"قیمت پایه VIP: {int(base_row['value']) if base_row else 0:,} تومان",
-            f"قیمت پیش‌فرض سریال: {int(series_row['value']) if series_row else 0:,} تومان",
-            f"قیمت پیش‌فرض قسمت: {int(episode_row['value']) if episode_row else 0:,} تومان",
-            "",
-            "برای تغییر قیمت‌ها از گزینه‌های زیر استفاده کنید. اطلاعات محرمانه و توکن ربات در این صفحه نمایش داده نمی‌شود."
+            "⚙️ وضعیت تنظیمات عمومی ربات",
+            "این بخش برای تنظیمات عمومی، آرشیو و نگهداری ربات است.",
+            "قیمت پلن‌های VIP و تعرفه سریال‌ها در بخش «امور مالی و قیمت‌گذاری» مدیریت می‌شوند.",
+            "اطلاعات محرمانه و توکن ربات در این صفحه نمایش داده نمی‌شود."
         ]
-        await q.edit_message_text("\n".join(lines), reply_markup=InlineKeyboardMarkup([
-            [InlineKeyboardButton("👑 مدیریت پلن‌های VIP", callback_data="prices")],
-            [InlineKeyboardButton("🎬 مدیریت قیمت سریال‌ها", callback_data="product_prices")],
+        await q.edit_message_text("\\n".join(lines), reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("🗃 مدیریت آرشیو", callback_data="archive_series")],
             [InlineKeyboardButton("🔙 بازگشت", callback_data="admin_sec_settings")]
         ]))
         return

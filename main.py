@@ -3135,7 +3135,7 @@ async def show_failed_deliveries(update: Update, context: ContextTypes.DEFAULT_T
         buttons.append([InlineKeyboardButton(
             f"🔁 تلاش مجدد #{attempt['id']}", callback_data=f"retry_delivery_attempt_{int(attempt['id'])}"
         )])
-    buttons.append([InlineKeyboardButton("بازگشت به پنل مدیریت", callback_data="admin")])
+    buttons.append([InlineKeyboardButton("🔙 بازگشت", callback_data="back")])
     await update.callback_query.edit_message_text(
         clean_user_message_text("\n".join(lines)),
         reply_markup=TelegramInlineKeyboardMarkup(buttons)
@@ -3518,7 +3518,7 @@ async def render_pending_orders(message, offset=0, edit=False):
         if nav:
             keyboard.append(nav)
         keyboard.append([InlineKeyboardButton("🗑 حذف همه درخواست‌های بدون رسیدِ بیش از ۲۴ ساعت", callback_data="purge_all_orders_confirm")])
-        keyboard.append([InlineKeyboardButton("🔙 بازگشت به پنل مدیریت", callback_data="admin")])
+        keyboard.append([InlineKeyboardButton("🔙 بازگشت", callback_data="back")])
         text = "".join(lines)
         markup = TelegramInlineKeyboardMarkup(keyboard)
     if edit:

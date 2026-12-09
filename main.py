@@ -821,8 +821,8 @@ def is_admin(user_id):
 
 def admin_can_callback(user_id, action):
     role = admin_role_for(user_id)
-    if action == "admin_roles_info":
-        return role == "owner"
+    if action == "admin_roles_info" or action == "admin_sec_roles" or action.startswith("admin_role_"):
+        return False
     if role == "owner" or role == "full":
         return True
     if action in ("home", "back", "admin", "admin_sec_roles"):
@@ -7246,27 +7246,9 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("سطح دسترسی شما برای این عملیات کافی نیست.")
         return
     if state == "admin_role_user_id":
-        try:
-            target_id = int(text_value.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")))
-            if target_id <= 0 or target_id == int(ADMIN_ID):
-                raise ValueError("شناسه مدیر جدید معتبر نیست.")
-        except Exception:
-            await update.message.reply_text("شناسه عددی معتبر تلگرام را وارد کنید.")
-            return
-        db.execute(
-            "INSERT INTO admin_users(user_id,role,is_active,created_by,created_at,updated_at) "
-            "VALUES(?,'viewer',1,?,?,?) ON CONFLICT(user_id) DO UPDATE SET is_active=1,updated_at=excluded.updated_at",
-            (target_id, int(update.effective_user.id), stamp(), stamp())
-        )
-        db.commit()
-        db.execute("INSERT INTO admin_logs(admin_id,action,details,created) VALUES(?,?,?,?)",
-                   (int(update.effective_user.id), "admin_added", f"user={target_id};role=viewer", stamp()))
-        db.commit()
         context.user_data.pop("admin_state", None)
-        await update.message.reply_text(
-            f"مدیر {target_id} با دسترسی اولیه «مشاهده‌گر» اضافه شد. برای تغییر سطح دسترسی از پنل مدیران استفاده کنید.",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔐 مدیریت مدیران", callback_data="admin_roles_info")]])
-        )
+        await update.message.reply_text("مدیریت نقش‌های مدیران در این نسخه از مسیر عملیاتی حذف شده است.",
+                                        reply_markup=persistent_admin_keyboard("admin"))
         return
     if state in ('receipt_customer','receipt_dates','receipt_amount','receipt_status'):
         f = _receipt_filters(context)

@@ -7100,11 +7100,16 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             try:
                 await deliver_purchased_product(context.bot, order["user_id"], p, "initial")
             except Exception:
-                log.exception("Purchased media delivery failed")
-                db.execute("UPDATE orders SET status='pending' WHERE id=?", (oid,))
-                db.execute("UPDATE payment_receipts SET status='pending' WHERE order_id=?", (oid,))
-                db.commit()
-                await q.message.reply_text("ارسال لینک محتوا ناموفق بود؛ سفارش به حالت انتظار برگشت تا دوباره تلاش شود.")
+                # Payment approval is a financial decision and must never be
+                # rolled back merely because Telegram media delivery failed.
+                # The per-episode ledger retains the failed/unknown delivery
+                # state for a safe retry without changing the approved order.
+                log.exception("Purchased media delivery failed after payment approval")
+                await q.message.reply_text(
+                    "✅ پرداخت و خرید تأیید شد و وضعیت مالی سفارش محفوظ ماند. "
+                    "تحویل محتوا با خطا روبه‌رو شد؛ وضعیت هر قسمت در صف ارسال‌های ناموفق ثبت می‌شود "
+                    "و می‌توان آن را جداگانه پیگیری کرد."
+                )
                 return
         await render_pending_orders(raw_q.message, offset=0, edit=True)
         return

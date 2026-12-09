@@ -146,19 +146,19 @@ class DeliveryLedger020Tests(unittest.TestCase):
 
 
 class AdminAndReceipt020Tests(unittest.TestCase):
-    def test_role_management_is_hidden_but_owner_keeps_full_access(self):
+    def test_role_management_is_hidden_and_only_configured_owner_keeps_access(self):
         tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
         node = next(
             item for item in tree.body
             if isinstance(item, ast.FunctionDef) and item.name == "admin_can_callback"
         )
-        for role in ("owner", "full", "support", "finance", "content", "viewer"):
-            ns = {"admin_role_for": lambda _uid, role=role: role}
-            exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), ns)
-            expected = role == "owner"
-            self.assertEqual(ns["admin_can_callback"](1, "admin_sec_roles"), expected, role)
-            self.assertEqual(ns["admin_can_callback"](1, "admin_roles_info"), expected, role)
-            self.assertEqual(ns["admin_can_callback"](1, "admin_role_grant_99"), expected, role)
+        ns = {"ADMIN_ID": 1}
+        exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), ns)
+        allowed = ns["admin_can_callback"]
+        for action in ("admin_sec_roles", "admin_roles_info", "admin_role_grant_99"):
+            self.assertTrue(allowed(1, action), action)
+            self.assertFalse(allowed(2, action), action)
+            self.assertFalse(allowed(None, action), action)
 
     def test_admin_sections_are_paginated_two_actions_at_a_time_and_merged_customers(self):
         source = SOURCE.read_text(encoding="utf-8")

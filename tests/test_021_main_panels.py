@@ -109,6 +109,7 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertNotIn('admin_sec_settings', admin_body)
         self.assertNotIn('"settings":', self.source)
         self.assertNotIn('admin_settings_info', self.source)
+        self.assertNotIn('admin_sec_settings', self.source)
         self.assertIn('"maintenance": ("🛟 پشتیبان‌گیری و نگهداری"', self.source)
         self.assertIn('("🛟 ایجاد نسخه پشتیبان", "admin_backup")', self.source)
         self.assertIn('("♻️ بازیابی نسخه پشتیبان", "admin_restore_prompt")', self.source)

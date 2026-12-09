@@ -8043,11 +8043,16 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         customer_count = int(db.execute(
             "SELECT COUNT(DISTINCT user_id) FROM delivery_attempts WHERE access_type=?", (access_type,)
         ).fetchone()[0])
-        confirmed_count = int(db.execute(
+        legacy_confirmed_count = int(db.execute(
             "SELECT COUNT(*) FROM delivery_acknowledgements a WHERE EXISTS ("
             "SELECT 1 FROM delivery_attempts d WHERE d.user_id=a.user_id "
             "AND d.product_id=a.product_id AND d.access_type=?)", (access_type,)
         ).fetchone()[0])
+        round_confirmed_count = int(db.execute(
+            "SELECT COUNT(*) FROM delivery_rounds WHERE access_type=? AND status='acknowledged'",
+            (access_type,)
+        ).fetchone()[0])
+        confirmed_count = legacy_confirmed_count + round_confirmed_count
         delivery_status_labels = {"sent": "ارسال موفق", "confirmed": "ارسال تأییدشده", "failed": "ناموفق", "pending": "در انتظار", "sending": "در حال ارسال", "unknown": "نامشخص"}
         status_text = "\n".join(
             f"• {delivery_status_labels.get(row['status'], row['status'])}: {row['total']}"

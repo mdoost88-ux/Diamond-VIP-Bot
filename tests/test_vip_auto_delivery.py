@@ -254,7 +254,7 @@ class PermanentPurchaseEpisodeNotificationTests(unittest.IsolatedAsyncioTestCase
         source = SOURCE.read_text(encoding="utf-8")
         import re
         matches = re.findall(
-            r'reply_markup=(\\w+)\\(\\[\\[InlineKeyboardButton\\(\\s*"✅ دریافت کردم",\\s*callback_data=f"delivery_ack_',
+            r'reply_markup=(\w+)\(\[\[InlineKeyboardButton\(\s*"✅ دریافت کردم",\s*callback_data=f"delivery_ack_',
             source
         )
         self.assertGreaterEqual(len(matches), 7)

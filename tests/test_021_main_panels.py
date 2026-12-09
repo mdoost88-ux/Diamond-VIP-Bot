@@ -38,8 +38,9 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('callback_data="history"', body)
         self.assertIn("خرید تکی سریال", body)
         self.assertIn("خرید اشتراک VIP", body)
-        self.assertIn("if admin:", body)
-        self.assertIn('callback_data="admin"', body)
+        self.assertNotIn("if admin:", body)
+        self.assertNotIn('callback_data="admin"', body)
+        self.assertNotIn('callback_data="home"', body)
 
     def test_admin_user_panel_reuses_customer_menu_and_adds_owner_panel(self):
         node = next(n for n in self.tree.body
@@ -47,8 +48,8 @@ class MainPanelNavigationTests(unittest.TestCase):
         body = ast.get_source_segment(self.source, node)
         for route in ("series", "view_series", "vip", "vip_catalog", "history", "my_subscription"):
             self.assertIn(f'callback_data="{route}"', body)
-        self.assertIn('if admin:', body)
-        self.assertIn('rows.append([InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")])', body)
+        self.assertNotIn('callback_data="admin"', body)
+        self.assertNotIn('callback_data="home"', body)
 
     def test_read_only_catalogue_is_moved_out_of_admin_series_management_section(self):
         section_start = self.source.index('"series": ("🎬 سریال‌ها و قسمت‌ها"')
@@ -88,7 +89,9 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('"👁 مشاهده سریال‌ها": "view_series"', self.source)
         self.assertIn('"🔢 انتخاب سریال‌های VIP": "vip_catalog"', self.source)
         self.assertIn('if admin:', body)
-        self.assertIn('rows.append([KeyboardButton("⚙️ پنل مدیریت")])', body)
+        self.assertIn('footer.append(KeyboardButton("⚙️ پنل مدیریت"))', body)
+        self.assertIn('footer.append(KeyboardButton("🔙 بازگشت"))', body)
+        self.assertIn('rows.append(footer)', body)
 
     def test_read_only_series_viewer_is_present_and_separate(self):
         node = next(n for n in self.tree.body
@@ -292,7 +295,8 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('callback_data="admin_sec_reports"', body)
         self.assertIn('callback_data="admin_sec_buyer_requests"', body)
         self.assertIn('callback_data="admin_sec_settings"', body)
-        self.assertEqual(body.count("InlineKeyboardButton("), 8)
+        self.assertEqual(body.count("InlineKeyboardButton("), 7)
+        self.assertNotIn('callback_data="home"', body)
         self.assertNotIn("مدیریت مشتریان", body)
         self.assertNotIn("گزارش‌های مدیریتی", body)
 
@@ -361,7 +365,6 @@ class MainPanelNavigationTests(unittest.TestCase):
                          if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
         body = ast.get_source_segment(self.source, callbacks)
         self.assertIn('"receipt_delete_", "retry_delivery_attempt_"', body)
-        self.assertIn('elif current_page.startswith("delete_"):', body)
         self.assertIn('elif current_page.startswith("retry_delivery_attempt_"):', body)
         self.assertIn('elif current_page.startswith("receipt_delete_"):', body)
         self.assertIn('"manage_delete", "receipt_archive"', body)
@@ -397,14 +400,15 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('else:\n                action = "home"', back)
 
 
-    def test_series_status_actions_keep_their_review_list_as_back_target(self):
+    def test_series_status_detail_pages_are_recorded_for_single_step_back(self):
         callbacks = next(n for n in self.tree.body
                          if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
         body = ast.get_source_segment(self.source, callbacks)
-        start = body.index('elif current_page.startswith(("archive_open_"')
-        end = body.index('elif current_page.startswith(("vip_edit_"', start)
-        archive_back = body[start:end]
-        self.assertIn('"series_upload_review", "series_status_review"', archive_back)
+        self.assertIn('"archive_"', body)
+        self.assertIn('"series_finish_"', body)
+        self.assertIn('"series_reopen_"', body)
+        self.assertIn('if (action in nav_actions or action.startswith(nav_prefixes)', body)
+        self.assertIn('history_stack.append(current_page)', body)
 
     def test_back_fallback_infers_workflow_heading_before_admin_section(self):
         callbacks = next(n for n in self.tree.body
@@ -472,8 +476,8 @@ class MainPanelNavigationTests(unittest.TestCase):
                          if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
         body = ast.get_source_segment(self.source, callbacks)
         self.assertIn('"admin_backup", "admin_restore_prompt"', body)
-        self.assertIn('elif current_page in ("admin_backup", "admin_restore_prompt"):', body)
-        self.assertIn('("admin_backup", "admin_restore")', body)
+        self.assertIn('("admin_sec_maintenance", ("admin_backup", "admin_restore_prompt"))', body)
+        self.assertIn('if is_admin(uid) and inferred_heading:', body)
         self.assertIn('if is_admin(uid) and inferred_parent:', body)
 
     def test_restore_cancel_returns_to_maintenance_and_cleans_staging(self):

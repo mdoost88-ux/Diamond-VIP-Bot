@@ -834,11 +834,11 @@ def admin_can_callback(user_id, action):
                           "admin_sec_delivery") or action.startswith(("customer_", "retry_delivery_attempt_", "resend_"))
     if role == "finance":
         return action in ("orders", "receipt_archive", "reports", "dashboard", "manage_subscriptions", "manualsub",
-                          "admin_sec_buyers", "admin_sec_finance", "admin_sec_reports") or action.startswith(
-                              ("receipt_", "approve_", "reject_", "order_"))
+                          "prices", "admin_sec_buyers", "admin_sec_finance", "admin_sec_reports") or action.startswith(
+                              ("receipt_", "approve_", "reject_", "order_", "vip_setprice_", "vip_plan_toggle_"))
     if role == "content":
         return action in ("archive_series", "manage_products", "manage_inactive", "manage_delete",
-                          "add_series", "add_episode", "product_prices", "prices", "admin_sec_series",
+                          "add_series", "add_episode", "product_prices", "admin_sec_series",
                           "admin_sec_settings", "admin_settings_info") or action.startswith(
                               ("archive_", "episode_", "series_", "deactivate_", "activate_", "delete_"))
     return False

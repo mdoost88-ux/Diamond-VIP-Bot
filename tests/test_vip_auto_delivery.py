@@ -316,15 +316,18 @@ class PermanentPurchaseEpisodeNotificationTests(unittest.IsolatedAsyncioTestCase
         self.assertEqual(status, "unknown")
         self.assertEqual(attempts, [503])
 
-    def test_episode_acknowledgements_use_message_attached_inline_keyboards(self):
+    def test_delivery_round_acknowledgement_uses_one_button_on_the_final_media(self):
         source = SOURCE.read_text(encoding="utf-8")
         import re
-        matches = re.findall(
-            r'reply_markup=(\w+)\(\[\[InlineKeyboardButton\(\s*"✅ دریافت کردم",\s*callback_data=f"delivery_ack_',
+        legacy_buttons = re.findall(
+            r'reply_markup=(\\w+)\\(\\[\\[InlineKeyboardButton\\(\\s*"✅ دریافت کردم",\\s*callback_data=f"delivery_ack_',
             source
         )
-        self.assertGreaterEqual(len(matches), 7)
-        self.assertTrue(all(name == "TelegramInlineKeyboardMarkup" for name in matches))
+        self.assertEqual([], legacy_buttons)
+        self.assertIn('callback_data=f"delivery_round_ack_{int(round_id)}"', source)
+        self.assertIn("await bot.edit_message_reply_markup(", source)
+        self.assertIn("last_customer_message_id", source)
+        self.assertIn("await refresh_delivery_round_admin_report", source)
 
 
 

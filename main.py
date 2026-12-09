@@ -916,7 +916,8 @@ def main_keyboard(admin=False):
         [InlineKeyboardButton("📺 سریال‌ها", callback_data="series")],
         [InlineKeyboardButton("👑 اشتراک VIP", callback_data="vip")],
         [InlineKeyboardButton("📅 اشتراک من", callback_data="my_subscription")],
-        [InlineKeyboardButton("🧾 سوابق خرید", callback_data="history")]
+        [InlineKeyboardButton("🧾 گزارش خرید تکی سریال", callback_data="history")],
+        [InlineKeyboardButton("💎 گزارش اشتراک VIP", callback_data="vip_history")],
     ]
     if admin:
         rows.append([InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")])
@@ -929,7 +930,8 @@ def home_menu_button_rows(admin=False):
         [InlineKeyboardButton("📺 سریال‌ها", callback_data="series")],
         [InlineKeyboardButton("👑 اشتراک VIP", callback_data="vip"),
          InlineKeyboardButton("📅 اشتراک من", callback_data="my_subscription")],
-        [InlineKeyboardButton("🧾 سوابق خرید", callback_data="history")],
+        [InlineKeyboardButton("🧾 گزارش خرید تکی سریال", callback_data="history")],
+        [InlineKeyboardButton("💎 گزارش اشتراک VIP", callback_data="vip_history")],
     ]
     if admin:
         rows.append([InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")])
@@ -937,11 +939,12 @@ def home_menu_button_rows(admin=False):
 
 
 def persistent_home_keyboard(admin=False):
-    """Initial/home keyboard: no redundant Home or Back button."""
+    """Initial/home keyboard with separate single-purchase and VIP reports."""
     rows = [
         [KeyboardButton("📺 سریال‌ها")],
         [KeyboardButton("👑 اشتراک VIP"), KeyboardButton("📅 اشتراک من")],
-        [KeyboardButton("🧾 سوابق خرید")],
+        [KeyboardButton("🧾 گزارش خرید تکی سریال")],
+        [KeyboardButton("💎 گزارش اشتراک VIP")],
     ]
     if admin:
         rows.append([KeyboardButton("⚙️ پنل مدیریت")])
@@ -956,7 +959,8 @@ def persistent_main_keyboard(admin=False):
     rows = [
         [KeyboardButton("📺 سریال‌ها")],
         [KeyboardButton("👑 اشتراک VIP"), KeyboardButton("📅 اشتراک من")],
-        [KeyboardButton("🧾 سوابق خرید")],
+        [KeyboardButton("🧾 گزارش خرید تکی سریال")],
+        [KeyboardButton("💎 گزارش اشتراک VIP")],
         [KeyboardButton("🔙 بازگشت"), KeyboardButton("🏠 منوی اصلی")],
     ]
     if admin:
@@ -1009,7 +1013,7 @@ def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "🔙 بازگشت": "back",
         "📺 سریال‌ها": "series",
         "👑 اشتراک VIP": "vip", "📅 اشتراک من": "my_subscription",
-        "🧾 سوابق خرید": "history", "🏠 منوی اصلی": "home", "🔙 بازگشت": "back",
+        "🧾 گزارش خرید تکی سریال": "history", "🧾 سوابق خرید": "history", "🏠 منوی اصلی": "home", "🔙 بازگشت": "back",
         "⚙️ پنل مدیریت": "admin",
     }
     admin_routes = {

@@ -190,6 +190,8 @@ class AdminCorrectionWiringTests(unittest.TestCase):
     def test_customer_history_is_paginated_across_ledgers(self):
         self.assertIn("async def render_customer_history", self.source)
         self.assertIn("LIMIT ? OFFSET ?", self.source)
+        self.assertIn("history_page_", self.source)
+        self.assertIn("vip_history_page_", self.source)
         for table in ("orders", "payment_receipts", "vip_subscription_periods",
                       "vip_period_selections", "delivery_attempts", "delivery_acknowledgements"):
             self.assertIn(table, self.source)

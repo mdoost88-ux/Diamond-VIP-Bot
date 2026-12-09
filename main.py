@@ -3247,13 +3247,19 @@ def _save_pending_episode(parent_id, file_id, file_type, file_unique_id, file_na
     startup migration, while _episode_display_number renders negative values
     as unnumbered. The original Telegram file metadata is retained unchanged.
     """
-    duplicate = db.execute(
-        "SELECT id,episode_number,name FROM products WHERE parent_id=? AND category='episode' "
-        "AND deleted_at IS NULL AND ((? IS NOT NULL AND file_unique_id=?) OR file_id=?) ORDER BY id LIMIT 1",
-        (parent_id, file_unique_id, file_unique_id, file_id),
-    ).fetchone()
+    wanted_name = _normalize_episode_filename(file_name)
+    existing_rows = db.execute(
+        "SELECT id,file_id,file_unique_id,file_name,name FROM products "
+        "WHERE parent_id=? AND category='episode' AND deleted_at IS NULL ORDER BY id",
+        (int(parent_id),)
+    ).fetchall()
+    duplicate = next((row for row in existing_rows if
+        (file_unique_id and row["file_unique_id"] == file_unique_id) or
+        (file_id and row["file_id"] == file_id) or
+        (wanted_name and _normalize_episode_filename(row["file_name"] or row["name"]) == wanted_name)
+    ), None)
     if duplicate:
-        return int(duplicate['id']), False
+        return int(duplicate["id"]), False
     cur = db.execute(
         "INSERT INTO products(name,category,price,file_id,file_type,parent_id,active,published_at,source_chat_id,source_message_id,episode_number,file_unique_id,file_name) "
         "VALUES(?,?,?,?,?,?,0,NULL,?,?,?,?,?)",
@@ -3270,7 +3276,7 @@ def _normalize_episode_filename(value):
     return " ".join(name.split())
 
 
-def _find_episode_duplicate(parent_id, file_id=None, file_unique_id=None, file_name=None):
+def _find_episode_duplicate(parent_id, file_id=None, file_unique_id=None, file_name=None, exclude_session_id=None):
     """Find the same upload anywhere in this series, including pending rows and batch queues."""
     products = db.execute(
         "SELECT id,episode_number,name,file_name,active,file_id,file_unique_id "
@@ -3286,8 +3292,9 @@ def _find_episode_duplicate(parent_id, file_id=None, file_unique_id=None, file_n
     queued = db.execute(
         "SELECT i.file_id,i.file_unique_id,i.file_name,i.source_chat_id,i.source_message_id "
         "FROM episode_batch_items i JOIN episode_batch_sessions s ON s.id=i.session_id "
-        "WHERE s.parent_id=? AND s.status='collecting' ORDER BY i.id",
-        (int(parent_id),),
+        "WHERE s.parent_id=? AND s.status='collecting' AND (? IS NULL OR s.id<>?) ORDER BY i.id",
+        (int(parent_id), int(exclude_session_id) if exclude_session_id is not None else None,
+         int(exclude_session_id) if exclude_session_id is not None else None),
     ).fetchall()
     for row in queued:
         if ((file_unique_id and row["file_unique_id"] == file_unique_id)
@@ -3408,12 +3415,16 @@ async def _finish_episode_batch_job(context: ContextTypes.DEFAULT_TYPE, user_id=
     combined = []
     seen_batch_file_ids = set()
     seen_batch_unique_ids = set()
+    seen_batch_names = set()
     for row in existing:
         combined.append({"kind": "existing", "id": int(row["id"]),
                          "old_number": _episode_display_number(row),
                          "old_name": row["name"], "old_file_name": row["file_name"]})
     for index, item in enumerate(uploaded):
-        if (item.get("file_unique_id") and item["file_unique_id"] in seen_batch_unique_ids) or item["file_id"] in seen_batch_file_ids:
+        normalized_name = _normalize_episode_filename(item.get("file_name"))
+        if ((item.get("file_unique_id") and item["file_unique_id"] in seen_batch_unique_ids)
+                or item["file_id"] in seen_batch_file_ids
+                or (normalized_name and normalized_name in seen_batch_names)):
             combined.append({"kind": "duplicate", "batch_index": index, "file_id": item["file_id"],
                              "existing_id": None, "existing_number": 0,
                              "existing_name": "تکراری در همین گروه", "source_chat_id": item["source_chat_id"],
@@ -3422,10 +3433,12 @@ async def _finish_episode_batch_job(context: ContextTypes.DEFAULT_TYPE, user_id=
         seen_batch_file_ids.add(item["file_id"])
         if item.get("file_unique_id"):
             seen_batch_unique_ids.add(item["file_unique_id"])
-        duplicate = db.execute(
-            "SELECT id,episode_number,name FROM products WHERE parent_id=? AND category='episode' AND deleted_at IS NULL AND ((? IS NOT NULL AND file_unique_id=?) OR file_id=?) ORDER BY id LIMIT 1",
-            (parent_id, item.get("file_unique_id"), item.get("file_unique_id"), item["file_id"]),
-        ).fetchone()
+        if normalized_name:
+            seen_batch_names.add(normalized_name)
+        duplicate = _find_episode_duplicate(
+            parent_id, item.get("file_id"), item.get("file_unique_id"),
+            item.get("file_name"), exclude_session_id=collecting.get("session_id")
+        )
         if duplicate:
             combined.append({"kind": "duplicate", "batch_index": index, "file_id": item["file_id"],
                              "existing_id": int(duplicate["id"]), "existing_number": int(duplicate["episode_number"] or 0),

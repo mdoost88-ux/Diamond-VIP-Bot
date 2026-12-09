@@ -1033,7 +1033,7 @@ def persistent_admin_keyboard(section="admin"):
         rows = [
             [KeyboardButton("👥 مشتریان"), KeyboardButton("💰 امور مالی")],
             [KeyboardButton("🎬 آرشیو سریال‌ها"), KeyboardButton("📨 کنترل ارسال")],
-            [KeyboardButton("📊 گزارش‌ها"), KeyboardButton("⚙️ تنظیمات")],
+            [KeyboardButton("📊 گزارش‌ها")],
             [KeyboardButton("🔙 بازگشت"), KeyboardButton("🏠 منوی اصلی")],
         ]
     rows = _dedupe_navigation_rows(rows)

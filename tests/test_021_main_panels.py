@@ -343,5 +343,22 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn("نام کامل یا بخشی از نام سریال یا قسمت را بنویسید", self.source)
 
 
+    def test_plain_message_text_removes_decorative_symbols_and_keeps_content(self):
+        node = next(n for n in self.tree.body
+                    if isinstance(n, ast.FunctionDef) and n.name == "clean_user_message_text")
+        body = ast.get_source_segment(self.source, node)
+        self.assertIn("U0001F000", body)
+        self.assertIn("re.sub", body)
+        self.assertIn("return text.strip()", body)
+
+    def test_callback_pages_use_plain_message_text_for_edits_and_replies(self):
+        node = next(n for n in self.tree.body
+                    if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
+        body = ast.get_source_segment(self.source, node)
+        self.assertIn("clean_user_message_text(text)", body)
+        self.assertIn("raw_q.edit_message_text", body)
+        self.assertIn("raw_q.message.reply_text", body)
+
+
 if __name__ == "__main__":
     unittest.main()

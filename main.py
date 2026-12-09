@@ -586,7 +586,6 @@ db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_products_channel_message ON pr
 # Recover interrupted in-flight rows after a process restart. Telegram delivery is at-least-once,
 # so a crash after Telegram accepted a message but before SQLite commit can rarely duplicate it.
 db.execute("UPDATE vip_deliveries SET status='pending', retry_at=NULL WHERE status='sending'")
-db.execute("UPDATE vip_deliveries SET status='pending', retry_at=NULL WHERE status='sending'")
 db.execute(
     "UPDATE vip_episode_deliveries SET status='sent',sent_at=COALESCE(sent_at,?),error=NULL "
     "WHERE status='sending' AND ("

@@ -945,25 +945,19 @@ def money(value):
 
 
 def main_keyboard(admin=False):
-    """Keep purchase and personal-account actions customer-only."""
+    """Render the same customer-facing main menu for everyone; admin routes remain guarded."""
+    rows = [
+        [InlineKeyboardButton("🛒 خرید تکی سریال", callback_data="series"),
+         InlineKeyboardButton("👁 مشاهده سریال‌ها", callback_data="view_series")],
+        [InlineKeyboardButton("💎 خرید اشتراک VIP", callback_data="vip"),
+         InlineKeyboardButton("🔢 انتخاب سریال‌های VIP", callback_data="vip_catalog")],
+        [InlineKeyboardButton("📦 سفارش‌های من", callback_data="history"),
+         InlineKeyboardButton("📅 وضعیت اشتراک", callback_data="my_subscription")],
+    ]
     if admin:
-        rows = [
-            [InlineKeyboardButton("👁 مشاهده سریال‌ها", callback_data="view_series")],
-            [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
-            [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")],
-        ]
-    else:
-        rows = [
-            [InlineKeyboardButton("🛒 خرید تکی سریال", callback_data="series"),
-             InlineKeyboardButton("👁 مشاهده سریال‌ها", callback_data="view_series")],
-            [InlineKeyboardButton("💎 خرید اشتراک VIP", callback_data="vip"),
-             InlineKeyboardButton("🔢 انتخاب سریال‌های VIP", callback_data="vip_catalog")],
-            [InlineKeyboardButton("📦 سفارش‌های من", callback_data="history"),
-             InlineKeyboardButton("📅 وضعیت اشتراک", callback_data="my_subscription")],
-            [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")],
-        ]
+        rows.append([InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")])
+    rows.append([InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")])
     return InlineKeyboardMarkup(rows)
-
 
 def home_menu_button_rows(admin=False):
     """Show purchase/history destinations only to customers, never to the owner."""
@@ -1389,7 +1383,7 @@ async def show_catalog(query, category, parent_id=None, page=0):
             "SELECT * FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
             (int(parent_id or 0),)
         ).fetchone()
-        if not parent or not (has_purchase_access(uid, parent) or has_vip_access(uid, parent)):
+        if not parent or (not is_admin(uid) and not (has_purchase_access(uid, parent) or has_vip_access(uid, parent))):
             await query.edit_message_text(
                 "برای مشاهده قسمت‌های این سریال، ابتدا باید دسترسی خرید تکی یا VIP داشته باشید.",
                 reply_markup=TelegramInlineKeyboardMarkup([
@@ -5781,17 +5775,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if action == "series":
-        if is_admin(uid):
-            # Admins must never enter the customer purchase catalog from a
-            # stale inline button or an alternate navigation entry point.
-            await q.message.reply_text(
-                "🗃 آرشیو مدیریتی سریال‌ها:",
-                reply_markup=TelegramInlineKeyboardMarkup([
-                    [InlineKeyboardButton("🗃 مشاهده آرشیو سریال‌ها", callback_data="archive_series")],
-                    [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
-                ])
-            )
-            return
+        # The owner sees the same series catalogue, but episode access below
+        # is a read-only preview; customer purchase and delivery rules are unchanged.
         await show_catalog(q, "series")
         return
 
@@ -5833,16 +5818,45 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Keep named actions such as "product_prices" available to their own handlers below.
     if action.startswith("product_") and action.split("_", 1)[1].isdigit():
         pid = int(action.split("_", 1)[1])
-        if is_admin(uid):
-            await q.message.reply_text(
-                "🗂 برای مدیریت این سریال، از آرشیو سریال‌ها وارد شوید؛ مسیر خرید مشتری برای مدیر نمایش داده نمی‌شود.",
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🗃 مشاهده آرشیو سریال‌ها", callback_data="archive_series")],
-                                                   [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")]])
-            )
-            return
-        p = db.execute("SELECT * FROM products WHERE id=? AND active=1", (pid,)).fetchone()
+        p = db.execute(
+            "SELECT * FROM products WHERE id=? AND active=1 AND deleted_at IS NULL",
+            (pid,)
+        ).fetchone()
         if not p:
             await q.edit_message_text("این محتوا در دسترس نیست.")
+            return
+        if is_admin(uid):
+            if p["category"] == "series":
+                await show_catalog(q, "view_episode", pid, 0)
+                return
+            if p["category"] == "episode":
+                if not p["file_id"]:
+                    await q.answer("فایل این قسمت در آرشیو موجود نیست.", show_alert=True)
+                    return
+                parent = db.execute(
+                    "SELECT name FROM products WHERE id=? AND category='series'",
+                    (p["parent_id"],)
+                ).fetchone()
+                series_name = parent["name"] if parent else "سریال"
+                caption = f"🎬 پیش‌نمایش مدیریتی\n{series_name}\n{p['name']}"
+                try:
+                    if p["file_type"] == "document":
+                        # Existing Telegram document file_ids cannot be converted to streamable video.
+                        await context.bot.send_document(
+                            chat_id=uid, document=p["file_id"], caption=caption,
+                            protect_content=False
+                        )
+                    else:
+                        await context.bot.send_video(
+                            chat_id=uid, video=p["file_id"], caption=caption,
+                            supports_streaming=True, protect_content=False
+                        )
+                    await q.answer("ویدئو برای مشاهده مدیر ارسال شد.")
+                except Exception:
+                    log.exception("Admin catalogue preview failed user=%s episode=%s", uid, pid)
+                    await q.answer("نمایش این قسمت ناموفق بود؛ نوع فایل یا شناسه آن را بررسی کنید.", show_alert=True)
+                return
+            await q.answer("فقط سریال‌ها و قسمت‌های آن‌ها در این بخش قابل مشاهده‌اند.", show_alert=True)
             return
         if p["category"] not in ("series", "episode"):
             await q.message.reply_text("بخش فیلم حذف شده است؛ فقط سریال‌ها در دسترس هستند.")

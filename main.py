@@ -924,15 +924,20 @@ def money(value):
 
 
 def main_keyboard(admin=False):
-    """Render the same customer-facing main menu for everyone; admin routes remain guarded."""
-    rows = [
-        [InlineKeyboardButton("🛒 خرید تکی سریال", callback_data="series"),
-         InlineKeyboardButton("👁 مشاهده سریال‌ها", callback_data="view_series")],
-        [InlineKeyboardButton("💎 خرید اشتراک VIP", callback_data="vip"),
-         InlineKeyboardButton("🔢 انتخاب سریال‌های VIP", callback_data="vip_catalog")],
-        [InlineKeyboardButton("📦 سفارش‌های من", callback_data="history"),
-         InlineKeyboardButton("📅 وضعیت اشتراک", callback_data="my_subscription")],
-    ]
+    """Render the customer menu unchanged; the owner gets catalogue-only access here."""
+    if admin:
+        rows = [
+            [InlineKeyboardButton("👁 مشاهده سریال‌ها", callback_data="view_series")],
+        ]
+    else:
+        rows = [
+            [InlineKeyboardButton("🛒 خرید تکی سریال", callback_data="series"),
+             InlineKeyboardButton("👁 مشاهده سریال‌ها", callback_data="view_series")],
+            [InlineKeyboardButton("💎 خرید اشتراک VIP", callback_data="vip"),
+             InlineKeyboardButton("🔢 انتخاب سریال‌های VIP", callback_data="vip_catalog")],
+            [InlineKeyboardButton("📦 سفارش‌های من", callback_data="history"),
+             InlineKeyboardButton("📅 وضعیت اشتراک", callback_data="my_subscription")],
+        ]
     # Navigation lives in the persistent bottom keyboard, not inside page content.
     return InlineKeyboardMarkup(rows)
 

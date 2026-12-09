@@ -24,3 +24,28 @@ jobs:
           python -m compileall -q tests
       - name: Run regression tests against 020
         run: python -m unittest discover -s tests -v
+      - name: Package corrected release 020
+        run: |
+          mkdir -p release/tests
+          cp main.py requirements.txt release/
+          cp tests/*.py release/tests/
+          cat > release/README_020.txt <<'EOF'
+          Diamond VIP Bot - Version 020
+          Deployment files: main.py and requirements.txt
+          Regression tests are included in the tests/ directory.
+          Configure TELEGRAM_BOT_TOKEN, ADMIN_ID, CARD_NUMBER, VIP_CHANNEL_ID,
+          and DB_PATH through the hosting provider's environment settings.
+          Do not place tokens, database files, or private credentials in this archive.
+          Take a backup of the production SQLite database before replacing the source.
+          This archive has passed the repository's automated validation workflow.
+          Live Telegram/FadeHost testing is still required before production deployment.
+          EOF
+          (cd release && sha256sum main.py requirements.txt > SHA256.txt)
+          (cd release && zip -qr ../Diamond-VIP-Bot-020.zip .)
+      - name: Upload corrected release ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: Diamond-VIP-Bot-020
+          path: Diamond-VIP-Bot-020.zip
+          if-no-files-found: error
+          retention-days: 14

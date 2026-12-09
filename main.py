@@ -3967,7 +3967,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.message.reply_text("هنوز سریالی در آرشیو ثبت نشده است.", reply_markup=persistent_admin_keyboard("admin"))
             return
         buttons = [[InlineKeyboardButton(str(row["name"])[:55], callback_data=f"episode_renumber_series_{int(row['id'])}")] for row in series_rows]
-        buttons.append([InlineKeyboardButton("🔙 پنل مدیریت", callback_data="admin")])
+        buttons.append([InlineKeyboardButton("🔙 بازگشت", callback_data="back")])
         await q.message.reply_text("🔢 تغییر شماره قسمت\nابتدا سریال را انتخاب کنید:", reply_markup=TelegramInlineKeyboardMarkup(buttons))
         return
 
@@ -4558,13 +4558,17 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["nav_history"] = ["admin"]
         context.user_data["current_page"] = "archive_admin"
     elif action == "episode_renumber_menu" and is_admin(uid):
-        # "Choose another series" returns from a selected-series list to its
-        # chooser. Do not push that child list again, or Back would reopen it.
+        # Returning from a selected-series/episode screen to this chooser
+        # consumes the chooser entry already on the stack. A fresh entry
+        # from another menu instead records that menu as the parent.
         current_page = context.user_data.get("current_page", "admin")
         history_stack = context.user_data.setdefault("nav_history", [])
-        if not str(current_page).startswith(("episode_renumber_series_", "episode_renumber_pick_")):
-            if current_page and current_page != "episode_renumber_menu":
-                history_stack.append(current_page)
+        from_child = str(current_page).startswith(("episode_renumber_series_", "episode_renumber_pick_"))
+        if from_child:
+            if history_stack and history_stack[-1] == "episode_renumber_menu":
+                history_stack.pop()
+        elif current_page and current_page != "episode_renumber_menu":
+            history_stack.append(current_page)
         context.user_data["current_page"] = "episode_renumber_menu"
     else:
         current_page = context.user_data.get("current_page", "home")
@@ -6699,7 +6703,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             for row in rows
         ]
         buttons = [price_buttons[i:i + 2] for i in range(0, len(price_buttons), 2)]
-        buttons.append([InlineKeyboardButton("🔙 بازگشت", callback_data="admin_sec_series")])
+        buttons.append([InlineKeyboardButton("🔙 بازگشت", callback_data="back")])
         await q.message.reply_text(
             "💰 مدیریت قیمت سریال‌ها\n\nنام سریال موردنظر را انتخاب کنید؛ سپس قیمت همان سریال را وارد خواهید کرد.",
             reply_markup=InlineKeyboardMarkup(buttons),

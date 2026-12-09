@@ -38,8 +38,45 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('callback_data="history"', body)
         self.assertIn("خرید تکی سریال", body)
         self.assertIn("خرید اشتراک VIP", body)
-        customer_branch = body.split("else:", 1)[1]
-        self.assertNotIn("پنل مدیریت", customer_branch)
+        self.assertIn("if admin:", body)
+        self.assertIn('callback_data="admin"', body)
+
+    def test_admin_user_panel_reuses_customer_menu_and_adds_owner_panel(self):
+        node = next(n for n in self.tree.body
+                    if isinstance(n, ast.FunctionDef) and n.name == "main_keyboard")
+        body = ast.get_source_segment(self.source, node)
+        for route in ("series", "view_series", "vip", "vip_catalog", "history", "my_subscription"):
+            self.assertIn(f'callback_data="{route}"', body)
+        self.assertIn('if admin:', body)
+        self.assertIn('rows.append([InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")])', body)
+
+    def test_read_only_catalogue_is_moved_out_of_admin_series_management_section(self):
+        section_start = self.source.index('"series": ("🎬 سریال‌ها و قسمت‌ها"')
+        section_end = self.source.index('"delivery": ("📨 کنترل ارسال"', section_start)
+        section = self.source[section_start:section_end]
+        self.assertNotIn('("🗃 آرشیو سریال‌ها", "archive_series")', section)
+        self.assertIn('callback_data="view_series"', self.source)
+        self.assertIn('callback_data="series"', self.source)
+
+    def test_admin_catalog_preview_is_separate_from_customer_delivery(self):
+        callbacks = next(n for n in self.tree.body
+                         if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
+        body = ast.get_source_segment(self.source, callbacks)
+        product_start = body.index('if action.startswith("product_")')
+        product_end = body.index('if action.startswith("buy_"):', product_start)
+        product = body[product_start:product_end]
+        self.assertIn('if is_admin(uid):', product)
+        self.assertIn('await show_catalog(q, "view_episode", pid, 0)', product)
+        self.assertIn('supports_streaming=True', product)
+        self.assertIn('protect_content=False', product)
+        self.assertIn('get_file(p["file_id"])', product)
+        self.assertIn('download_to_memory(out=video_buffer)', product)
+        self.assertIn('InputFile(video_buffer, filename=filename)', product)
+        self.assertIn('document_fallback_sent = True', product)
+        self.assertIn('if document_fallback_sent:', product)
+        self.assertIn('if has_purchase_access(uid, parent) or has_vip_access(uid, parent):', product)
+        self.assertIn('send_episode_delivery_round(', product)
+        self.assertIn('not is_admin(uid) and not (has_purchase_access(uid, parent)', self.source)
 
     def test_persistent_customer_navigation_matches_customer_panel(self):
         node = next(n for n in self.tree.body
@@ -50,6 +87,8 @@ class MainPanelNavigationTests(unittest.TestCase):
             self.assertIn(label, body)
         self.assertIn('"👁 مشاهده سریال‌ها": "view_series"', self.source)
         self.assertIn('"🔢 انتخاب سریال‌های VIP": "vip_catalog"', self.source)
+        self.assertIn('if admin:', body)
+        self.assertIn('rows.append([KeyboardButton("⚙️ پنل مدیریت")])', body)
 
     def test_read_only_series_viewer_is_present_and_separate(self):
         node = next(n for n in self.tree.body

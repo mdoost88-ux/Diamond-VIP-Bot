@@ -864,13 +864,14 @@ def admin_can_callback(user_id, action):
                 or action.startswith("admin_section_page_reports_"))
     if role == "support":
         return (action in ("customers", "customer_lookup", "failed_deliveries", "retry_failed",
-                           "admin_sec_customers", "admin_sec_delivery")
+                           "admin_sec_customers", "admin_sec_delivery", "admin_sec_buyer_requests")
                 or action.startswith(("customer_", "retry_delivery_attempt_", "resend_",
-                                      "admin_section_page_customers_", "admin_section_page_delivery_")))
+                                      "admin_section_page_customers_", "admin_section_page_delivery_",
+                                      "admin_section_page_buyer_requests_")))
     if role == "finance":
         return (action in ("orders", "receipt_archive", "reports", "dashboard", "manage_subscriptions", "manualsub",
                            "prices", "product_prices", "admin_sec_buyers", "admin_sec_finance", "admin_sec_reports",
-                           "delivery_report_purchase", "delivery_report_vip")
+                           "admin_sec_buyer_requests", "delivery_report_purchase", "delivery_report_vip")
                 or action.startswith(("receipt_", "approve_", "reject_", "order_", "vip_setprice_",
                                       "vip_plan_toggle_", "admin_section_page_finance_", "admin_section_page_reports_")))
     if role == "content":
@@ -4812,7 +4813,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if action.startswith("admin_sec_") or action.startswith("admin_section_page_"):
-        if not is_admin(uid):
+        if not admin_can_callback(uid, action):
+            await q.answer("⛔ شما به این بخش دسترسی ندارید.", show_alert=True)
             return
         if action.startswith("admin_section_page_"):
             parts = action.split("_")

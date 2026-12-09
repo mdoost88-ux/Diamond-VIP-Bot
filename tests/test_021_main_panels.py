@@ -279,6 +279,19 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('and not is_pagination', body)
         self.assertIn('"vip_migration_review_user_"', body)
 
+    def test_back_jumps_to_workflow_heading_from_deep_pages(self):
+        callbacks = next(n for n in self.tree.body
+                         if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
+        body = ast.get_source_segment(self.source, callbacks)
+        self.assertIn('if current_page.startswith(("choose_series_", "episode_batch_")):', body)
+        self.assertIn('back_anchor_prefixes = ("add_episode", "series_upload_review", "add_series", "add_series_new")', body)
+        self.assertIn('elif current_page.startswith(("vip_edit_", "vip_setprice_", "vip_toggle_")):', body)
+        self.assertIn('back_anchor_prefixes = ("prices",)', body)
+        self.assertIn('elif current_page.startswith("seriesprice_"):', body)
+        self.assertIn('back_anchor_prefixes = ("product_prices",)', body)
+        self.assertIn('if back_anchor:', body)
+        self.assertIn('del history_stack[anchor_index:]', body)
+
     def test_back_fallback_infers_the_parent_admin_section(self):
         callbacks = next(n for n in self.tree.body
                          if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")

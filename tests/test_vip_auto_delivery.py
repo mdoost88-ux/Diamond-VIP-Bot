@@ -120,23 +120,44 @@ class VipInitialEpisodeDeliveryTests(unittest.TestCase):
         series = {"id": 50, "name": "Test Series", "category": "series"}
         delivery = {"status": "pending", "retry_count": 0}
         episodes = [
-            {"id": 503, "episode_number": 3},
-            {"id": 501, "episode_number": 1},
-            {"id": 502, "episode_number": 2},
+            {"id": 503, "episode_number": 3, "name": "Episode 3", "file_id": "f503"},
+            {"id": 501, "episode_number": 1, "name": "Episode 1", "file_id": "f501"},
+            {"id": 502, "episode_number": 2, "name": "Episode 2", "file_id": "f502"},
         ]
         db = FakeDB(series, delivery, episodes)
         sent_links = []
         delivered_episodes = []
+        rounds = []
+        round_updates = []
 
         async def send_link(*args, **kwargs):
             sent_links.append((args, kwargs))
 
-        async def deliver_episode(context, episode_id, **kwargs):
-            delivered_episodes.append((episode_id, kwargs))
-            return {"sent": 1, "failed": 0}
+        async def send_media(bot, user_id, episode, caption, reply_markup=None):
+            delivered_episodes.append(episode["id"])
+            return type("Message", (), {"message_id": 8000 + int(episode["id"])})()
+
+        async def finalize_round(*args, **kwargs):
+            return True
 
         namespace = {
             "db": db,
+            "asyncio": asyncio,
+            "send_stored_media": send_media,
+            "create_delivery_round": lambda user_id, series_id, access_type, episode_ids: (
+                rounds.append((user_id, series_id, access_type, list(episode_ids))) or 77
+            ),
+            "set_delivery_round_episode": lambda round_id, episode_id, status, message_id=None, error=None:
+                round_updates.append((round_id, episode_id, status, message_id)),
+            "finalize_delivery_round": finalize_round,
+            "claim_episode_delivery": lambda user_id, episode_id: True,
+            "finish_episode_delivery": lambda *args, **kwargs: None,
+            "log_delivery_message": lambda *args, **kwargs: None,
+            "record_delivery_attempt": lambda *args, **kwargs: None,
+            "log_content_delivery": lambda *args, **kwargs: None,
+            "has_purchase_access": lambda user_id, product: False,
+            "_episode_display_number": lambda episode: episode["episode_number"],
+            "record_vip_series_start": lambda *args, **kwargs: None,
             "now": lambda: "2026-12-01T00:00:00+00:00",
             "is_subscription_suspended": lambda user_id: False,
             "subscription_is_valid": lambda user_id, at_time=None: True,
@@ -147,7 +168,6 @@ class VipInitialEpisodeDeliveryTests(unittest.TestCase):
             "record_vip_series_start": lambda *args, **kwargs: True,
             "stamp": lambda *args: "2026-12-01T00:00:00+00:00",
             "_episode_sort_key": lambda episode: (episode["episode_number"], episode["id"]),
-            "deliver_new_content_to_active_vips": deliver_episode,
             "log": type("Logger", (), {"warning": staticmethod(lambda *a, **k: None),
                                        "exception": staticmethod(lambda *a, **k: None)})(),
         }
@@ -160,12 +180,12 @@ class VipInitialEpisodeDeliveryTests(unittest.TestCase):
 
         self.assertEqual(result, "sent")
         self.assertEqual(len(sent_links), 1)
+        self.assertEqual(delivered_episodes, [501, 502, 503])
+        self.assertEqual(rounds, [(7, 50, "vip", [501, 502, 503])])
         self.assertEqual(
-            [episode_id for episode_id, _ in delivered_episodes],
-            [501, 502, 503]
+            [(item[1], item[2]) for item in round_updates],
+            [(501, "sent"), (502, "sent"), (503, "sent")]
         )
-        self.assertTrue(all(kwargs["target_user_id"] == 7 for _, kwargs in delivered_episodes))
-        self.assertTrue(all(kwargs["notify_admin"] is False for _, kwargs in delivered_episodes))
 
 
 class PermanentPurchaseEpisodeNotificationTests(unittest.IsolatedAsyncioTestCase):

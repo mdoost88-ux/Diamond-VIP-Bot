@@ -4754,9 +4754,13 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             db.execute("BEGIN IMMEDIATE")
             # Recheck classification under the quota transaction so a title
             # that was completed/withdrawn cannot consume a selection.
-            if get_series_status(series_id) != "ongoing":
+            fresh_series = db.execute(
+                "SELECT id FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
+                (series_id,)
+            ).fetchone()
+            if not fresh_series or get_series_status(series_id) != "ongoing":
                 db.rollback()
-                await q.answer("وضعیت سریال تغییر کرده یا تأیید نشده است؛ سهمیه مصرف نشد.", show_alert=True)
+                await q.answer("وضعیت یا دسترسی سریال تغییر کرده است؛ سهمیه مصرف نشد.", show_alert=True)
                 return
             period = current_vip_period(uid, now())
             if not period:

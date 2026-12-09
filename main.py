@@ -1325,7 +1325,60 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def show_catalog(query, category, parent_id=None, page=0):
-    if category == "series":
+    if category == "view_series":
+        rows = db.execute(
+            "SELECT id,name FROM products WHERE category='series' AND active=1 "
+            "AND (deleted_at IS NULL OR deleted_at='') ORDER BY name COLLATE NOCASE"
+        ).fetchall()
+        title = "👁 مشاهده سریال‌ها\\n\\nبرای مشاهده قسمت‌ها، نام سریال را انتخاب کنید:"
+        buttons = [[InlineKeyboardButton(str(row["name"]), callback_data=f"viewseries_{int(row['id'])}")] for row in rows]
+        if not rows:
+            title = "👁 مشاهده سریال‌ها\\n\\nفعلاً سریالی در آرشیو ثبت نشده است."
+        buttons.append([InlineKeyboardButton("↩️ بازگشت به پنل کاربران", callback_data="user_panel")])
+        await query.edit_message_text(title, reply_markup=TelegramInlineKeyboardMarkup(buttons))
+        return
+    elif category == "view_episode":
+        uid = int(query.from_user.id)
+        parent = db.execute(
+            "SELECT * FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
+            (int(parent_id or 0),)
+        ).fetchone()
+        if not parent or not (has_purchase_access(uid, parent) or has_vip_access(uid, parent)):
+            await query.edit_message_text(
+                "برای مشاهده قسمت‌های این سریال، ابتدا باید دسترسی خرید تکی یا VIP داشته باشید.",
+                reply_markup=TelegramInlineKeyboardMarkup([
+                    [InlineKeyboardButton("🛒 خرید تکی سریال", callback_data=f"product_{int(parent_id or 0)}")],
+                    [InlineKeyboardButton("↩️ بازگشت به فهرست سریال‌ها", callback_data="view_series")],
+                ])
+            )
+            return
+        page_size = 40
+        all_rows = db.execute(
+            "SELECT * FROM products WHERE category='episode' AND parent_id=? "
+            "AND active=1 AND deleted_at IS NULL AND file_id IS NOT NULL",
+            (int(parent_id),)
+        ).fetchall()
+        all_rows = sorted(all_rows, key=_episode_sort_key)
+        total = len(all_rows)
+        pages = max(1, (total + page_size - 1) // page_size)
+        page = max(0, min(int(page or 0), pages - 1))
+        rows = all_rows[page * page_size:(page + 1) * page_size]
+        title = f"قسمت‌های {parent['name']}\\nصفحه {page + 1} از {pages}"
+        buttons = [[InlineKeyboardButton(str(_episode_display_number(row)), callback_data=f"product_{int(row['id'])}")
+                    for row in rows[i:i + 4]] for i in range(0, len(rows), 4)]
+        if not rows:
+            title += "\\nهنوز قسمتی برای این سریال ثبت نشده است."
+        nav = []
+        if page > 0:
+            nav.append(InlineKeyboardButton("⬅️ صفحه قبل", callback_data=f"view_episode_page_{int(parent_id)}_{page-1}"))
+        if page + 1 < pages:
+            nav.append(InlineKeyboardButton("صفحه بعد ➡️", callback_data=f"view_episode_page_{int(parent_id)}_{page+1}"))
+        if nav:
+            buttons.append(nav)
+        buttons.append([InlineKeyboardButton("↩️ بازگشت به فهرست سریال‌ها", callback_data="view_series")])
+        await query.edit_message_text(title, reply_markup=TelegramInlineKeyboardMarkup(buttons))
+        return
+    elif category == "series":
         rows = db.execute(
             "SELECT * FROM products WHERE category='series' AND active=1 "
             "AND (deleted_at IS NULL OR deleted_at='') ORDER BY id DESC"

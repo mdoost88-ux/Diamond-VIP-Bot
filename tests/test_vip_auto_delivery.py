@@ -167,6 +167,16 @@ class PermanentPurchaseEpisodeNotificationTests(unittest.IsolatedAsyncioTestCase
                 event_type TEXT, created_at TEXT
             )
         """)
+        self.db.execute("""
+            CREATE TABLE delivery_attempts (
+                user_id INTEGER, product_id INTEGER, status TEXT
+            )
+        """)
+        self.db.execute("""
+            CREATE TABLE content_delivery_messages (
+                user_id INTEGER, product_id INTEGER, deleted_at TEXT
+            )
+        """)
         self.db.commit()
 
     def tearDown(self):
@@ -181,6 +191,10 @@ class PermanentPurchaseEpisodeNotificationTests(unittest.IsolatedAsyncioTestCase
         )
         async def send_stored_media(bot, user_id, episode, caption, reply_markup=None):
             return await sender(bot, user_id, episode, caption, reply_markup)
+        helper_nodes = {
+            item.name: item for item in tree.body
+            if isinstance(item, ast.FunctionDef)
+        }
         namespace = {
             "db": self.db,
             "stamp": lambda: "2026-12-08T12:00:00+00:00",
@@ -196,7 +210,8 @@ class PermanentPurchaseEpisodeNotificationTests(unittest.IsolatedAsyncioTestCase
             "InlineKeyboardButton": lambda text, callback_data=None: (text, callback_data),
             "TelegramInlineKeyboardMarkup": lambda rows: rows,
         }
-        exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), namespace)
+        helpers = [helper_nodes["claim_episode_delivery"], helper_nodes["finish_episode_delivery"]]
+        exec(compile(ast.Module(body=helpers + [node], type_ignores=[]), str(SOURCE), "exec"), namespace)
         return namespace["notify_purchased_series_episode"]
 
     async def test_sends_episode_media_with_receipt_button_and_deduplicates_success(self):

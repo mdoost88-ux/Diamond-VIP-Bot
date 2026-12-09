@@ -38,7 +38,8 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('callback_data="history"', body)
         self.assertIn("خرید تکی سریال", body)
         self.assertIn("خرید اشتراک VIP", body)
-        self.assertNotIn("if admin:", body)
+        self.assertIn("if admin:", body)
+        self.assertIn("else:", body)
         self.assertNotIn('callback_data="admin"', body)
         self.assertNotIn('callback_data="home"', body)
 

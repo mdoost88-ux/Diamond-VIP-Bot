@@ -1027,6 +1027,7 @@ def persistent_admin_keyboard(section="admin"):
         rows = [
             [KeyboardButton("🗃 آرشیو سریال‌ها"), KeyboardButton("🗂 مدیریت سریال‌ها")],
             [KeyboardButton("🗑 حذف محتوا")],
+            [KeyboardButton("⚙️ پنل مدیریت")],
             [KeyboardButton("🔙 بازگشت"), KeyboardButton("🏠 منوی اصلی")],
         ]
     else:
@@ -1034,6 +1035,7 @@ def persistent_admin_keyboard(section="admin"):
             [KeyboardButton("👥 مشتریان"), KeyboardButton("💰 امور مالی")],
             [KeyboardButton("🎬 آرشیو سریال‌ها"), KeyboardButton("📨 کنترل ارسال")],
             [KeyboardButton("📊 گزارش‌ها")],
+            [KeyboardButton("⚙️ پنل مدیریت")],
             [KeyboardButton("🔙 بازگشت"), KeyboardButton("🏠 منوی اصلی")],
         ]
     rows = _dedupe_navigation_rows(rows)

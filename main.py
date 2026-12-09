@@ -825,7 +825,11 @@ def admin_role_for(user_id):
 
 
 def is_admin(user_id):
-    return admin_role_for(user_id) is not None
+    """Only the configured primary owner may enter or execute admin operations."""
+    try:
+        return int(user_id) == int(ADMIN_ID)
+    except (TypeError, ValueError):
+        return False
 
 
 def admin_can_callback(user_id, action):

@@ -4724,7 +4724,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # The section title is a real navigation level. Its parent is
         # whichever page opened the section (normally the Admin dashboard).
         # Page-number changes remain within this same section title.
-        context.user_data["current_page"] = f"admin_section_{section}"
+        context.user_data["current_page"] = f"admin_sec_{section}"
         title, entries = sections[section]
         allowed_entries = [(label, dest) for label, dest in entries if admin_can_callback(uid, dest)]
         page_size = 4

@@ -869,7 +869,7 @@ def admin_can_callback(user_id, action):
                                       "admin_section_page_customers_", "admin_section_page_delivery_")))
     if role == "finance":
         return (action in ("orders", "receipt_archive", "reports", "dashboard", "manage_subscriptions", "manualsub",
-                           "prices", "admin_sec_buyers", "admin_sec_finance", "admin_sec_reports",
+                           "prices", "product_prices", "admin_sec_buyers", "admin_sec_finance", "admin_sec_reports",
                            "delivery_report_purchase", "delivery_report_vip")
                 or action.startswith(("receipt_", "approve_", "reject_", "order_", "vip_setprice_",
                                       "vip_plan_toggle_", "admin_section_page_finance_", "admin_section_page_reports_")))

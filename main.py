@@ -1769,9 +1769,21 @@ def claim_episode_delivery(user_id, episode_id):
     return cur.rowcount == 1
 
 
+def delivery_error_is_ambiguous(error):
+    """Distinguish definite Telegram rejection from a transport result that may be unknown."""
+    name = type(error).__name__.casefold()
+    message = str(error).casefold()
+    markers = (
+        "timeout", "timed out", "network", "connection reset",
+        "connection aborted", "connection lost", "server disconnected",
+        "gateway timeout", "temporarily unavailable", "remote protocol error"
+    )
+    return any(marker in name or marker in message for marker in markers)
+
+
 def finish_episode_delivery(user_id, episode_id, status, error=None):
     """Close a claimed episode delivery while retaining immutable attempt history."""
-    if status not in ("sent", "failed", "pending"):
+    if status not in ("sent", "failed", "pending", "unknown"):
         raise ValueError("invalid episode delivery status")
     db.execute(
         "UPDATE vip_episode_deliveries SET status=?,"
@@ -2272,8 +2284,8 @@ async def deliver_purchased_product(bot, user_id, product, event_type="initial")
             sent_count += 1
             await asyncio.sleep(0.35)
         except Exception as delivery_error:
-            finish_episode_delivery(user_id, int(episode["id"]), "failed", delivery_error)
-            record_delivery_attempt(int(user_id), episode, "purchase", "initial_episode_delivery", "failed", error=delivery_error)
+            finish_episode_delivery(user_id, int(episode["id"]), "unknown" if delivery_error_is_ambiguous(delivery_error) else "failed", delivery_error)
+            record_delivery_attempt(int(user_id), episode, "purchase", "initial_episode_delivery", "unknown" if delivery_error_is_ambiguous(delivery_error) else "failed", error=delivery_error)
             log.exception("Initial permanent-purchase episode delivery failed user=%s episode=%s",
                           user_id, episode["id"])
             await bot.send_message(
@@ -2338,8 +2350,8 @@ async def deliver_series_batch(update, context, series_id, start_index=0):
             finish_episode_delivery(uid, int(episode["id"]), "sent")
             sent_count += 1
         except Exception as delivery_error:
-            finish_episode_delivery(uid, int(episode["id"]), "failed", delivery_error)
-            record_delivery_attempt(uid, episode, access, "series_batch_download", "failed", error=delivery_error)
+            finish_episode_delivery(uid, int(episode["id"]), "unknown" if delivery_error_is_ambiguous(delivery_error) else "failed", delivery_error)
+            record_delivery_attempt(uid, episode, access, "series_batch_download", "unknown" if delivery_error_is_ambiguous(delivery_error) else "failed", error=delivery_error)
             log.exception("Series batch delivery failed user=%s episode=%s", uid, episode["id"])
             await update.callback_query.message.reply_text(
                 f"ارسال در قسمت {_episode_display_number(episode)} متوقف شد. برای ادامه، دوباره دریافت همه را بزنید."
@@ -2503,8 +2515,8 @@ async def notify_purchased_series_episode(context, user_id, series, episode):
         log_content_delivery(int(user_id), int(episode["id"]), "purchase", "new_episode_notification")
         return "sent"
     except Exception as exc:
-        record_delivery_attempt(int(user_id), episode, "purchase", "new_episode_notification", "failed", error=exc)
-        finish_episode_delivery(int(user_id), int(episode["id"]), "failed", exc)
+        record_delivery_attempt(int(user_id), episode, "purchase", "new_episode_notification", "unknown" if delivery_error_is_ambiguous(exc) else "failed", error=exc)
+        finish_episode_delivery(int(user_id), int(episode["id"]), "unknown" if delivery_error_is_ambiguous(exc) else "failed", exc)
         log.exception("Permanent-purchase episode notification failed user=%s episode=%s",
                       user_id, episode["id"])
         return "failed"
@@ -2677,7 +2689,7 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
             except Exception as exc:
                 access_type = "purchase" if has_purchase_access(user_id, product) else "vip"
                 record_delivery_attempt(user_id, published, access_type, "new_episode_auto_delivery", "failed", error=exc)
-                finish_episode_delivery(user_id, int(published["id"]), "failed", exc)
+                finish_episode_delivery(user_id, int(published["id"]), "unknown" if delivery_error_is_ambiguous(exc) else "failed", exc)
                 log.exception("VIP/grace new episode auto-delivery failed user=%s episode=%s", user_id, published["id"])
                 failed += 1
             continue
@@ -4541,8 +4553,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             log_content_delivery(target_uid, episode_id, access_type, "admin_retry_unknown")
             await q.message.reply_text("ارسال مجدد ثبت شد. وضعیت قبلی نامشخص بود؛ ممکن است تلگرام ارسال قبلی را پذیرفته باشد.")
         except Exception as exc:
-            finish_episode_delivery(target_uid, episode_id, "failed", exc)
-            record_delivery_attempt(target_uid, episode, access_type, "admin_retry_unknown", "failed", error=exc)
+            finish_episode_delivery(target_uid, episode_id, "unknown" if delivery_error_is_ambiguous(exc) else "failed", exc)
+            record_delivery_attempt(target_uid, episode, access_type, "admin_retry_unknown", "unknown" if delivery_error_is_ambiguous(exc) else "failed", error=exc)
             await q.message.reply_text("تلاش مجدد ناموفق بود؛ خطا ثبت شد.")
         return
 
@@ -4592,8 +4604,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             log_content_delivery(target, int(product["id"]), attempt["access_type"], "manual_retry")
             await q.message.reply_text("ارسال مجدد انجام شد.")
         except Exception as retry_error:
-            finish_episode_delivery(target, int(product["id"]), "failed", retry_error)
-            record_delivery_attempt(target, product, attempt["access_type"], "manual_retry", "failed", error=retry_error)
+            finish_episode_delivery(target, int(product["id"]), "unknown" if delivery_error_is_ambiguous(retry_error) else "failed", retry_error)
+            record_delivery_attempt(target, product, attempt["access_type"], "unknown" if delivery_error_is_ambiguous(retry_error) else "failed", error=retry_error)
             log.exception("Manual delivery retry failed attempt=%s", attempt_id)
             await q.message.reply_text("ارسال مجدد ناموفق بود؛ خطا ثبت شد.")
         return
@@ -4664,8 +4676,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 record_vip_series_start(uid, parent["id"], episode_id)
             log_content_delivery(uid, episode_id, access_type, "episode_access")
         except Exception as delivery_error:
-            finish_episode_delivery(uid, episode_id, "failed", delivery_error)
-            record_delivery_attempt(uid, episode, access_type, "episode_access", "failed", error=delivery_error)
+            finish_episode_delivery(uid, episode_id, "unknown" if delivery_error_is_ambiguous(delivery_error) else "failed", delivery_error)
+            record_delivery_attempt(uid, episode, access_type, "episode_access", "unknown" if delivery_error_is_ambiguous(delivery_error) else "failed", error=delivery_error)
             log.exception("Purchased episode delivery failed user=%s episode=%s", uid, episode_id)
             await q.message.reply_text("ارسال این قسمت فعلاً ناموفق بود؛ کمی بعد دوباره تلاش کنید.")
         return
@@ -4904,8 +4916,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         record_vip_series_start(uid, parent["id"], p['id'])
                     log_content_delivery(uid, p['id'], access_type, "episode_access")
                 except Exception as delivery_error:
-                    finish_episode_delivery(uid, int(p["id"]), "failed", delivery_error)
-                    record_delivery_attempt(uid, p, access_type, "episode_access", "failed", error=delivery_error)
+                    finish_episode_delivery(uid, int(p["id"]), "unknown" if delivery_error_is_ambiguous(delivery_error) else "failed", delivery_error)
+                    record_delivery_attempt(uid, p, access_type, "episode_access", "unknown" if delivery_error_is_ambiguous(delivery_error) else "failed", error=delivery_error)
                     log.exception("Purchased episode delivery failed user=%s episode=%s", uid, p['id'])
                     await q.message.reply_text("ارسال این قسمت فعلاً ناموفق بود؛ کمی بعد دوباره تلاش کنید.")
                 return

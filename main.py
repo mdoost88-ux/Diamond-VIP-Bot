@@ -7549,12 +7549,18 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "SELECT 1 FROM delivery_attempts d WHERE d.user_id=a.user_id "
             "AND d.product_id=a.product_id AND d.access_type=?)", (access_type,)
         ).fetchone()[0])
-        status_text = "\n".join(f"• {row['status']}: {row['total']}" for row in status_rows) or "• هنوز تلاشی ثبت نشده است."
+        delivery_status_labels = {"sent": "ارسال موفق", "confirmed": "ارسال تأییدشده", "failed": "ناموفق", "pending": "در انتظار", "sending": "در حال ارسال", "unknown": "نامشخص"}
+        status_text = "\n".join(
+            f"• {delivery_status_labels.get(row['status'], row['status'])}: {row['total']}"
+            for row in status_rows
+        ) or "• هنوز تلاشی ثبت نشده است."
         await q.edit_message_text(
-            f"📨 گزارش تحویل — {label}\n"
-            f"مجموع تلاش‌ها: {total_attempts}\nارسال موفق ثبت‌شده: {sent_attempts}\n"
-            f"ناموفق: {failed_attempts}\nمشتریان دارای سابقه ارسال: {customer_count}\n"
-            f"تأیید دریافت ثبت‌شده: {confirmed_count}\n\nوضعیت‌ها:\n{status_text}",
+            clean_user_message_text(
+                f"گزارش تحویل — {label}\n"
+                f"مجموع تلاش‌ها: {total_attempts}\nارسال موفق ثبت‌شده: {sent_attempts}\n"
+                f"ناموفق: {failed_attempts}\nمشتریان دارای سابقه ارسال: {customer_count}\n"
+                f"تأیید دریافت ثبت‌شده: {confirmed_count}\n\nوضعیت‌ها:\n{status_text}"
+            ),
             reply_markup=persistent_admin_keyboard("admin")
         )
         return
@@ -8475,7 +8481,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 InlineKeyboardButton("📚 مشاهده تاریخچه کامل و صفحه‌بندی‌شده", callback_data=f"customer_history_{target_uid}_0")
             ]]) if is_last_chunk else None)
             await update.message.reply_text(
-                report[start:start+3500],
+                clean_user_message_text(report[start:start+3500]),
                 reply_markup=markup
             )
         return

@@ -4484,7 +4484,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "archive_search_results",
         "catalog_report", "reports", "delivery_report_purchase", "delivery_report_vip", "customers", "customer_lookup", "orders", "receipt_archive", "dashboard",
         "prices", "product_prices", "failed_deliveries", "add_series", "admin_backup", "admin_restore_prompt",
-        "add_episode", "manualsub", "finish_price_selection",
+        "add_episode", "add_series", "series_name_prompt", "series_episode_count_prompt",
+        "series_price_choice", "series_price_manual", "manualsub", "finish_price_selection",
         "receipt_filter_customer", "receipt_filter_dates", "receipt_filter_amount", "receipt_filter_status",
     }
     is_back = action == "back"
@@ -4506,6 +4507,9 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         back_anchor_prefixes = ()
         if current_page.startswith(("choose_series_", "episode_batch_")):
             back_anchor_prefixes = ("add_episode", "series_upload_review", "add_series", "add_series_new")
+        elif current_page in ("series_name_prompt", "series_episode_count_prompt",
+                              "series_price_choice", "series_price_manual"):
+            back_anchor_prefixes = ("add_series_new", "add_series")
         elif current_page.startswith(("archive_open_", "archive_preview_", "archive_editname_",
                                       "archive_editnumber_", "archive_editprice_", "archive_replace_",
                                       "archive_dups_", "series_finish_", "series_reopen_")):
@@ -4559,6 +4563,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             # unavailable. An admin section heading itself returns to Admin.
             admin_heading_routes = (
                 ("add_episode", ("choose_series_", "episode_batch_")),
+                ("add_series_new", ("series_name_prompt", "series_episode_count_prompt", "series_price_choice", "series_price_manual")),
                 ("archive_series", ("archive_open_", "archive_preview_", "archive_editname_", "archive_editnumber_", "archive_editprice_", "archive_replace_", "archive_dups_", "series_finish_", "series_reopen_")),
                 ("prices", ("vip_edit_", "vip_setprice_", "vip_plan_toggle_")),
                 ("vip_catalog", ("vip_toggle_",)),

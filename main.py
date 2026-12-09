@@ -2035,9 +2035,17 @@ def get_series_status(series_id):
     return str(row["status"]) if row else None
 
 
-def set_series_ongoing(series_id, admin_id):
+def set_series_ongoing(series_id, admin_id=None):
     db.execute("DELETE FROM series_completion WHERE series_id=?", (int(series_id),))
     db.execute("INSERT OR REPLACE INTO series_status(series_id,status,updated_at,updated_by) VALUES(?,'ongoing',?,?)",
+               (int(series_id), stamp(), int(admin_id) if admin_id is not None else None))
+    db.commit()
+
+
+def set_series_waiting(series_id, admin_id):
+    """Mark a not-yet-completed series as waiting for its next episode."""
+    db.execute("DELETE FROM series_completion WHERE series_id=?", (int(series_id),))
+    db.execute("INSERT OR REPLACE INTO series_status(series_id,status,updated_at,updated_by) VALUES(?,'waiting',?,?)",
                (int(series_id), stamp(), int(admin_id)))
     db.commit()
 
@@ -2652,7 +2660,13 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
     if (published["category"] == "episode" and published["file_id"] and parent_for_status
             and get_series_status(int(parent_for_status["id"])) is None):
         reopen_series(int(parent_for_status["id"]))
-    explicit_ongoing = bool(parent_for_status and get_series_status(int(parent_for_status["id"])) == "ongoing")
+    parent_status = get_series_status(int(parent_for_status["id"])) if parent_for_status else None
+    # Publishing a new episode resumes a title that was waiting for continuation.
+    if (published["category"] == "episode" and published["file_id"] and parent_for_status
+            and parent_status == "waiting"):
+        set_series_ongoing(int(parent_for_status["id"]))
+        parent_status = "ongoing"
+    explicit_ongoing = bool(parent_for_status and parent_status == "ongoing")
     published_at = parse_date(published["published_at"]) if published["published_at"] else now()
     if published["category"] == "episode":
         product = db.execute(
@@ -5913,7 +5927,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text(title, reply_markup=TelegramInlineKeyboardMarkup(buttons))
         return
 
-    if action.startswith("series_set_ongoing_") or action.startswith("series_set_completed_"):
+    if (action.startswith("series_set_ongoing_") or action.startswith("series_set_waiting_")
+            or action.startswith("series_set_completed_")):
         if not is_admin(uid):
             await q.answer("فقط مدیر مجاز است.", show_alert=True)
             return
@@ -5943,8 +5958,18 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     await process_vip_delivery(context, int(subscriber_id), series_id)
                 except Exception:
                     log.exception("Legacy series review backfill failed user=%s series=%s", subscriber_id, series_id)
-            await q.answer("وضعیت در حال پخش ثبت شد.", show_alert=True)
-            await q.edit_message_text(f"⏳ سریال «{series['name']}» در حال پخش ثبت شد. از این پس در اشتراک‌های واجد شرایط، تحویل خودکار و ادامه قسمت‌ها فعال است.", reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت به سریال", callback_data=f"archive_open_{series_id}")],[InlineKeyboardButton("📋 بررسی موارد بعدی", callback_data="series_status_review")]]))
+            await q.answer("وضعیت در حال انتشار ثبت شد.", show_alert=True)
+            await q.edit_message_text(f"⏳ سریال «{series['name']}» در حال انتشار ثبت شد. انتشار قسمت‌های جدید برای مشترکان واجد شرایط پیگیری می‌شود.", reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت به سریال", callback_data=f"archive_open_{series_id}")],[InlineKeyboardButton("📋 بررسی موارد بعدی", callback_data="series_status_review")]]))
+        elif action.startswith("series_set_waiting_"):
+            set_series_waiting(series_id, uid)
+            await q.answer("وضعیت انتظار ادامه ثبت شد.", show_alert=True)
+            await q.edit_message_text(
+                f"⏸ سریال «{series['name']}» در وضعیت «در انتظار ادامه» قرار گرفت. این وضعیت به معنی پایان سریال نیست؛ با انتشار قسمت جدید، روند انتشار دوباره فعال می‌شود.",
+                reply_markup=TelegramInlineKeyboardMarkup([
+                    [InlineKeyboardButton("🔙 بازگشت به سریال", callback_data=f"archive_open_{series_id}")],
+                    [InlineKeyboardButton("📋 بررسی موارد بعدی", callback_data="series_status_review")]
+                ])
+            )
         else:
             count = mark_series_completed(series_id, uid)
             auto_sent, auto_failed = await deliver_completed_series_to_active_vips(context, series_id)
@@ -6026,6 +6051,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                               "تا تعیین وضعیت، تحویل خودکار VIP برای این سریال انجام نمی‌شود."])
                 inline_rows.append([InlineKeyboardButton("⏳ تعیین وضعیت: در حال پخش", callback_data=f"series_set_ongoing_{pid}")])
                 inline_rows.append([InlineKeyboardButton("🏁 تعیین وضعیت: پایان‌یافته", callback_data=f"series_set_completed_{pid}")])
+            elif series_state == "waiting":
+                lines.append("⏸ وضعیت انتشار: در انتظار ادامه؛ سریال پایان‌یافته نیست.")
+                inline_rows.append([InlineKeyboardButton("▶️ بازگشت به در حال انتشار", callback_data=f"series_set_ongoing_{pid}")])
+                inline_rows.append([InlineKeyboardButton("🏁 اعلام پایان سریال", callback_data=f"series_finish_{pid}")])
             elif completed:
                 completion = db.execute(
                     "SELECT actual_episode_count,completed_at FROM series_completion WHERE series_id=?",
@@ -6037,7 +6066,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 lines.append("دسترسی تکمیل VIP برای این سریال متوقف شده است.")
                 inline_rows.append([InlineKeyboardButton("↩️ بازگرداندن به در حال انتشار", callback_data=f"series_reopen_{pid}")])
             elif series_state == "ongoing":
-                lines.append("پس از انتشار آخرین قسمت، گزینه اعلام پایان را انتخاب کنید.")
+                lines.append("⏳ وضعیت انتشار: در حال انتشار.")
+                inline_rows.append([InlineKeyboardButton("⏸ در انتظار ادامه", callback_data=f"series_set_waiting_{pid}")])
                 inline_rows.append([InlineKeyboardButton("✅ اعلام پایان سریال", callback_data=f"series_finish_{pid}")])
             inline_rows.append([InlineKeyboardButton("🔄 تازه‌سازی همین صفحه", callback_data=f"archive_open_{pid}_p{episode_page}")])
 

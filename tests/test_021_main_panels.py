@@ -215,5 +215,13 @@ class MainPanelNavigationTests(unittest.TestCase):
             self.assertIn(short_label, self.source)
 
 
+    def test_archive_and_episode_selection_menus_are_compact(self):
+        self.assertIn("buttons = [series_buttons[i:i + 2] for i in range(0, len(series_buttons), 2)]", self.source)
+        self.assertIn("buttons = [episode_buttons[i:i + 4] for i in range(0, len(episode_buttons), 4)]", self.source)
+        self.assertIn('InlineKeyboardButton("📺 " + str(r["name"])[:48]', self.source)
+        self.assertNotIn('("📺 " if r["active"] else "⏸ ")', self.source)
+        self.assertIn('callback_data=f"choose_series_{s[\'id\']}"', self.source)
+
+
 if __name__ == "__main__":
     unittest.main()

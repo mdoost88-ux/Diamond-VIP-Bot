@@ -4258,22 +4258,33 @@ def _episode_batch_queue_view(collecting, confirming=False):
     return "\n".join(lines), TelegramInlineKeyboardMarkup(keyboard)
 
 
-async def _edit_episode_batch_status(bot, collecting, chat_id, text_value, markup=None):
+async def _edit_episode_batch_status(bot, collecting, chat_id, text_value, markup=None, status_message_id=None):
+    # Refresh callbacks must edit the exact message that contains the pressed button.
+    if status_message_id is not None:
+        collecting["status_message_id"] = status_message_id
+        collecting["status_chat_id"] = chat_id
+
     message_id = collecting.get("status_message_id")
     target_chat_id = collecting.get("status_chat_id", chat_id)
-    if message_id:
-        try:
-            return await bot.edit_message_text(
-                chat_id=target_chat_id, message_id=message_id, text=text_value, reply_markup=markup
-            )
-        except Exception as exc:
-            # Telegram rejects no-op edits and edits to deleted/old messages.
-            if "message is not modified" not in str(exc).lower():
-                log.warning("Could not edit episode batch status message: %s", exc)
-    sent = await bot.send_message(chat_id=chat_id, text=clean_user_message_text(text_value), reply_markup=markup)
-    collecting["status_message_id"] = sent.message_id
-    collecting["status_chat_id"] = sent.chat_id
-    return sent
+    if not message_id:
+        log.warning("Cannot edit episode batch status: missing status message id (chat_id=%s)", target_chat_id)
+        return None
+
+    try:
+        return await bot.edit_message_text(
+            chat_id=target_chat_id, message_id=message_id, text=text_value, reply_markup=markup
+        )
+    except Exception as exc:
+        # Telegram reports this when the requested status is already displayed.
+        if "message is not modified" in str(exc).lower():
+            return None
+        # Do not send a replacement message: that creates duplicate status messages
+        # and hides the original edit failure.
+        log.warning(
+            "Could not edit episode batch status message (chat_id=%s, message_id=%s): %s",
+            target_chat_id, message_id, exc, exc_info=True
+        )
+        return None
 
 
 def _reschedule_episode_batch(context, user_id, chat_id):
@@ -4532,7 +4543,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.message.reply_text("صف دریافت فعالی وجود ندارد.")
             return
         status_text, status_markup = _episode_batch_queue_view(collecting)
-        await _edit_episode_batch_status(context.bot, collecting, q.message.chat_id, status_text, status_markup)
+        await _edit_episode_batch_status(
+            context.bot, collecting, q.message.chat_id, status_text, status_markup,
+            status_message_id=q.message.message_id
+        )
         return
 
     if action == "episode_batch_cancel_waiting":

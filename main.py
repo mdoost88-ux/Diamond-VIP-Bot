@@ -4301,6 +4301,23 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         try:
             db.execute("BEGIN IMMEDIATE")
+            # Recheck identity/name duplicates while holding the write lock.
+            # The preview is not a reservation: another upload may have been
+            # registered or queued before the administrator confirms this batch.
+            for item in new_items:
+                duplicate = _find_episode_duplicate(
+                    parent_id, item.get("file_id"), item.get("file_unique_id"),
+                    item.get("file_name"), exclude_session_id=state.get("session_id")
+                )
+                if duplicate:
+                    db.rollback()
+                    await q.message.reply_text(
+                        "⚠️ این قسمت در همین سریال از زمان پیش‌نمایش ثبت یا در صف قرار گرفته است؛ "
+                        "برای جلوگیری از ثبت تکراری، ذخیره گروهی متوقف شد. لطفاً فایل‌های باقی‌مانده را دوباره بررسی کنید."
+                    )
+                    context.user_data.pop("episode_batch_state", None)
+                    context.user_data.pop("admin_state", None)
+                    return
             # Move existing numbers out of the way first, then assign final
             # contiguous positions. File IDs and all delivery metadata stay intact.
             for item in combined:

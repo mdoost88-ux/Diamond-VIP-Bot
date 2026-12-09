@@ -1694,8 +1694,7 @@ def get_series_delivery_summary(user_id, series_id):
         "SELECT e.id,COALESCE(d.status,'') AS ledger_status,"
         "EXISTS(SELECT 1 FROM delivery_attempts a WHERE a.user_id=? AND a.product_id=e.id "
         "AND a.status IN ('sent','confirmed')) AS historical_sent,"
-        "EXISTS(SELECT 1 FROM content_delivery_messages m WHERE m.user_id=? AND m.product_id=e.id "
-        "AND m.deleted_at IS NULL) AS message_sent,"
+        "EXISTS(SELECT 1 FROM content_delivery_messages m WHERE m.user_id=? AND m.product_id=e.id) AS message_sent,"
         "EXISTS(SELECT 1 FROM delivery_attempts a WHERE a.user_id=? AND a.product_id=e.id "
         "AND a.status='failed') AS historical_failed "
         "FROM products e LEFT JOIN vip_episode_deliveries d "
@@ -1736,8 +1735,7 @@ def claim_episode_delivery(user_id, episode_id):
     ).fetchone()
     if not historical:
         historical = db.execute(
-            "SELECT 1 FROM content_delivery_messages WHERE user_id=? AND product_id=? "
-            "AND deleted_at IS NULL LIMIT 1", (uid, eid)
+            "SELECT 1 FROM content_delivery_messages WHERE user_id=? AND product_id=? LIMIT 1", (uid, eid)
         ).fetchone()
     if historical:
         db.execute(

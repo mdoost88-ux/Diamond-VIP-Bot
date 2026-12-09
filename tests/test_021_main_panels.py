@@ -643,6 +643,8 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('callback_data=f"download_all_{int(series_id)}_{end_index}_{round_id}"', body)
         self.assertNotIn("delivery_ack_", body)
         self.assertNotIn('"✅ دریافت کردم"', body)
+        self.assertIn('if delivery_status == "unknown":', body)
+        self.assertIn("برای جلوگیری از ارسال تکراری", body)
 
     def test_final_acknowledgement_is_attached_only_to_last_media_message(self):
         start = self.source.index("async def finalize_delivery_round(")

@@ -5468,7 +5468,6 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.message.reply_text("ارسال مجدد ثبت شد. وضعیت قبلی نامشخص بود؛ ممکن است تلگرام ارسال قبلی را پذیرفته باشد.")
         except Exception as exc:
             finish_episode_delivery(target_uid, episode_id, "unknown" if delivery_error_is_ambiguous(exc) else "failed", exc)
-            record_delivery_attempt(target_uid, episode, access_type, "admin_retry_unknown", "unknown" if delivery_error_is_ambiguous(exc) else "failed", error=exc)
             await q.message.reply_text("تلاش مجدد ناموفق بود؛ خطا ثبت شد.")
         return
 
@@ -5512,7 +5511,6 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.message.reply_text("ارسال مجدد انجام شد.")
         except Exception as retry_error:
             finish_episode_delivery(target, int(product["id"]), "unknown" if delivery_error_is_ambiguous(retry_error) else "failed", retry_error)
-            record_delivery_attempt(target, product, attempt["access_type"], "manual_retry", "unknown" if delivery_error_is_ambiguous(retry_error) else "failed", error=retry_error)
             log.exception("Manual delivery retry failed attempt=%s", attempt_id)
             await q.message.reply_text("ارسال مجدد ناموفق بود؛ خطا ثبت شد.")
         return
@@ -5577,7 +5575,6 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             finish_episode_delivery(uid, episode_id, "sent")
         except Exception as delivery_error:
             finish_episode_delivery(uid, episode_id, "unknown" if delivery_error_is_ambiguous(delivery_error) else "failed", delivery_error)
-            record_delivery_attempt(uid, episode, access_type, "episode_access", "unknown" if delivery_error_is_ambiguous(delivery_error) else "failed", error=delivery_error)
             log.exception("Purchased episode delivery failed user=%s episode=%s", uid, episode_id)
             await q.message.reply_text("ارسال این قسمت فعلاً ناموفق بود؛ کمی بعد دوباره تلاش کنید.")
         return
@@ -5835,7 +5832,6 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     finish_episode_delivery(uid, int(p["id"]), "sent")
                 except Exception as delivery_error:
                     finish_episode_delivery(uid, int(p["id"]), "unknown" if delivery_error_is_ambiguous(delivery_error) else "failed", delivery_error)
-                    record_delivery_attempt(uid, p, access_type, "episode_access", "unknown" if delivery_error_is_ambiguous(delivery_error) else "failed", error=delivery_error)
                     log.exception("Purchased episode delivery failed user=%s episode=%s", uid, p['id'])
                     await q.message.reply_text("ارسال این قسمت فعلاً ناموفق بود؛ کمی بعد دوباره تلاش کنید.")
                 return

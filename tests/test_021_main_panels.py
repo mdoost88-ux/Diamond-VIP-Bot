@@ -122,6 +122,23 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertNotIn("تنظیمات", body)
         self.assertNotIn("admin_sec_settings", self.source)
 
+    def test_admin_pages_keep_back_admin_and_home_controls_at_bottom(self):
+        persistent = next(n for n in self.tree.body
+                          if isinstance(n, ast.FunctionDef) and n.name == "persistent_admin_keyboard")
+        persistent_body = ast.get_source_segment(self.source, persistent)
+        for label in ("🔙 بازگشت", "⚙️ پنل مدیریت", "🏠 منوی اصلی"):
+            self.assertIn(f'KeyboardButton("{label}")', persistent_body)
+        self.assertNotIn("تنظیمات", persistent_body)
+
+        section_start = self.source.index('if action.startswith("admin_sec_")')
+        section_end = self.source.index('if action.startswith(("admin_role_"', section_start)
+        section_body = self.source[section_start:section_end]
+        for label in ("🔙 بازگشت", "⚙️ پنل مدیریت", "🏠 منوی اصلی"):
+            self.assertIn(f'InlineKeyboardButton("{label}"', section_body)
+        self.assertIn('callback_data="back"', section_body)
+        self.assertIn('callback_data="admin"', section_body)
+        self.assertIn('callback_data="home"', section_body)
+
     def test_owner_backup_and_staged_restore_are_wired(self):
         self.assertIn('if action == "admin_backup":', self.source)
         self.assertIn('db.backup(backup_db)', self.source)

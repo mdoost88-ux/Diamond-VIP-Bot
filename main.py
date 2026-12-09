@@ -1104,6 +1104,7 @@ async def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYP
         "⚙️ ۸. تنظیمات ربات": "admin_sec_settings",
         "🔙 پنل مدیریت": "admin", "🗃 آرشیو سریال‌ها": "archive_series", "🗂 مدیریت محتوا": "manage_products",
         "🔢 تغییر شماره قسمت": "episode_renumber_menu",
+        "🗂 فهرست و مدیریت سریال‌ها": "manage_products",
         "🗂 محتوای فعال": "manage_products", "📦 محتوای غیرفعال": "manage_inactive",
         "🗑 حذف کامل محتوا": "manage_delete",
         "➕ افزودن سریال": "add_series",
@@ -4587,7 +4588,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "series": ("🎬 مدیریت سریال و قسمت‌ها", [
                 ("➕ افزودن سریال", "add_series"),
                 ("➕ افزودن قسمت", "add_episode"),
-                ("🗂 مدیریت محتوا", "manage_products"),
+                ("🗂 فهرست و مدیریت سریال‌ها", "manage_products"),
                 ("🗃 آرشیو و پایان سریال", "archive_series"),
                 ("🔢 تغییر شماره قسمت", "episode_renumber_menu"),
                 ("💰 قیمت سریال‌ها", "product_prices"),

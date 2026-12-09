@@ -147,6 +147,8 @@ class MainPanelNavigationTests(unittest.TestCase):
         body = ast.get_source_segment(self.source, callbacks)
         self.assertIn('pagination_prefixes = (', body)
         self.assertIn('is_pagination = action.startswith(pagination_prefixes)', body)
+        self.assertIn('if action.startswith("customer_history_"):', body)
+        self.assertIn('is_pagination = int(action.rsplit("_", 1)[1]) > 0', body)
         self.assertIn('and not is_pagination', body)
         self.assertNotIn('history_stack.append("admin")', body)
         self.assertIn('context.user_data["current_page"] = f"admin_sec_{section}"', body)
@@ -273,7 +275,7 @@ class MainPanelNavigationTests(unittest.TestCase):
         body = ast.get_source_segment(self.source, callbacks)
         self.assertIn('pagination_prefixes = (', body)
         for prefix in ("admin_section_page_", "episode_page_", "orders_page_",
-                       "receipt_page_", "customer_history_", "history_page_", "vip_history_page_"):
+                       "receipt_page_", "history_page_", "vip_history_page_"):
             self.assertIn(f'"{prefix}"', body)
         self.assertIn('is_pagination = action.startswith(pagination_prefixes)', body)
         self.assertIn('and not is_pagination', body)

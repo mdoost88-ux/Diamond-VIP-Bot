@@ -98,7 +98,7 @@ def InlineKeyboardMarkup(rows, navigation=True):
         if keyboard_row:
             keyboard_rows.append(keyboard_row)
     # Most detail screens receive shared Back/Home controls. Root menu screens
-    # pass navigation=False because they are destinations, not child pages.
+    # pass navigation=True because they are destinations, not child pages.
     if not navigation:
         if "db" in globals():
             db.commit()
@@ -1414,7 +1414,7 @@ async def show_catalog(query, category, parent_id=None, page=0):
         if not rows:
             title += "\nمحتوایی ثبت نشده است."
         buttons.extend(home_menu_button_rows(is_admin(query.from_user.id)))
-        markup = InlineKeyboardMarkup(buttons, navigation=False)
+        markup = InlineKeyboardMarkup(buttons, navigation=True)
     elif category == "episode":
         # Never expose an episode catalogue until the caller has a valid entitlement.
         uid = int(query.from_user.id)
@@ -5959,7 +5959,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
                 [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")],
                 [InlineKeyboardButton("🔙 بازگشت", callback_data="back")]
-            ], navigation=False))
+            ], navigation=True))
         return
 
     if action == "vip":
@@ -5977,10 +5977,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         buttons.append([InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")])
         if not any(row and getattr(row[0], "callback_data", "").startswith("plan_") for row in buttons):
             await q.edit_message_text("در حال حاضر پلن فعالی برای خرید وجود ندارد.",
-                                      reply_markup=InlineKeyboardMarkup(buttons, navigation=False))
+                                      reply_markup=InlineKeyboardMarkup(buttons, navigation=True))
             return
         await q.edit_message_text("👑 اشتراک Diamond VIP\nمدت اشتراک را انتخاب کنید:",
-                                  reply_markup=InlineKeyboardMarkup(buttons, navigation=False))
+                                  reply_markup=InlineKeyboardMarkup(buttons, navigation=True))
         return
 
     if action.startswith("plan_"):
@@ -5990,7 +5990,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
                     [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")],
                     [InlineKeyboardButton("🔙 بازگشت", callback_data="back")]
-                ], navigation=False))
+                ], navigation=True))
             return
         months = int(action.split("_", 1)[1])
         if months not in range(1, 13):
@@ -6031,7 +6031,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if action == "my_subscription":
         if is_admin(uid):
             await q.edit_message_text("💎 وضعیت حساب مدیر\n\nدسترسی کامل به تمام منوها و محتوای مدیریتی فعال است.\nبرای مدیر خرید اشتراک یا پرداخت لازم نیست.",
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")], [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")]], navigation=False))
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")], [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")]], navigation=True))
             return
         sub = db.execute("SELECT * FROM subscriptions WHERE user_id=?", (uid,)).fetchone()
         if not sub:
@@ -6039,7 +6039,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "هنوز اشتراک VIP برای حساب شما ثبت نشده است.",
                 reply_markup=InlineKeyboardMarkup(
                     [[InlineKeyboardButton("👑 خرید اشتراک", callback_data="vip")]] +
-                    home_menu_button_rows(is_admin(uid)), navigation=False)
+                    home_menu_button_rows(is_admin(uid)), navigation=True)
             )
             return
 
@@ -6079,7 +6079,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             reply_markup=InlineKeyboardMarkup(
                 ([[InlineKeyboardButton("📚 انتخاب سریال‌های VIP", callback_data="vip_catalog")]] if active and vip_catalog_requires_selection() else []) +
                 [[InlineKeyboardButton("📚 محتوای دریافت‌شده در VIP", callback_data="vip_history")]] +
-                home_menu_button_rows(is_admin(uid)), navigation=False)
+                home_menu_button_rows(is_admin(uid)), navigation=True)
         )
         return
 
@@ -6163,7 +6163,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         buttons.extend(home_menu_button_rows(is_admin(uid)))
         await q.edit_message_text(
             clean_user_message_text("\n".join(lines)),
-            reply_markup=InlineKeyboardMarkup(buttons, navigation=False)
+            reply_markup=InlineKeyboardMarkup(buttons, navigation=True)
         )
         return
 
@@ -6242,7 +6242,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         buttons.extend(home_menu_button_rows(is_admin(uid)))
         await q.edit_message_text(
             clean_user_message_text("\n".join(lines)),
-            reply_markup=InlineKeyboardMarkup(buttons, navigation=False)
+            reply_markup=InlineKeyboardMarkup(buttons, navigation=True)
         )
         return
 
@@ -7030,12 +7030,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 for s in series
             ]
             buttons = [series_buttons[i:i + 2] for i in range(0, len(series_buttons), 2)]
-            buttons.append([
-                InlineKeyboardButton("🔙 بازگشت", callback_data="back"),
-                InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin"),
-                InlineKeyboardButton("🏠 منوی اصلی", callback_data="home"),
-            ])
-            await q.message.reply_text("سریال را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(buttons, navigation=False))
+            await q.message.reply_text("سریال را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(buttons))
             return
         context.user_data["admin_state"] = "new_name"
         context.user_data["new_kind"] = "series"

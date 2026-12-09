@@ -5684,6 +5684,20 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if action == "history" or action.startswith("history_page_"):
+        # Administrators have permanent management access; their own account
+        # must never be shown the customer-facing "no purchases" empty state.
+        if is_admin(uid):
+            await q.edit_message_text(
+                "🛡️ دسترسی مدیریتی Diamond VIP\n\n"
+                "این بخش برای مدیر است؛ نیازی به خرید یا ثبت سفارش ندارید.\n"
+                "دسترسی شما به سریال‌ها و قسمت‌ها از طریق پنل مدیریت، دائمی و بدون پرداخت است.",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("🗃 ورود به آرشیو سریال‌ها", callback_data="archive_series")],
+                    [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
+                    [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")],
+                ])
+            )
+            return
         # Single-series purchases are reported separately from VIP periods.
         try:
             if q.message and q.message.reply_markup:

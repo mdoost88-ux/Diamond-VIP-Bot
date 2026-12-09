@@ -65,12 +65,13 @@ class ExplicitSeriesStatusTests(unittest.TestCase):
         namespace["db"] = DB({"status": "ongoing"})
         self.assertEqual(namespace["get_series_status"](42), "ongoing")
 
-    def test_vip_catalog_backfill_requires_explicit_ongoing_status(self):
+    def test_vip_catalog_backfill_includes_completed_and_ongoing_series(self):
         tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
         function = next(node for node in tree.body if isinstance(node, ast.AsyncFunctionDef) and node.name == "deliver_catalog_to_vip")
         sql = " ".join(node.value for node in ast.walk(function) if isinstance(node, ast.Constant) and isinstance(node.value, str) and "series_status" in node.value)
-        self.assertIn("st.status='ongoing'", sql)
-        self.assertIn("JOIN series_status", sql)
+        self.assertIn("st.status IN ('ongoing','completed')", sql)
+        self.assertIn("c.series_id IS NOT NULL", sql)
+        self.assertIn("LEFT JOIN series_completion", sql)
 
     def test_new_episode_classifies_unknown_legacy_series_as_ongoing(self):
         tree = ast.parse(SOURCE.read_text(encoding="utf-8"))

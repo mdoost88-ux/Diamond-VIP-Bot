@@ -2845,16 +2845,31 @@ async def render_customer_history(message, user_id, offset=0):
 
 
 def mark_stale_episode_deliveries_unknown(minutes=15):
-    """Mark interrupted sends unknown instead of blindly resending possibly delivered media."""
+    """Reconcile known successes; mark only unverifiable interrupted sends unknown."""
     cutoff = stamp(now() - timedelta(minutes=max(1, int(minutes))))
+    db.execute(
+        "UPDATE vip_episode_deliveries SET status='sent',sent_at=COALESCE(sent_at,?),error=NULL "
+        "WHERE status='sending' AND ("
+        "EXISTS(SELECT 1 FROM delivery_attempts a WHERE a.user_id=vip_episode_deliveries.user_id "
+        "AND a.product_id=vip_episode_deliveries.episode_id AND a.status IN ('sent','confirmed')) "
+        "OR EXISTS(SELECT 1 FROM content_delivery_messages m WHERE m.user_id=vip_episode_deliveries.user_id "
+        "AND m.product_id=vip_episode_deliveries.episode_id))",
+        (stamp(),)
+    )
     cur = db.execute(
         "UPDATE vip_episode_deliveries SET status='unknown',"
         "error=COALESCE(error,'نتیجه ارسال تلگرام پس از توقف فرایند قابل احراز نیست؛ بررسی دستی لازم است') "
-        "WHERE status='sending' AND last_attempt_at IS NOT NULL AND last_attempt_at<=?",
+        "WHERE status='sending' AND last_attempt_at IS NOT NULL AND last_attempt_at<=? "
+        "AND NOT EXISTS(SELECT 1 FROM delivery_attempts a WHERE a.user_id=vip_episode_deliveries.user_id "
+        "AND a.product_id=vip_episode_deliveries.episode_id AND a.status IN ('sent','confirmed')) "
+        "AND NOT EXISTS(SELECT 1 FROM content_delivery_messages m WHERE m.user_id=vip_episode_deliveries.user_id "
+        "AND m.product_id=vip_episode_deliveries.episode_id)",
         (cutoff,)
     )
     db.commit()
     return max(0, int(cur.rowcount or 0))
+
+
 
 
 async def show_failed_deliveries(update: Update, context: ContextTypes.DEFAULT_TYPE):

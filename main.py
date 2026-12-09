@@ -5467,6 +5467,21 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.message.reply_text("این پلن در حال حاضر فعال نیست.")
             return
         price = int(price_row["value"])
+        # Reuse an existing pending VIP order on repeated taps instead of
+        # creating duplicate payment requests for the same user and plan.
+        pending = db.execute(
+            "SELECT id FROM orders WHERE user_id=? AND product_id=? AND status='pending' "
+            "ORDER BY id DESC LIMIT 1",
+            (uid, -months)
+        ).fetchone()
+        if pending:
+            context.user_data["waiting_receipt"] = int(pending["id"])
+            await q.message.reply_text(
+                f"⏳ برای اشتراک {months} ماهه، سفارش شماره {pending['id']} قبلاً ثبت شده و هنوز در انتظار بررسی است.\n"
+                f"مبلغ: {money(price)}\nشماره کارت: {CARD_NUMBER}\n\n"
+                "برای ادامه، رسید همین سفارش را ارسال کنید؛ سفارش تکراری ساخته نمی‌شود."
+            )
+            return
         cur = db.execute(
             "INSERT INTO orders(user_id,product_id,amount,created) VALUES(?,?,?,?)",
             (uid, -months, price, stamp())

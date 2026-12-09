@@ -269,6 +269,15 @@ class MainPanelNavigationTests(unittest.TestCase):
             self.assertIn(short_label, self.source)
 
 
+    def test_admin_section_pagination_back_returns_to_page_one_of_same_section(self):
+        callbacks = next(n for n in self.tree.body
+                         if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
+        body = ast.get_source_segment(self.source, callbacks)
+        self.assertIn('if current_page.startswith("admin_section_page_"):', body)
+        self.assertIn('action = f"admin_sec_{section_name}"', body)
+        self.assertIn('elif action.startswith("admin_section_page_"):', body)
+        self.assertIn('context.user_data["current_page"] = action', body)
+
     def test_pagination_does_not_add_back_history_levels(self):
         callbacks = next(n for n in self.tree.body
                          if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")

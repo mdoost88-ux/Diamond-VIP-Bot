@@ -1557,6 +1557,77 @@ def set_delivery_round_episode(round_id, episode_id, status, message_id=None, er
     db.commit()
 
 
+async def refresh_delivery_round_admin_report(bot, round_id):
+    """Create or edit the single admin report attached to a delivery round."""
+    row = db.execute("SELECT * FROM delivery_rounds WHERE id=?", (int(round_id),)).fetchone()
+    if not row:
+        return
+    items = db.execute(
+        """SELECT r.episode_id,r.status,r.error_text,p.name,p.file_name
+           FROM delivery_round_episodes r JOIN products p ON p.id=r.episode_id
+           WHERE r.round_id=? ORDER BY p.episode_number,p.id""", (int(round_id),)
+    ).fetchall()
+    try:
+        chat = await bot.get_chat(int(row["user_id"]))
+        display_name = " ".join(
+            part for part in (
+                str(getattr(chat, "first_name", "") or "").strip(),
+                str(getattr(chat, "last_name", "") or "").strip()
+            ) if part
+        ) or "ثبت‌نشده"
+        username = getattr(chat, "username", None)
+    except Exception:
+        log.exception("Could not load customer profile for delivery round=%s", round_id)
+        display_name, username = "قابل دریافت نبود", None
+    sent = sum(1 for item in items if item["status"] == "sent")
+    failed = [item for item in items if item["status"] == "failed"]
+    pending = sum(1 for item in items if item["status"] == "pending")
+    if row["status"] == "acknowledged":
+        ack_status = "✅ دریافت کامل توسط خریدار تأیید شد"
+    elif row["status"] == "awaiting_ack":
+        ack_status = "⏳ منتظر تأیید دریافت خریدار"
+    else:
+        ack_status = "⚠️ ارسال ناقص؛ نیازمند پیگیری"
+    lines = [
+        "📦 گزارش نوبت تحویل Diamond VIP",
+        f"نوع خرید: {'خرید تکی سریال' if row['access_type']=='purchase' else 'اشتراک VIP'}",
+        f"نام خریدار: {display_name}",
+        f"شناسه تلگرام: {int(row['user_id'])}",
+        f"آدرس تلگرام: @{username if username else 'ندارد'}",
+        f"شناسه نوبت: {int(round_id)} | شناسه سریال: {int(row['series_id'])}",
+        f"کل قسمت‌ها: {int(row['expected_count'])}",
+        f"ارسال موفق: {sent} | در انتظار: {pending} | ناموفق: {len(failed)}",
+        f"وضعیت دریافت: {ack_status}",
+        "",
+        "فهرست فایل‌ها:"
+    ]
+    for item in items:
+        filename = str(item["file_name"] or item["name"] or "نامشخص")
+        label = "ارسال موفق" if item["status"] == "sent" else (
+            "ناموفق" if item["status"] == "failed" else "در انتظار"
+        )
+        lines.append(f"• قسمت {int(item['episode_id'])}: {filename} — {label}")
+        if item["status"] == "failed" and item["error_text"]:
+            lines.append(f"  علت: {str(item['error_text'])[:250]}")
+    report = "\n".join(lines)
+    if len(report) > 3900:
+        report = report[:3850] + "\n… ادامه فهرست در آرشیو قسمت‌ها"
+    try:
+        if row["admin_report_message_id"]:
+            await bot.edit_message_text(
+                chat_id=ADMIN_ID, message_id=int(row["admin_report_message_id"]), text=report
+            )
+        else:
+            message = await bot.send_message(chat_id=ADMIN_ID, text=report)
+            db.execute(
+                "UPDATE delivery_rounds SET admin_report_message_id=? WHERE id=?",
+                (int(message.message_id), int(round_id))
+            )
+            db.commit()
+    except Exception:
+        log.exception("Could not refresh admin delivery report round=%s", round_id)
+
+
 async def finalize_delivery_round(bot, round_id):
     """Expose one acknowledgement on the final media message and create one editable admin report."""
     round_row = db.execute("SELECT * FROM delivery_rounds WHERE id=?", (int(round_id),)).fetchone()
@@ -1571,6 +1642,7 @@ async def finalize_delivery_round(bot, round_id):
             any(row["status"] != "sent" or not row["customer_message_id"] for row in episodes)):
         db.execute("UPDATE delivery_rounds SET status='incomplete' WHERE id=?", (int(round_id),))
         db.commit()
+        await refresh_delivery_round_admin_report(bot, round_id)
         return False
     last_message_id = int(episodes[-1]["customer_message_id"])
     try:
@@ -1593,36 +1665,7 @@ async def finalize_delivery_round(bot, round_id):
         (last_message_id, stamp(), int(round_id))
     )
     db.commit()
-    try:
-        chat = await bot.get_chat(int(round_row["user_id"]))
-        first = str(getattr(chat, "first_name", "") or "").strip()
-        last = str(getattr(chat, "last_name", "") or "").strip()
-        display_name = " ".join(part for part in (first, last) if part) or "ثبت‌نشده"
-        username = getattr(chat, "username", None)
-        episode_names = "، ".join(
-            f"{index + 1}. {str(row['name'] or 'بدون نام')}"
-            for index, row in enumerate(episodes)
-        )
-        report = (
-            "📦 گزارش نوبت تحویل Diamond VIP\n"
-            f"نوع خرید: {'خرید تکی سریال' if round_row['access_type']=='purchase' else 'اشتراک VIP'}\n"
-            f"نام خریدار: {display_name}\n"
-            f"شناسه تلگرام: {int(round_row['user_id'])}\n"
-            f"آدرس تلگرام: @{username if username else 'ندارد'}\n"
-            f"شناسه نوبت: {int(round_id)}\n"
-            f"شناسه سریال: {int(round_row['series_id'])}\n"
-            f"کل قسمت‌ها: {len(episodes)} | ارسال موفق: {len(episodes)}\n"
-            "نام قسمت‌ها: " + episode_names + "\n"
-            "وضعیت دریافت خریدار: منتظر تأیید دریافت"
-        )
-        admin_message = await bot.send_message(chat_id=ADMIN_ID, text=report)
-        db.execute(
-            "UPDATE delivery_rounds SET admin_report_message_id=? WHERE id=?",
-            (int(admin_message.message_id), int(round_id))
-        )
-        db.commit()
-    except Exception:
-        log.exception("Could not create admin delivery report round=%s", round_id)
+    await refresh_delivery_round_admin_report(bot, round_id)
     return True
 
 
@@ -1667,19 +1710,7 @@ async def acknowledge_delivery_round(query, user_id, round_id):
             await query.message.edit_reply_markup(reply_markup=None)
         except Exception:
             log.exception("Could not edit customer final delivery message round=%s", round_id)
-    if row["admin_report_message_id"]:
-        try:
-            await query.get_bot().edit_message_text(
-                chat_id=ADMIN_ID, message_id=int(row["admin_report_message_id"]),
-                text=(
-                    "📦 گزارش نوبت تحویل Diamond VIP\n"
-                    f"شناسه نوبت: {int(round_id)}\n"
-                    f"شناسه تلگرام خریدار: {int(user_id)}\n"
-                    "وضعیت دریافت خریدار: ✅ دریافت کامل تأیید شد"
-                )
-            )
-        except Exception:
-            log.exception("Could not update admin delivery report round=%s", round_id)
+    await refresh_delivery_round_admin_report(query.get_bot(), round_id)
     await query.answer("تأیید دریافت کامل ثبت شد.")
     return
 
@@ -2721,6 +2752,7 @@ async def deliver_series_batch(update, context, series_id, start_index=0, round_
             log.exception("Series batch delivery failed user=%s episode=%s", uid, episode["id"])
             db.execute("UPDATE delivery_rounds SET status='incomplete' WHERE id=?", (round_id,))
             db.commit()
+            await refresh_delivery_round_admin_report(context.bot, round_id)
             await query.edit_message_text(
                 f"⚠️ ارسال در قسمت {_episode_display_number(episode)} متوقف شد. "
                 "قسمت‌های ارسال‌نشده را می‌توانید از همین نوبت دوباره دریافت کنید.",
@@ -2732,6 +2764,7 @@ async def deliver_series_batch(update, context, series_id, start_index=0, round_
             return
         await asyncio.sleep(0.35)
     if end_index < len(episodes):
+        await refresh_delivery_round_admin_report(context.bot, round_id)
         await query.edit_message_text(
             f"✅ {sent_count} قسمت در این مرحله ارسال شد. برای ادامهٔ همین نوبت، دکمه را بزنید.\n"
             f"پیشرفت: {end_index} از {len(episodes)}",

@@ -4149,7 +4149,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "episode_renumber_series_", "episode_renumber_pick_", "teaser_build_", "choose_series_",
         "episode_page_", "orders_page_", "receipt_page_",
         "seriesprice_", "pickprice_", "bulkprice_",
-        "episode_batch_count_", "episode_batch_resume_", "customer_history_", "admin_section_page_",
+        "episode_batch_count_", "episode_batch_resume_", "customer_history_", "admin_sec_", "admin_section_page_",
     )
     nav_actions = {
         "home", "series", "movies", "vip", "my_subscription",

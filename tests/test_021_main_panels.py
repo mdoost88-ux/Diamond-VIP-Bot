@@ -356,6 +356,14 @@ class MainPanelNavigationTests(unittest.TestCase):
         menu_end = body.index('if action.startswith("episode_renumber_series_"):', menu_start)
         self.assertIn('callback_data="back"', body[menu_start:menu_end])
 
+    def test_backup_back_returns_to_maintenance_heading(self):
+        callbacks = next(n for n in self.tree.body
+                         if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
+        body = ast.get_source_segment(self.source, callbacks)
+        self.assertIn('"admin_backup", "admin_restore_prompt"', body)
+        self.assertIn('elif current_page in ("admin_backup", "admin_restore_prompt"):', body)
+        self.assertIn('back_anchor_prefixes = ("admin_sec_maintenance",)', body)
+
     def test_restore_cancel_returns_to_maintenance_and_cleans_staging(self):
         callbacks = next(n for n in self.tree.body
                          if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")

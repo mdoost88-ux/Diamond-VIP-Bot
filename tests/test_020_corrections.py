@@ -197,9 +197,49 @@ class AdminCorrectionWiringTests(unittest.TestCase):
                       "vip_deliveries", "delivery_acknowledgements"):
             self.assertIn(table, self.source)
 
-    def test_vip_catalog_requires_explicit_ongoing_status(self):
-        self.assertIn("JOIN series_status st ON st.series_id=p.id AND st.status='ongoing'", self.source)
-        self.assertIn("وضعیت یا دسترسی سریال تغییر کرده است؛ سهمیه مصرف نشد.", self.source)
+    def test_vip_catalog_includes_completed_and_unfinished_series(self):
+        start = self.source.index("async def show_vip_series_choices")
+        end = self.source.index("\nasync def ", start + 1)
+        catalog = self.source[start:end]
+        self.assertIn("st.status IN ('ongoing','completed')", catalog)
+        self.assertIn("sc.series_id IS NOT NULL", catalog)
+        self.assertIn("سریال انتخاب‌شده از قسمت اول تا آخرین قسمت", catalog)
+
+        delivery_start = self.source.index("async def deliver_catalog_to_vip")
+        delivery_end = self.source.index("\nasync def ", delivery_start + 1)
+        delivery = self.source[delivery_start:delivery_end]
+        self.assertIn("st.status IN ('ongoing','completed')", delivery)
+        self.assertIn("c.series_id IS NOT NULL", delivery)
+
+        process_start = self.source.index("async def process_vip_delivery")
+        process_end = self.source.index("\nasync def ", process_start + 1)
+        process = self.source[process_start:process_end]
+        self.assertIn("existing_episodes", process)
+        self.assertIn("_episode_sort_key", process)
+
+    def test_configured_owner_bypasses_all_callback_restrictions(self):
+        tree = ast.parse(self.source)
+        wanted = {"admin_role_for", "admin_can_callback"}
+        nodes = [
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name in wanted
+        ]
+        self.assertEqual({node.name for node in nodes}, wanted)
+        db = sqlite3.connect(":memory:")
+        db.row_factory = sqlite3.Row
+        db.execute("""CREATE TABLE admin_users (
+            user_id INTEGER PRIMARY KEY, role TEXT, is_active INTEGER
+        )""")
+        db.execute("INSERT INTO admin_users(user_id,role,is_active) VALUES(123,'support',1)")
+        namespace = {"db": db, "ADMIN_ID": 999}
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), str(SOURCE), "exec"), namespace)
+        allowed = namespace["admin_can_callback"]
+        self.assertTrue(allowed(999, "admin_roles_info"))
+        self.assertTrue(allowed(999, "admin_sec_roles"))
+        self.assertTrue(allowed(999, "delete_receipt_123"))
+        self.assertFalse(allowed(123, "admin_roles_info"))
+        self.assertFalse(allowed(123, "admin_sec_roles"))
+        db.close()
 
     def test_pending_order_cleanup_is_atomic_and_receipt_aware(self):
         self.assertIn('SAVEPOINT purge_pending_order', self.source)

@@ -3638,6 +3638,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         message=raw_q.message, edit_message_text=bottom_reply)
     uid, action = q.from_user.id, q.data
 
+    if action in ("movies", "archive_movies") or action.startswith("movie_"):
+        await q.answer("در نسخه فعلی Diamond VIP فقط سریال‌ها و قسمت‌های آن‌ها پشتیبانی می‌شوند.", show_alert=True)
+        return
+
     # Administrators must enter the management archive from the Series shortcut.
     # The customer catalog uses product_<id> callbacks that intentionally show
     # purchase buttons; routing an admin through that path caused the admin
@@ -4194,10 +4198,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "episode_batch_count_", "episode_batch_resume_", "customer_history_", "admin_sec_", "admin_section_page_",
     )
     nav_actions = {
-        "home", "series", "movies", "vip", "my_subscription",
+        "home", "series", "vip", "my_subscription",
         "history", "vip_history", "vip_catalog", "admin", "manage_products", "vip_migration_review",
         "manage_inactive", "manage_delete", "manage_subscriptions",
-        "archive_admin", "archive_movies", "archive_series", "archive_search", "series_upload_review",
+        "archive_admin", "archive_series", "archive_search", "series_upload_review",
         "series_status_review", "teaser_series", "episode_renumber_menu", "add_series_new",
         "archive_search_results",
         "catalog_report", "reports", "delivery_report_purchase", "delivery_report_vip", "customers", "customer_lookup", "orders", "receipt_archive", "dashboard",
@@ -4304,7 +4308,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         target_menu = "vip"
     elif action == "admin" or action in ("add_series", "add_episode") or action.startswith("choose_series_"):
         target_menu = "admin"
-    elif is_admin(uid) and (action in ("manage_products", "manage_inactive", "manage_delete", "archive_admin", "archive_movies", "archive_series", "archive_search", "series_upload_review") or action.startswith(("deactivate_", "activate_", "delete_", "confirmdelete_", "archive_open_", "archive_preview_", "archive_editname_", "archive_editnumber_", "archive_editprice_", "archive_replace_", "archive_dups_", "series_reopen_", "series_finish_"))):
+    elif is_admin(uid) and (action in ("manage_products", "manage_inactive", "manage_delete", "archive_admin", "archive_series", "archive_search", "series_upload_review") or action.startswith(("deactivate_", "activate_", "delete_", "confirmdelete_", "archive_open_", "archive_preview_", "archive_editname_", "archive_editnumber_", "archive_editprice_", "archive_replace_", "archive_dups_", "series_reopen_", "series_finish_"))):
         target_menu = "content"
     elif is_admin(uid) and context.user_data.get("bottom_menu") in ("admin", "content"):
         target_menu = context.user_data.get("bottom_menu")

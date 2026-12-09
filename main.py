@@ -4400,9 +4400,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 ("💰 قیمت سریال‌ها", "product_prices"),
                 ("👑 قیمت پلن‌های VIP", "prices"),
             ]),
-            "delivery": ("📨 کنترل ارسال و رسیدها", [
-                ("⚠️ صف ارسال‌های ناموفق", "failed_deliveries"),
-                ("🧾 آرشیو رسیدها", "receipt_archive"),
+            "delivery": ("📨 کنترل ارسال", [
+                ("⚠️ صف ارسال‌های ناموفق و نامشخص", "failed_deliveries"),
             ]),
             "reports": ("📊 گزارش‌های مدیریتی", [
                 ("📊 گزارش فروش تکی و VIP", "reports"),

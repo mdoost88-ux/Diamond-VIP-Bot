@@ -929,6 +929,7 @@ def main_keyboard(admin=False):
         [InlineKeyboardButton("🛒 خرید تکی سریال", callback_data="series")],
         [InlineKeyboardButton("💎 خرید اشتراک VIP", callback_data="vip")],
         [InlineKeyboardButton("🔢 انتخاب سریال‌های VIP", callback_data="vip_catalog")],
+        [InlineKeyboardButton("👁 مشاهده سریال‌ها", callback_data="view_series")],
         [InlineKeyboardButton("📦 سفارش‌های من", callback_data="history")],
         [InlineKeyboardButton("📅 وضعیت اشتراک من", callback_data="my_subscription")],
         [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")],
@@ -4372,7 +4373,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
     nav_actions = {
         "home", "series", "vip", "my_subscription",
-        "history", "vip_history", "vip_catalog", "admin", "manage_products", "vip_migration_review",
+        "history", "vip_history", "vip_catalog", "view_series", "admin", "manage_products", "vip_migration_review",
         "manage_inactive", "manage_delete", "manage_subscriptions",
         "archive_admin", "archive_series", "archive_search", "series_upload_review",
         "series_status_review", "teaser_series", "episode_renumber_menu", "add_series_new",
@@ -5013,6 +5014,29 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
             return
         await show_catalog(q, "series")
+        return
+
+    if action == "view_series":
+        if is_admin(uid):
+            await q.answer("این بخش مخصوص مشاهده محتوای کاربران است.", show_alert=True)
+            return
+        await show_catalog(q, "view_series")
+        return
+
+    if action.startswith("viewseries_"):
+        try:
+            series_id = int(action.split("_", 1)[1])
+            await show_catalog(q, "view_episode", series_id, 0)
+        except (TypeError, ValueError):
+            await q.answer("شناسه سریال نامعتبر است.", show_alert=True)
+        return
+
+    if action.startswith("view_episode_page_"):
+        try:
+            _, _, _, series_id, page = action.split("_")
+            await show_catalog(q, "view_episode", int(series_id), int(page))
+        except (TypeError, ValueError):
+            await q.answer("صفحه درخواستی نامعتبر است.", show_alert=True)
         return
 
     if action.startswith("episode_page_"):

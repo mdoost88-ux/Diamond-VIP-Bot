@@ -4520,8 +4520,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             back_anchor_prefixes = ("prices",)
         elif current_page.startswith("vip_toggle_"):
             back_anchor_prefixes = ("vip_catalog",)
-        elif current_page.startswith("seriesprice_"):
+        elif current_page.startswith(("seriesprice_", "bulkprice_", "pickprice_")):
             back_anchor_prefixes = ("product_prices",)
+        elif current_page == "finish_price_selection":
+            back_anchor_prefixes = ("pickprice_",)
         elif current_page.startswith(("episode_renumber_series_", "episode_renumber_pick_")):
             back_anchor_prefixes = ("episode_renumber_menu",)
         elif current_page.startswith("customer_history_"):
@@ -4563,7 +4565,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 ("archive_series", ("archive_open_", "archive_preview_", "archive_editname_", "archive_editnumber_", "archive_editprice_", "archive_replace_", "archive_dups_", "series_finish_", "series_reopen_")),
                 ("prices", ("vip_edit_", "vip_setprice_", "vip_plan_toggle_")),
                 ("vip_catalog", ("vip_toggle_",)),
-                ("product_prices", ("seriesprice_",)),
+                ("product_prices", ("seriesprice_", "bulkprice_", "pickprice_")),\n                ("pickprice_", ("finish_price_selection",)),
                 ("episode_renumber_menu", ("episode_renumber_series_", "episode_renumber_pick_")),
                 ("customer_lookup", ("customer_history_",)),
                 ("vip_migration_review", ("vip_migration_review_user_",)),

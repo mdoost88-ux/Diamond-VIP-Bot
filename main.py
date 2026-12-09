@@ -1628,6 +1628,35 @@ async def refresh_delivery_round_admin_report(bot, round_id):
         log.exception("Could not refresh admin delivery report round=%s", round_id)
 
 
+async def send_episode_delivery_round(bot, user_id, series, episode, access_type, event_type, caption=None):
+    """Send a one-episode delivery round with one final customer confirmation button."""
+    uid = int(user_id)
+    round_id = create_delivery_round(uid, int(series["id"]), access_type, [int(episode["id"])])
+    try:
+        message = await send_stored_media(
+            bot, uid, episode,
+            caption or f"{series['name']} - قسمت {_episode_display_number(episode):02d} - {episode['name']}"
+        )
+        log_delivery_message(uid, int(episode["id"]), message)
+        record_delivery_attempt(uid, episode, access_type, event_type, "sent", message=message)
+        log_content_delivery(uid, int(episode["id"]), access_type, event_type)
+        if access_type == "vip":
+            record_vip_series_start(uid, int(series["id"]), int(episode["id"]))
+        set_delivery_round_episode(round_id, int(episode["id"]), "sent", message.message_id)
+        await finalize_delivery_round(bot, round_id)
+        return message
+    except Exception as exc:
+        set_delivery_round_episode(round_id, int(episode["id"]), "failed", error=exc)
+        db.execute("UPDATE delivery_rounds SET status='incomplete' WHERE id=?", (round_id,))
+        db.commit()
+        record_delivery_attempt(
+            uid, episode, access_type, event_type,
+            "unknown" if delivery_error_is_ambiguous(exc) else "failed", error=exc
+        )
+        await refresh_delivery_round_admin_report(bot, round_id)
+        raise
+
+
 async def finalize_delivery_round(bot, round_id):
     """Expose one acknowledgement on the final media message and create one editable admin report."""
     round_row = db.execute("SELECT * FROM delivery_rounds WHERE id=?", (int(round_id),)).fetchone()
@@ -2929,36 +2958,29 @@ async def deliver_catalog_to_vip(context, user_id):
 
 
 async def notify_purchased_series_episode(context, user_id, series, episode):
-    """Notify a permanent series buyer with a fresh link to the updated episode library."""
-    # A prior text notice is not proof that the episode media was delivered.
-    # The shared per-episode ledger below prevents duplicate successful media sends.
-    if not claim_episode_delivery(int(user_id), int(episode["id"])):
+    """Deliver one newly published episode to a permanent buyer as a confirmed round."""
+    uid = int(user_id)
+    if not claim_episode_delivery(uid, int(episode["id"])):
         return "skipped"
     try:
-        caption = (
-            f"🔔 قسمت جدید سریال خریداری‌شده شما منتشر شد.\n"
-            f"سریال: {series['name']}\n"
-            f"قسمت جدید: {_episode_display_number(episode):02d} - {episode['name']}"
+        await send_episode_delivery_round(
+            context.bot, uid, series, episode, "purchase", "new_episode_notification",
+            caption=(f"🔔 قسمت جدید سریال خریداری‌شده شما منتشر شد.\n"
+                     f"سریال: {series['name']}\n"
+                     f"قسمت جدید: {_episode_display_number(episode):02d} - {episode['name']}")
         )
-        # Permanent purchase grants delivery of every newly published episode.
-        sent_message = await send_stored_media(
-            context.bot, int(user_id), episode,
-            f"{series['name']} - قسمت {_episode_display_number(episode):02d} - {episode['name']}",
-            reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton(
-                "✅ دریافت کردم", callback_data=f"delivery_ack_{int(episode['id'])}"
-            )]])
-        )
-        log_delivery_message(int(user_id), int(episode["id"]), sent_message)
-        record_delivery_attempt(int(user_id), episode, "purchase", "new_episode_notification", "sent", message=sent_message)
-        finish_episode_delivery(int(user_id), int(episode["id"]), "sent")
-        log_content_delivery(int(user_id), int(episode["id"]), "purchase", "new_episode_notification")
+        finish_episode_delivery(uid, int(episode["id"]), "sent")
         return "sent"
     except Exception as exc:
-        record_delivery_attempt(int(user_id), episode, "purchase", "new_episode_notification", "unknown" if delivery_error_is_ambiguous(exc) else "failed", error=exc)
-        finish_episode_delivery(int(user_id), int(episode["id"]), "unknown" if delivery_error_is_ambiguous(exc) else "failed", exc)
+        finish_episode_delivery(
+            uid, int(episode["id"]),
+            "unknown" if delivery_error_is_ambiguous(exc) else "failed", exc
+        )
         log.exception("Permanent-purchase episode notification failed user=%s episode=%s",
                       user_id, episode["id"])
         return "unknown" if delivery_error_is_ambiguous(exc) else "failed"
+
+
 
 
 async def deliver_new_content_to_active_vips(context, product_id, notify_admin=True, target_user_id=None):
@@ -3127,21 +3149,13 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
                 (stamp(), user_id, int(published["id"]))
             )
             db.commit()
+            access_type = "purchase" if has_purchase_access(user_id, product) else "vip"
             try:
-                delivered = await send_stored_media(
-                    context.bot, user_id, published,
-                    f"💎 قسمت جدید سریال | {product['name']} - قسمت {_episode_display_number(published):02d} - {published['name']}",
-                    reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton(
-                        "✅ دریافت کردم", callback_data=f"delivery_ack_{int(published['id'])}"
-                    )]])
+                delivered = await send_episode_delivery_round(
+                    context.bot, user_id, product, published, access_type,
+                    "new_episode_auto_delivery",
+                    caption=f"💎 قسمت جدید سریال | {product['name']} - قسمت {_episode_display_number(published):02d} - {published['name']}"
                 )
-                log_delivery_message(user_id, published["id"], delivered)
-                access_type = "purchase" if has_purchase_access(user_id, product) else "vip"
-                record_delivery_attempt(user_id, published, access_type, "new_episode_auto_delivery", "sent", message=delivered)
-                if currently_vip and not has_purchase_access(user_id, product):
-                    record_vip_series_start(user_id, product["id"], published["id"], at_time=now())
-                access_type = "purchase" if has_purchase_access(user_id, product) else "vip"
-                log_content_delivery(user_id, published["id"], access_type, "new_episode_auto_delivery")
                 db.execute(
                     "UPDATE vip_episode_deliveries SET status='sent',sent_at=?,error=NULL WHERE user_id=? AND episode_id=?",
                     (stamp(), user_id, int(published["id"]))
@@ -3149,8 +3163,6 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
                 db.commit()
                 sent += 1
             except Exception as exc:
-                access_type = "purchase" if has_purchase_access(user_id, product) else "vip"
-                record_delivery_attempt(user_id, published, access_type, "new_episode_auto_delivery", "failed", error=exc)
                 db.execute(
                     "UPDATE vip_episode_deliveries SET status='failed',error=? WHERE user_id=? AND episode_id=?",
                     (str(exc)[:500], user_id, int(published["id"]))
@@ -5359,17 +5371,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         access_type = "purchase" if has_purchase_access(target_uid, parent) else "vip"
         try:
-            sent = await send_stored_media(
-                context.bot, target_uid, episode,
-                f"{parent['name']} - قسمت {_episode_display_number(episode):02d} - {episode['name']}",
-                reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton(
-                    "✅ دریافت کردم", callback_data=f"delivery_ack_{episode_id}"
-                )]])
+            await send_episode_delivery_round(
+                context.bot, target_uid, parent, episode, access_type, "admin_retry_unknown"
             )
-            log_delivery_message(target_uid, episode_id, sent)
             finish_episode_delivery(target_uid, episode_id, "sent")
-            record_delivery_attempt(target_uid, episode, access_type, "admin_retry_unknown", "sent", message=sent)
-            log_content_delivery(target_uid, episode_id, access_type, "admin_retry_unknown")
             await q.message.reply_text("ارسال مجدد ثبت شد. وضعیت قبلی نامشخص بود؛ ممکن است تلگرام ارسال قبلی را پذیرفته باشد.")
         except Exception as exc:
             finish_episode_delivery(target_uid, episode_id, "unknown" if delivery_error_is_ambiguous(exc) else "failed", exc)
@@ -5410,17 +5415,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         db.execute("UPDATE delivery_attempts SET status='retry_attempted' WHERE id=? AND status='failed'", (attempt_id,))
         db.commit()
         try:
-            sent = await send_stored_media(
-                context.bot, target, product,
-                f"{parent['name']} - قسمت {_episode_display_number(product):02d} - {product['name']}",
-                reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton(
-                    "✅ دریافت کردم", callback_data=f"delivery_ack_{int(product['id'])}"
-                )]])
+            await send_episode_delivery_round(
+                context.bot, target, parent, product, attempt["access_type"], "manual_retry"
             )
-            log_delivery_message(target, int(product["id"]), sent)
             finish_episode_delivery(target, int(product["id"]), "sent")
-            record_delivery_attempt(target, product, attempt["access_type"], "manual_retry", "sent", message=sent)
-            log_content_delivery(target, int(product["id"]), attempt["access_type"], "manual_retry")
             await q.message.reply_text("ارسال مجدد انجام شد.")
         except Exception as retry_error:
             finish_episode_delivery(target, int(product["id"]), "unknown" if delivery_error_is_ambiguous(retry_error) else "failed", retry_error)
@@ -5749,18 +5747,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     await q.answer("این قسمت قبلاً ارسال شده یا ارسال دیگری در جریان است؛ ارسال تکراری انجام نشد.", show_alert=True)
                     return
                 try:
-                    sent = await send_stored_media(
-                        context.bot, uid, p, f"{parent['name']} - {p['name']}",
-                        reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton(
-                            "✅ دریافت کردم", callback_data=f"delivery_ack_{int(p['id'])}"
-                        )]])
+                    await send_episode_delivery_round(
+                        context.bot, uid, parent, p, access_type, "episode_access"
                     )
-                    log_delivery_message(uid, p['id'], sent)
                     finish_episode_delivery(uid, int(p["id"]), "sent")
-                    record_delivery_attempt(uid, p, access_type, "episode_access", "sent", message=sent)
-                    if access_type == "vip":
-                        record_vip_series_start(uid, parent["id"], p['id'])
-                    log_content_delivery(uid, p['id'], access_type, "episode_access")
                 except Exception as delivery_error:
                     finish_episode_delivery(uid, int(p["id"]), "unknown" if delivery_error_is_ambiguous(delivery_error) else "failed", delivery_error)
                     record_delivery_attempt(uid, p, access_type, "episode_access", "unknown" if delivery_error_is_ambiguous(delivery_error) else "failed", error=delivery_error)

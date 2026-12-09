@@ -248,5 +248,36 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn("re.sub(r\"[\\\\W_]+\", \" \", name", normalizer)
 
 
+    def test_episode_file_replacement_is_admin_only_and_keeps_history(self):
+        callback_start = self.source.index('if action.startswith("archive_replace_"):')
+        callback_end = self.source.index('if action in ("add_movie", "add_series"', callback_start)
+        callback = self.source[callback_start:callback_end]
+        self.assertIn('category=\'episode\' AND deleted_at IS NULL', callback)
+        self.assertIn('context.user_data["admin_state"] = "archive_replace_file"', callback)
+        self.assertIn("فایل قبلی در سابقه نگهداری می‌شود", callback)
+
+        upload_start = self.source.index('if context.user_data.get("admin_state") == "archive_replace_file":')
+        upload_end = self.source.index('if context.user_data.get("admin_state") != "product_file":', upload_start)
+        upload = self.source[upload_start:upload_end]
+        self.assertIn("product_file_replacement_history", upload)
+        self.assertIn("BEGIN IMMEDIATE", upload)
+        self.assertIn("db.rollback()", upload)
+        self.assertIn("db.commit()", upload)
+        self.assertIn("archive_episode_file_replaced", upload)
+        self.assertNotIn("deliver_new_content_to_active_vips", upload)
+        self.assertIn("file_unique_id", upload)
+        self.assertIn("file_name", upload)
+
+    def test_replacement_history_schema_is_additive_and_indexed(self):
+        start = self.source.index("CREATE TABLE IF NOT EXISTS product_file_replacement_history")
+        end = self.source.index('ensure_column("payment_receipts"', start)
+        schema = self.source[start:end]
+        for field in ("old_file_id", "old_file_type", "old_file_unique_id",
+                      "old_file_name", "old_source_chat_id", "old_source_message_id",
+                      "replaced_by", "replaced_at"):
+            self.assertIn(field, schema)
+        self.assertIn("idx_file_replacement_product", schema)
+
+
 if __name__ == "__main__":
     unittest.main()

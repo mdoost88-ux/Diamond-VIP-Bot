@@ -4547,6 +4547,24 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else:
             # Recover the nearest known admin section when session history is
             # unavailable. An admin section heading itself returns to Admin.
+            admin_heading_routes = (
+                ("add_episode", ("choose_series_", "episode_batch_")),
+                ("archive_series", ("archive_open_", "archive_preview_", "archive_editname_", "archive_editnumber_", "archive_editprice_", "archive_replace_", "archive_dups_", "series_finish_", "series_reopen_")),
+                ("prices", ("vip_edit_", "vip_setprice_", "vip_toggle_")),
+                ("product_prices", ("seriesprice_",)),
+                ("episode_renumber_menu", ("episode_renumber_series_", "episode_renumber_pick_")),
+                ("customer_lookup", ("customer_history_",)),
+                ("vip_migration_review", ("vip_migration_review_user_",)),
+                ("manage_subscriptions", ("sub_suspend_", "sub_resume_")),
+                ("teaser_series", ("teaser_build_",)),
+                ("archive_search", ("archive_search_results",)),
+                ("admin_sec_maintenance", ("admin_restore_prompt",)),
+            )
+            inferred_heading = next(
+                (heading for heading, prefixes in admin_heading_routes
+                 if any(current_page == prefix or current_page.startswith(prefix) for prefix in prefixes)),
+                None,
+            )
             admin_parent_routes = (
                 ("admin_sec_series", ("add_episode", "add_series", "add_series_new", "choose_series_", "episode_", "manage_products", "manage_inactive", "manage_delete", "archive_", "series_", "series_upload_review", "series_status_review", "teaser_")),
                 ("admin_sec_finance", ("prices", "product_prices", "vip_edit_", "vip_setprice_", "vip_plan_toggle_", "seriesprice_", "bulkprice_", "pickprice_", "receipt_")),
@@ -4560,7 +4578,9 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                  if any(current_page == prefix or current_page.startswith(prefix) for prefix in prefixes)),
                 None,
             )
-            if is_admin(uid) and inferred_parent:
+            if is_admin(uid) and inferred_heading:
+                action = inferred_heading
+            elif is_admin(uid) and inferred_parent:
                 action = inferred_parent
             elif is_admin(uid) and current_page.startswith("admin_sec_"):
                 action = "admin"

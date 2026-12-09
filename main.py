@@ -4651,9 +4651,14 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # fake history level or make Back reopen the previous numbered page.
         pagination_prefixes = (
             "admin_section_page_", "episode_page_", "orders_page_", "receipt_page_",
-            "customer_history_", "history_page_", "vip_history_page_",
+            "history_page_", "vip_history_page_",
         )
         is_pagination = action.startswith(pagination_prefixes)
+        if action.startswith("customer_history_"):
+            try:
+                is_pagination = int(action.rsplit("_", 1)[1]) > 0
+            except (TypeError, ValueError):
+                is_pagination = False
         if (action in nav_actions or action.startswith(nav_prefixes)) and action != current_page and not is_pagination:
             history_stack = context.user_data.setdefault("nav_history", [])
             # Explicit links such as "back to customer search" or "back to

@@ -4491,13 +4491,6 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "receipt_filter_customer", "receipt_filter_dates", "receipt_filter_amount", "receipt_filter_status",
     }
     is_back = action == "back"
-    # VIP purchase is a real child page: it must be pushed onto history so
-    # Back returns to the previous page (normally Home), unlike the simple
-    # root shortcuts that only replace the content of the Home screen.
-    # Series, subscription details and history are real pages, not aliases
-    # for Home. Keeping them on the stack means Back from a selected item or
-    # nested catalog returns to the exact list/detail page the user came from.
-    root_menu_actions = set()
     if is_back:
         history_stack = context.user_data.setdefault("nav_history", [])
         if history_stack:
@@ -4533,13 +4526,6 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             else:
                 action = "home"
         context.user_data["current_page"] = action
-    elif action in root_menu_actions:
-        # These controls only replace the content shown from Home; they are
-        # not independent navigation pages. Normalize their history origin to
-        # Home so opening VIP from one of them still takes exactly one Back
-        # action to the main menu.
-        context.user_data["nav_history"] = []
-        context.user_data["current_page"] = "home"
     elif action == "admin" and is_admin(uid):
         # The Admin panel is a navigation root. A direct "Admin panel" shortcut
         # from any page must not push that child page onto the stack, otherwise
@@ -4665,13 +4651,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.message.reply_text("⚙️ منوی مدیریت و راهبری:", reply_markup=persistent_admin_keyboard(target_menu or "admin"))
     elif context.user_data.get("nav_keyboard") != "page":
         context.user_data["nav_keyboard"] = "page"
-        if action in root_menu_actions:
-            context.user_data["bottom_menu"] = "main"
-            await q.message.reply_text("برای جابه‌جایی بین بخش‌ها از گزینه‌های اصلی پایین استفاده کنید.",
-                                       reply_markup=persistent_home_keyboard(is_admin(uid)))
-        else:
-            await q.message.reply_text("برای جابه‌جایی بین بخش‌ها از دکمه‌های پایین استفاده کنید.",
-                                       reply_markup=persistent_main_keyboard(is_admin(uid)))
+        await q.message.reply_text("برای جابه‌جایی بین بخش‌ها از دکمه‌های پایین استفاده کنید.",
+                                   reply_markup=persistent_main_keyboard(is_admin(uid)))
 
     if action == "user_panel":
         context.user_data["nav_history"] = ["home"]

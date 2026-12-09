@@ -3333,9 +3333,9 @@ async def render_receipt_archive(message, context, edit=False):
     ]
     markup=TelegramInlineKeyboardMarkup(buttons)
     if edit:
-        try: await message.edit_text('\n'.join(lines), reply_markup=markup)
-        except Exception: await message.reply_text('\n'.join(lines), reply_markup=markup)
-    else: await message.reply_text('\n'.join(lines), reply_markup=markup)
+        try: await message.edit_text(clean_user_message_text('\n'.join(lines)), reply_markup=markup)
+        except Exception: await message.reply_text(clean_user_message_text('\n'.join(lines)), reply_markup=markup)
+    else: await message.reply_text(clean_user_message_text('\n'.join(lines)), reply_markup=markup)
 
 def delete_archived_order_and_receipt(order_id, admin_id):
     """Atomically remove one archived receipt/order and repair its linked VIP entitlement."""
@@ -5643,7 +5643,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             buttons.append(page_nav)
         buttons.extend(home_menu_button_rows(is_admin(uid)))
         await q.edit_message_text(
-            "\n".join(lines),
+            clean_user_message_text("\n".join(lines)),
             reply_markup=InlineKeyboardMarkup(buttons, navigation=False)
         )
         return
@@ -5722,7 +5722,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         buttons.append([InlineKeyboardButton("🔙 اشتراک من", callback_data="my_subscription")])
         buttons.extend(home_menu_button_rows(is_admin(uid)))
         await q.edit_message_text(
-            "\n".join(lines),
+            clean_user_message_text("\n".join(lines)),
             reply_markup=InlineKeyboardMarkup(buttons, navigation=False)
         )
         return
@@ -6879,10 +6879,12 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["admin_state"] = "customer_lookup"
         context.user_data["bottom_menu"] = "admin"
         await q.message.reply_text(
-            "🔎 جست‌وجو و پرونده مشتری\n\n"
-            "شناسه عددی کاربر، نام کاربری (با یا بدون @) یا شماره سفارش را وارد کنید.\n"
-            "برای جست‌وجوی شماره سفارش، آن را به شکل order:12 بنویسید.\n"
-            "این بخش فقط گزارش می‌دهد و هیچ سفارش یا دسترسی‌ای را تغییر نمی‌دهد."
+            clean_user_message_text(
+                "جست‌وجو و پرونده مشتری\n\n"
+                "شناسه عددی کاربر، نام کاربری (با یا بدون @) یا شماره سفارش را وارد کنید.\n"
+                "برای جست‌وجوی شماره سفارش، آن را به شکل order:12 بنویسید.\n"
+                "این بخش فقط گزارش می‌دهد و هیچ سفارش یا دسترسی‌ای را تغییر نمی‌دهد."
+            )
         )
         return
 

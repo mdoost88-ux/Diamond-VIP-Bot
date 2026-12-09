@@ -7996,6 +7996,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
 
         # Keep order pending if fulfillment fails, so admin can retry safely.
+        admin_delivery_warning = ""
         if order["product_id"] < 0:
             months = abs(order["product_id"])
             existing = db.execute("SELECT * FROM subscriptions WHERE user_id=?", (order["user_id"],)).fetchone()
@@ -8042,15 +8043,11 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 log.exception("VIP activation notice failed user=%s", order["user_id"])
             try:
                 await deliver_catalog_to_vip(context, order["user_id"])
-                await raw_q.message.reply_text(
-                    f"✅ رسید سفارش {oid} تأیید شد؛ اشتراک VIP فعال و فهرست سریال‌ها برای مشتری ارسال شد."
-                )
             except Exception:
                 log.exception("VIP catalog delivery failed after approval order_id=%s user_id=%s",
                               oid, order["user_id"])
-                await raw_q.message.reply_text(
-                    f"✅ رسید سفارش {oid} تأیید و اشتراک فعال شد، اما ارسال فهرست سریال‌ها با خطا روبه‌رو شد؛ "
-                    "وضعیت مالی محفوظ است و باید تحویل جداگانه پیگیری شود."
+                admin_delivery_warning = (
+                    " اشتراک فعال شد، اما ارسال فهرست سریال‌ها با خطا روبه‌رو شد و باید جداگانه پیگیری شود."
                 )
         else:
             p = db.execute("SELECT * FROM products WHERE id=?", (order["product_id"],)).fetchone()
@@ -8085,7 +8082,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 )
                 return
         await raw_q.message.reply_text(
-            f"✅ رسید سفارش {oid} تأیید شد و نتیجهٔ خرید برای مشتری ثبت/ارسال شد."
+            f"✅ رسید سفارش {oid} تأیید شد و وضعیت مالی ثبت شد.{admin_delivery_warning}"
         )
         await render_pending_orders(raw_q.message, offset=0, edit=True)
         return

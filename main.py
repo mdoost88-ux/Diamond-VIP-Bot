@@ -4124,7 +4124,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "archive_admin", "archive_movies", "archive_series", "archive_search", "series_upload_review",
         "series_status_review", "teaser_series", "episode_renumber_menu", "add_series_new",
         "archive_search_results",
-        "catalog_report", "reports", "customers", "customer_lookup", "orders", "receipt_archive", "dashboard",
+        "catalog_report", "reports", "delivery_report_purchase", "delivery_report_vip", "customers", "customer_lookup", "orders", "receipt_archive", "dashboard",
         "prices", "product_prices", "failed_deliveries", "add_series",
         "add_episode", "manualsub", "finish_price_selection",
         "receipt_filter_customer", "receipt_filter_dates", "receipt_filter_amount", "receipt_filter_status",
@@ -4134,7 +4134,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # They must not create an extra history level; the single Admin Back key
     # always returns directly to the customer Home menu.
     admin_root_actions = {
-        "dashboard", "reports", "customers", "customer_lookup", "orders", "catalog_report",
+        "dashboard", "reports", "delivery_report_purchase", "delivery_report_vip", "customers", "customer_lookup", "orders", "catalog_report",
         "failed_deliveries", "manage_subscriptions", "vip_migration_review",
     }
     # VIP purchase is a real child page: it must be pushed onto history so

@@ -828,16 +828,11 @@ db.commit()
 
 
 def admin_role_for(user_id):
+    """There is exactly one administrator: the configured bot owner."""
     try:
-        if int(user_id) == int(ADMIN_ID):
-            return "owner"
+        return "owner" if int(user_id) == int(ADMIN_ID) else None
     except (TypeError, ValueError):
-        pass
-    row = db.execute(
-        "SELECT role FROM admin_users WHERE user_id=? AND is_active=1",
-        (int(user_id),)
-    ).fetchone()
-    return str(row["role"]) if row else None
+        return None
 
 
 def is_admin(user_id):
@@ -849,57 +844,13 @@ def is_admin(user_id):
 
 
 def admin_can_callback(user_id, action):
-    role = admin_role_for(user_id)
-    # The configured owner is never restricted by staff-role or hidden-menu guards.
-    if role == "owner":
-        return True
-    if action == "admin_roles_info" or action == "admin_sec_roles" or action.startswith("admin_role_"):
-        return False
-    if role == "full":
-        return True
-    if action in ("home", "back", "admin", "admin_sec_roles"):
-        return True
-    if role == "viewer":
-        return (action in ("dashboard", "reports", "catalog_report", "admin_sec_reports")
-                or action.startswith("admin_section_page_reports_"))
-    if role == "support":
-        return (action in ("customers", "customer_lookup", "failed_deliveries", "retry_failed",
-                           "admin_sec_customers", "admin_sec_delivery", "admin_sec_buyer_requests")
-                or action.startswith(("customer_", "retry_delivery_attempt_", "resend_",
-                                      "admin_section_page_customers_", "admin_section_page_delivery_",
-                                      "admin_section_page_buyer_requests_")))
-    if role == "finance":
-        return (action in ("orders", "receipt_archive", "reports", "dashboard", "manage_subscriptions", "manualsub",
-                           "prices", "product_prices", "admin_sec_buyers", "admin_sec_finance", "admin_sec_reports",
-                           "admin_sec_buyer_requests", "delivery_report_purchase", "delivery_report_vip")
-                or action.startswith(("receipt_", "approve_", "reject_", "order_", "vip_setprice_",
-                                      "vip_plan_toggle_", "admin_section_page_finance_", "admin_section_page_reports_")))
-    if role == "content":
-        return (action in ("archive_series", "manage_products", "manage_inactive", "manage_delete",
-                           "add_series", "add_episode", "product_prices", "admin_sec_series")
-                or action.startswith(("archive_", "episode_", "series_", "deactivate_", "activate_", "delete_",
-                                      "admin_section_page_series_")))
-    return False
+    """All administrative callbacks are exclusive to the configured owner."""
+    return is_admin(user_id)
 
 
 def admin_can_text_state(user_id, state):
-    role = admin_role_for(user_id)
-    if role in ("owner", "full"):
-        return True
-    if role == "content":
-        return str(state or "").startswith((
-            "episode_", "series_", "archive_", "product_", "price_", "new_",
-            "bulk_price", "confirm_bulk_price", "confirm_single_series_price",
-            "selected_price_value", "single_series_price_value"
-        ))
-    if role == "finance":
-        return str(state or "").startswith((
-            "receipt_", "order_", "vip_", "manualsub", "manual_", "price_value"
-        ))
-    if role == "support":
-        return str(state or "").startswith(("customer_", "manual_user_"))
-    return False
-
+    """All administrative text-input flows are exclusive to the configured owner."""
+    return is_admin(user_id)
 
 
 def clear_transient_flow_state(context, preserve_keys=()):

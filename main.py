@@ -4468,7 +4468,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "product_", "plan_", "episodes_",
         "archive_open_", "archive_preview_", "archive_editname_", "archive_editnumber_", "archive_dups_",
         "archive_editprice_", "archive_replace_", "series_finish_", "series_reopen_", "vip_edit_",
-        "vip_setprice_", "vip_toggle_", "bulkprice_", "pickprice_",
+        "vip_setprice_", "vip_toggle_", "vip_plan_toggle_", "bulkprice_", "pickprice_",
         "seriesprice_", "sub_suspend_", "sub_resume_", "deactivate_",
         "activate_", "delete_", "archive_",
         "vip_edit_", "vip_setprice_", "vip_toggle_", "bulkprice_",
@@ -4516,7 +4516,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "archive_series", "manage_products", "manage_inactive", "manage_delete",
                 "series_upload_review", "series_status_review",
             )
-        elif current_page.startswith(("vip_edit_", "vip_setprice_")):
+        elif current_page.startswith(("vip_edit_", "vip_setprice_", "vip_plan_toggle_")):
             back_anchor_prefixes = ("prices",)
         elif current_page.startswith("vip_toggle_"):
             back_anchor_prefixes = ("vip_catalog",)
@@ -4557,7 +4557,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             admin_heading_routes = (
                 ("add_episode", ("choose_series_", "episode_batch_")),
                 ("archive_series", ("archive_open_", "archive_preview_", "archive_editname_", "archive_editnumber_", "archive_editprice_", "archive_replace_", "archive_dups_", "series_finish_", "series_reopen_")),
-                ("prices", ("vip_edit_", "vip_setprice_")),
+                ("prices", ("vip_edit_", "vip_setprice_", "vip_plan_toggle_")),
                 ("vip_catalog", ("vip_toggle_",)),
                 ("product_prices", ("seriesprice_",)),
                 ("episode_renumber_menu", ("episode_renumber_series_", "episode_renumber_pick_")),

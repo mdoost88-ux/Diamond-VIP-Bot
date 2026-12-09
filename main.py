@@ -1339,7 +1339,7 @@ def admin_keyboard():
          InlineKeyboardButton("📨 کنترل ارسال", callback_data="admin_sec_delivery")],
         [InlineKeyboardButton("🧾 پیگیری درخواست خریداران", callback_data="admin_sec_buyer_requests")],
         [InlineKeyboardButton("📊 گزارش‌ها", callback_data="admin_sec_reports"),
-         InlineKeyboardButton("🛟 پشتیبان‌گیری", callback_data="admin_sec_maintenance")],
+         InlineKeyboardButton("⚙️ تنظیمات", callback_data="admin_sec_settings")],
         [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")]
     ])
 
@@ -3987,6 +3987,27 @@ def _save_pending_episode(parent_id, file_id, file_type, file_unique_id, file_na
     db.commit()
     return int(cur.lastrowid), True
 
+def _normalize_series_name(value):
+    """Normalize Persian/Arabic spelling and spacing for duplicate series checks."""
+    name = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    name = name.translate(str.maketrans({"ي": "ی", "ى": "ی", "ك": "ک", "ۀ": "ه", "ة": "ه"}))
+    name = name.replace("\\u200c", " ").replace("\\u200f", "").replace("\\u200e", "")
+    name = "".join(ch for ch in unicodedata.normalize("NFKD", name)
+                   if unicodedata.category(ch) != "Mn")
+    return " ".join(name.split())
+
+
+def _find_duplicate_series(name):
+    """Return a non-deleted series with the same normalized display name."""
+    normalized = _normalize_series_name(name)
+    if not normalized:
+        return None
+    rows = db.execute(
+        "SELECT id,name FROM products WHERE category='series' AND deleted_at IS NULL"
+    ).fetchall()
+    return next((row for row in rows if _normalize_series_name(row["name"]) == normalized), None)
+
+
 def _normalize_episode_filename(value):
     """Normalize Telegram filenames for duplicate checks without changing stored names."""
     name = str(value or "").replace("\\", "/").rsplit("/", 1)[-1]
@@ -5252,6 +5273,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 ("📈 داشبورد", "dashboard"),
                 ("📚 گزارش سریال‌ها", "catalog_report"),
             ]),
+            "settings": ("⚙️ تنظیمات ربات", [
+                ("ℹ️ وضعیت ربات", "admin_settings_status"),
+                ("🛟 پشتیبان‌گیری و نگهداری", "admin_sec_maintenance"),
+            ]),
             "maintenance": ("🛟 پشتیبان‌گیری و نگهداری", [
                 ("🛟 ایجاد نسخه پشتیبان", "admin_backup"),
                 ("♻️ بازیابی نسخه پشتیبان", "admin_restore_prompt"),
@@ -5298,6 +5323,19 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if action.startswith(("admin_role_", "admin_roles_info")):
         await q.answer("مدیریت نقش‌ها از منوی عملیاتی حذف شده است.", show_alert=True)
+        return
+
+    if action == "admin_settings_status":
+        if not is_admin(uid):
+            return
+        await q.edit_message_text(
+            "⚙️ وضعیت ربات\\n\\n"
+            "ربات در حال اجراست. قیمت پلن‌های VIP و قیمت خرید تکی سریال‌ها از بخش «امور مالی» مدیریت می‌شوند.",
+            reply_markup=TelegramInlineKeyboardMarkup([
+                [InlineKeyboardButton("🔙 بازگشت به تنظیمات", callback_data="admin_sec_settings")],
+                [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
+            ])
+        )
         return
 
     if action == "admin_backup":
@@ -7134,6 +7172,18 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         count = int(context.user_data.get("new_series_episode_count") or 0)
         if not name or count < 1:
             await q.message.reply_text("اطلاعات سریال ناقص است؛ افزودن سریال را دوباره آغاز کنید.")
+            return
+        duplicate = _find_duplicate_series(name)
+        if duplicate:
+            await update_series_flow_prompt(
+                q, context,
+                f"⚠️ سریال «{duplicate['name']}» قبلاً ثبت شده است؛ ثبت مجدد انجام نشد.",
+                reply_markup=TelegramInlineKeyboardMarkup([
+                    [InlineKeyboardButton("🔙 بازگشت به نام سریال", callback_data="series_name_prompt")],
+                    [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
+                ])
+            )
+            context.user_data["admin_state"] = "new_name"
             return
         price = count * 1500
         cur = db.execute("INSERT INTO products(name,category,price,planned_episode_count,published_at) VALUES(?,?,?,?,?)", (name, "series", price, count, stamp()))
@@ -9537,8 +9587,22 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not text_value:
             await update.message.reply_text("نام خالی است؛ دوباره بفرستید.")
             return
-        context.user_data["new_product_name"] = text_value
         kind = context.user_data.get("new_kind")
+        if kind == "series":
+            duplicate = _find_duplicate_series(text_value)
+            if duplicate:
+                await update_series_flow_prompt(
+                    update, context,
+                    f"⚠️ این نام قبلاً برای سریال «{duplicate['name']}» ثبت شده است.\\n"
+                    "لطفاً نام دیگری وارد کنید؛ هنوز هیچ سریال یا فایلی ثبت نشده است.",
+                    reply_markup=TelegramInlineKeyboardMarkup([
+                        [InlineKeyboardButton("🔙 بازگشت به مدیریت سریال‌ها", callback_data="admin_sec_series")],
+                        [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
+                    ])
+                )
+                context.user_data["admin_state"] = "new_name"
+                return
+        context.user_data["new_product_name"] = text_value
         if kind != "series":
             clear_transient_flow_state(context)
             await update.message.reply_text("ثبت محتوا فقط برای سریال و قسمت‌های آن فعال است.",
@@ -9590,6 +9654,18 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not name or count < 1:
             clear_transient_flow_state(context)
             await update.message.reply_text("اطلاعات سریال ناقص است؛ لطفاً دوباره شروع کنید.", reply_markup=persistent_admin_keyboard("admin"))
+            return
+        duplicate = _find_duplicate_series(name)
+        if duplicate:
+            await update_series_flow_prompt(
+                update, context,
+                f"⚠️ سریال «{duplicate['name']}» قبلاً ثبت شده است؛ ثبت مجدد انجام نشد.",
+                reply_markup=TelegramInlineKeyboardMarkup([
+                    [InlineKeyboardButton("🔙 بازگشت به نام سریال", callback_data="series_name_prompt")],
+                    [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
+                ])
+            )
+            context.user_data["admin_state"] = "new_name"
             return
         price = int(raw_price)
         cur = db.execute("INSERT INTO products(name,category,price,planned_episode_count,published_at) VALUES(?,?,?,?,?)", (name, "series", price, count, stamp()))

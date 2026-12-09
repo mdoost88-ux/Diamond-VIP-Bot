@@ -1586,6 +1586,8 @@ async def refresh_delivery_round_admin_report(bot, round_id):
         ack_status = "✅ دریافت کامل توسط خریدار تأیید شد"
     elif row["status"] == "awaiting_ack":
         ack_status = "⏳ منتظر تأیید دریافت خریدار"
+    elif row["status"] == "sending":
+        ack_status = "🔄 ارسال در حال انجام است"
     else:
         ack_status = "⚠️ ارسال ناقص؛ نیازمند پیگیری"
     lines = [

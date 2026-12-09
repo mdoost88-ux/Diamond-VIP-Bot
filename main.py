@@ -910,7 +910,8 @@ def main_keyboard(admin=False):
         [InlineKeyboardButton("📺 سریال‌ها", callback_data="series")],
         [InlineKeyboardButton("👑 اشتراک VIP", callback_data="vip")],
         [InlineKeyboardButton("📅 اشتراک من", callback_data="my_subscription")],
-        [InlineKeyboardButton("🧾 سوابق خرید", callback_data="history")]
+        [InlineKeyboardButton("🧾 گزارش خرید تکی سریال", callback_data="history")],
+        [InlineKeyboardButton("💎 گزارش اشتراک VIP", callback_data="vip_history")],
     ]
     if admin:
         rows.append([InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")])
@@ -923,7 +924,8 @@ def home_menu_button_rows(admin=False):
         [InlineKeyboardButton("📺 سریال‌ها", callback_data="series")],
         [InlineKeyboardButton("👑 اشتراک VIP", callback_data="vip"),
          InlineKeyboardButton("📅 اشتراک من", callback_data="my_subscription")],
-        [InlineKeyboardButton("🧾 سوابق خرید", callback_data="history")],
+        [InlineKeyboardButton("🧾 گزارش خرید تکی سریال", callback_data="history")],
+        [InlineKeyboardButton("💎 گزارش اشتراک VIP", callback_data="vip_history")],
     ]
     if admin:
         rows.append([InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")])
@@ -931,11 +933,12 @@ def home_menu_button_rows(admin=False):
 
 
 def persistent_home_keyboard(admin=False):
-    """Initial/home keyboard: no redundant Home or Back button."""
+    """Initial/home keyboard with separate single-purchase and VIP reports."""
     rows = [
         [KeyboardButton("📺 سریال‌ها")],
         [KeyboardButton("👑 اشتراک VIP"), KeyboardButton("📅 اشتراک من")],
-        [KeyboardButton("🧾 سوابق خرید")],
+        [KeyboardButton("🧾 گزارش خرید تکی سریال")],
+        [KeyboardButton("💎 گزارش اشتراک VIP")],
     ]
     if admin:
         rows.append([KeyboardButton("⚙️ پنل مدیریت")])
@@ -950,7 +953,8 @@ def persistent_main_keyboard(admin=False):
     rows = [
         [KeyboardButton("📺 سریال‌ها")],
         [KeyboardButton("👑 اشتراک VIP"), KeyboardButton("📅 اشتراک من")],
-        [KeyboardButton("🧾 سوابق خرید")],
+        [KeyboardButton("🧾 گزارش خرید تکی سریال")],
+        [KeyboardButton("💎 گزارش اشتراک VIP")],
         [KeyboardButton("🔙 بازگشت"), KeyboardButton("🏠 منوی اصلی")],
     ]
     if admin:
@@ -1742,6 +1746,104 @@ def record_delivery_attempt(user_id, product, access_type, event_type, status, m
 def log_content_delivery(user_id, product_id, access_type, event_type):
     db.execute("INSERT INTO content_delivery_logs(user_id,product_id,access_type,event_type,created_at) VALUES(?,?,?,?,?)",
                (user_id, product_id, access_type, event_type, stamp()))
+    db.commit()
+
+
+
+def get_series_delivery_summary(user_id, series_id):
+    """Count per-episode delivery outcomes without treating a send as customer confirmation."""
+    uid, sid = int(user_id), int(series_id)
+    rows = db.execute(
+        "SELECT e.id,COALESCE(d.status,'') AS ledger_status,"
+        "EXISTS(SELECT 1 FROM delivery_attempts a WHERE a.user_id=? AND a.product_id=e.id "
+        "AND a.status IN ('sent','confirmed')) AS historical_sent,"
+        "EXISTS(SELECT 1 FROM content_delivery_messages m WHERE m.user_id=? AND m.product_id=e.id) AS message_sent,"
+        "EXISTS(SELECT 1 FROM delivery_attempts a WHERE a.user_id=? AND a.product_id=e.id "
+        "AND a.status='failed') AS historical_failed "
+        "FROM products e LEFT JOIN vip_episode_deliveries d "
+        "ON d.user_id=? AND d.episode_id=e.id "
+        "WHERE e.parent_id=? AND e.category='episode' AND e.active=1 "
+        "AND e.deleted_at IS NULL AND e.file_id IS NOT NULL",
+        (uid, uid, uid, uid, sid)
+    ).fetchall()
+    result = {"total": len(rows), "sent": 0, "failed": 0, "pending": 0, "unknown": 0}
+    for row in rows:
+        status = str(row["ledger_status"] or "")
+        if status == "sent" or row["historical_sent"] or row["message_sent"]:
+            result["sent"] += 1
+        elif status == "unknown" or status == "sending":
+            result["unknown"] += 1
+        elif status == "failed" or row["historical_failed"]:
+            result["failed"] += 1
+        elif status == "pending":
+            result["pending"] += 1
+    result["remaining"] = max(0, result["total"] - result["sent"])
+    result["unattempted"] = max(
+        0, result["total"] - result["sent"] - result["failed"] -
+        result["pending"] - result["unknown"]
+    )
+    return result
+
+
+def claim_episode_delivery(user_id, episode_id):
+    """Atomically claim one user/episode across VIP and permanent-purchase paths."""
+    uid, eid = int(user_id), int(episode_id)
+    db.execute(
+        "INSERT OR IGNORE INTO vip_episode_deliveries(user_id,episode_id,status,created_at) "
+        "VALUES(?,?,'pending',?)", (uid, eid, stamp())
+    )
+    historical = db.execute(
+        "SELECT 1 FROM delivery_attempts WHERE user_id=? AND product_id=? "
+        "AND status IN ('sent','confirmed') LIMIT 1", (uid, eid)
+    ).fetchone()
+    if not historical:
+        historical = db.execute(
+            "SELECT 1 FROM content_delivery_messages WHERE user_id=? AND product_id=? LIMIT 1", (uid, eid)
+        ).fetchone()
+    if historical:
+        db.execute(
+            "UPDATE vip_episode_deliveries SET status='sent',sent_at=COALESCE(sent_at,?),error=NULL "
+            "WHERE user_id=? AND episode_id=?", (stamp(), uid, eid)
+        )
+        db.commit()
+        return False
+    row = db.execute(
+        "SELECT status FROM vip_episode_deliveries WHERE user_id=? AND episode_id=?", (uid, eid)
+    ).fetchone()
+    if row and row["status"] in ("sent", "sending", "unknown"):
+        return False
+    cur = db.execute(
+        "UPDATE vip_episode_deliveries SET status='sending',last_attempt_at=?,error=NULL "
+        "WHERE user_id=? AND episode_id=? AND status NOT IN ('sent','sending')",
+        (stamp(), uid, eid)
+    )
+    db.commit()
+    return cur.rowcount == 1
+
+
+def delivery_error_is_ambiguous(error):
+    """Distinguish definite Telegram rejection from a transport result that may be unknown."""
+    name = type(error).__name__.casefold()
+    message = str(error).casefold()
+    markers = (
+        "timeout", "timed out", "timedout", "network", "connection reset",
+        "connection aborted", "connection lost", "server disconnected",
+        "gateway timeout", "temporarily unavailable", "remote protocol error"
+    )
+    return any(marker in name or marker in message for marker in markers)
+
+
+def finish_episode_delivery(user_id, episode_id, status, error=None):
+    """Close a claimed episode delivery while retaining immutable attempt history."""
+    if status not in ("sent", "failed", "pending", "unknown"):
+        raise ValueError("invalid episode delivery status")
+    db.execute(
+        "UPDATE vip_episode_deliveries SET status=?,"
+        "sent_at=CASE WHEN ?='sent' THEN ? ELSE sent_at END,error=?,last_attempt_at=? "
+        "WHERE user_id=? AND episode_id=?",
+        (status, status, stamp(), str(error)[:500] if error else None, stamp(),
+         int(user_id), int(episode_id))
+    )
     db.commit()
 
 
@@ -2731,6 +2833,131 @@ async def resend_vip_content(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await update.callback_query.message.reply_text("ارسال لینک مجدد فعلاً ناموفق بود؛ کمی بعد دوباره تلاش کنید.")
 
 
+async def render_customer_history(message, user_id, offset=0):
+    """Render a complete, paginated timeline from the canonical customer ledgers."""
+    uid = int(user_id)
+    page_size = 12
+    event_sql = """
+        SELECT event_at,event_kind,item_id,status,detail,amount FROM (
+            SELECT o.created AS event_at,'سفارش' AS event_kind,o.id AS item_id,
+                   o.status AS status,
+                   CASE WHEN o.product_id<0
+                        THEN 'اشتراک VIP ' || ABS(o.product_id) || ' ماه'
+                        ELSE COALESCE(p.name,'سریال حذف‌شده') END AS detail,
+                   o.amount AS amount
+            FROM orders o LEFT JOIN products p ON p.id=o.product_id WHERE o.user_id=?
+            UNION ALL
+            SELECT r.created,'رسید',r.id,r.status,
+                   COALESCE(r.receipt_type,'نوع نامشخص') || ' | سفارش #' || r.order_id,
+                   r.amount
+            FROM payment_receipts r WHERE r.user_id=?
+            UNION ALL
+            SELECT v.created_at,'دوره VIP',v.id,'ثبت‌شده',
+                   v.start_date || ' تا ' || v.end_date || ' | سهمیه ' || v.quota_total,
+                   NULL
+            FROM vip_subscription_periods v WHERE v.user_id=?
+            UNION ALL
+            SELECT x.selected_at,'انتخاب VIP',x.id,'قطعی',
+                   COALESCE(p.name,'سریال حذف‌شده') || ' | دوره #' || x.period_id,
+                   NULL
+            FROM vip_period_selections x LEFT JOIN products p ON p.id=x.series_id WHERE x.user_id=?
+            UNION ALL
+            SELECT d.attempted_at,'تلاش تحویل',d.id,d.status,
+                   COALESCE(p.name,'قسمت حذف‌شده') || ' | ' || d.access_type || ' | ' ||
+                   d.event_type || ' | ' || COALESCE(d.error_text,''),
+                   NULL
+            FROM delivery_attempts d LEFT JOIN products p ON p.id=d.product_id WHERE d.user_id=?
+            UNION ALL
+            SELECT COALESCE(d.last_attempt_at,d.created_at),'وضعیت فعلی تحویل قسمت',d.episode_id,d.status,
+                   COALESCE(p.name,'قسمت حذف‌شده') || ' | سریال #' || COALESCE(p.parent_id,0) ||
+                   ' | ' || COALESCE(d.error,''),
+                   NULL
+            FROM vip_episode_deliveries d LEFT JOIN products p ON p.id=d.episode_id WHERE d.user_id=?
+            UNION ALL
+            SELECT COALESCE(d.last_attempt_at,d.sent_at,d.created_at),'وضعیت دسترسی سریال VIP',d.product_id,d.status,
+                   COALESCE(p.name,'سریال حذف‌شده') || ' | ' || COALESCE(d.error,''),
+                   NULL
+            FROM vip_deliveries d LEFT JOIN products p ON p.id=d.product_id WHERE d.user_id=?
+            UNION ALL
+            SELECT a.acknowledged_at,'تأیید دریافت',a.id,'تأیید مشتری',
+                   COALESCE(p.name,'قسمت حذف‌شده') || ' | پیام #' || a.message_id,
+                   NULL
+            FROM delivery_acknowledgements a LEFT JOIN products p ON p.id=a.product_id WHERE a.user_id=?
+            UNION ALL
+            SELECT l.created,'رویداد مدیریتی',l.id,l.action,COALESCE(l.details,''),
+                   NULL
+            FROM admin_logs l WHERE l.details LIKE ?
+        ) AS customer_events
+    """
+    params = (uid, uid, uid, uid, uid, uid, uid, uid, f"%user={uid}%")
+    total = int(db.execute("SELECT COUNT(*) FROM (" + event_sql + ")", params).fetchone()[0])
+    rows = db.execute(
+        event_sql + " ORDER BY event_at DESC,item_id DESC LIMIT ? OFFSET ?",
+        (*params, page_size, max(0, int(offset)))
+    ).fetchall()
+    page = max(1, max(0, int(offset)) // page_size + 1)
+    pages = max(1, (total + page_size - 1) // page_size)
+    lines = [
+        f"📚 تاریخچه کامل مشتری {uid}",
+        f"صفحه {page} از {pages} | مجموع رویدادها: {total}",
+        "ترتیب: جدیدترین رویداد در ابتدا",
+        ""
+    ]
+    for row in rows:
+        amount = f" | مبلغ: {money(row['amount'])}" if row["amount"] is not None else ""
+        detail = " ".join(str(row["detail"] or "").split())
+        lines.append(
+            f"{format_jalali_datetime(row['event_at'])} | {row['event_kind']} #{row['item_id']} | "
+            f"{row['status']}{amount}\n{detail[:220]}"
+        )
+    if not rows:
+        lines.append("برای این مشتری رویدادی در دفترهای ثبت‌شده پیدا نشد.")
+    buttons = []
+    nav = []
+    if offset > 0:
+        nav.append(InlineKeyboardButton("⬅️ صفحه قبل", callback_data=f"customer_history_{uid}_{max(0, offset-page_size)}"))
+    if offset + page_size < total:
+        nav.append(InlineKeyboardButton("صفحه بعد ➡️", callback_data=f"customer_history_{uid}_{offset+page_size}"))
+    if nav:
+        buttons.append(nav)
+    buttons.append([InlineKeyboardButton("🔎 بازگشت به جست‌وجوی مشتری", callback_data="customer_lookup")])
+    buttons.append([InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")])
+    text_value = "\n".join(lines)
+    try:
+        await message.edit_text(text_value, reply_markup=TelegramInlineKeyboardMarkup(buttons))
+    except Exception as exc:
+        if "message is not modified" not in str(exc).lower():
+            await message.reply_text(text_value, reply_markup=TelegramInlineKeyboardMarkup(buttons))
+
+
+def mark_stale_episode_deliveries_unknown(minutes=15):
+    """Reconcile known successes; mark only unverifiable interrupted sends unknown."""
+    cutoff = stamp(now() - timedelta(minutes=max(1, int(minutes))))
+    db.execute(
+        "UPDATE vip_episode_deliveries SET status='sent',sent_at=COALESCE(sent_at,?),error=NULL "
+        "WHERE status='sending' AND ("
+        "EXISTS(SELECT 1 FROM delivery_attempts a WHERE a.user_id=vip_episode_deliveries.user_id "
+        "AND a.product_id=vip_episode_deliveries.episode_id AND a.status IN ('sent','confirmed')) "
+        "OR EXISTS(SELECT 1 FROM content_delivery_messages m WHERE m.user_id=vip_episode_deliveries.user_id "
+        "AND m.product_id=vip_episode_deliveries.episode_id))",
+        (stamp(),)
+    )
+    cur = db.execute(
+        "UPDATE vip_episode_deliveries SET status='unknown',"
+        "error=COALESCE(error,'نتیجه ارسال تلگرام پس از توقف فرایند قابل احراز نیست؛ بررسی دستی لازم است') "
+        "WHERE status='sending' AND last_attempt_at IS NOT NULL AND last_attempt_at<=? "
+        "AND NOT EXISTS(SELECT 1 FROM delivery_attempts a WHERE a.user_id=vip_episode_deliveries.user_id "
+        "AND a.product_id=vip_episode_deliveries.episode_id AND a.status IN ('sent','confirmed')) "
+        "AND NOT EXISTS(SELECT 1 FROM content_delivery_messages m WHERE m.user_id=vip_episode_deliveries.user_id "
+        "AND m.product_id=vip_episode_deliveries.episode_id)",
+        (cutoff,)
+    )
+    db.commit()
+    return max(0, int(cur.rowcount or 0))
+
+
+
+
 async def show_failed_deliveries(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update.effective_user.id):
         return
@@ -2767,6 +2994,8 @@ async def show_failed_deliveries(update: Update, context: ContextTypes.DEFAULT_T
 
 
 async def retry_all_failed(context: ContextTypes.DEFAULT_TYPE):
+    # Interrupted Telegram sends become unknown and are never retried automatically.
+    mark_stale_episode_deliveries_unknown()
     rows = db.execute("SELECT user_id,product_id FROM vip_deliveries WHERE status IN ('pending','failed') AND retry_count<8 ORDER BY created_at LIMIT 100").fetchall()
     for row in rows:
         await process_vip_delivery(context, row["user_id"], row["product_id"])
@@ -3177,13 +3406,19 @@ def _save_pending_episode(parent_id, file_id, file_type, file_unique_id, file_na
     startup migration, while _episode_display_number renders negative values
     as unnumbered. The original Telegram file metadata is retained unchanged.
     """
-    duplicate = db.execute(
-        "SELECT id,episode_number,name FROM products WHERE parent_id=? AND category='episode' "
-        "AND deleted_at IS NULL AND ((? IS NOT NULL AND file_unique_id=?) OR file_id=?) ORDER BY id LIMIT 1",
-        (parent_id, file_unique_id, file_unique_id, file_id),
-    ).fetchone()
+    wanted_name = _normalize_episode_filename(file_name)
+    existing_rows = db.execute(
+        "SELECT id,file_id,file_unique_id,file_name,name FROM products "
+        "WHERE parent_id=? AND category='episode' AND deleted_at IS NULL ORDER BY id",
+        (int(parent_id),)
+    ).fetchall()
+    duplicate = next((row for row in existing_rows if
+        (file_unique_id and row["file_unique_id"] == file_unique_id) or
+        (file_id and row["file_id"] == file_id) or
+        (wanted_name and _normalize_episode_filename(row["file_name"] or row["name"]) == wanted_name)
+    ), None)
     if duplicate:
-        return int(duplicate['id']), False
+        return int(duplicate["id"]), False
     cur = db.execute(
         "INSERT INTO products(name,category,price,file_id,file_type,parent_id,active,published_at,source_chat_id,source_message_id,episode_number,file_unique_id,file_name) "
         "VALUES(?,?,?,?,?,?,0,NULL,?,?,?,?,?)",
@@ -3338,12 +3573,16 @@ async def _finish_episode_batch_job(context: ContextTypes.DEFAULT_TYPE, user_id=
     combined = []
     seen_batch_file_ids = set()
     seen_batch_unique_ids = set()
+    seen_batch_names = set()
     for row in existing:
         combined.append({"kind": "existing", "id": int(row["id"]),
                          "old_number": _episode_display_number(row),
                          "old_name": row["name"], "old_file_name": row["file_name"]})
     for index, item in enumerate(uploaded):
-        if (item.get("file_unique_id") and item["file_unique_id"] in seen_batch_unique_ids) or item["file_id"] in seen_batch_file_ids:
+        normalized_name = _normalize_episode_filename(item.get("file_name"))
+        if ((item.get("file_unique_id") and item["file_unique_id"] in seen_batch_unique_ids)
+                or item["file_id"] in seen_batch_file_ids
+                or (normalized_name and normalized_name in seen_batch_names)):
             combined.append({"kind": "duplicate", "batch_index": index, "file_id": item["file_id"],
                              "existing_id": None, "existing_number": 0,
                              "existing_name": "تکراری در همین گروه", "source_chat_id": item["source_chat_id"],
@@ -3352,15 +3591,18 @@ async def _finish_episode_batch_job(context: ContextTypes.DEFAULT_TYPE, user_id=
         seen_batch_file_ids.add(item["file_id"])
         if item.get("file_unique_id"):
             seen_batch_unique_ids.add(item["file_unique_id"])
-        duplicate = db.execute(
-            "SELECT id,episode_number,name FROM products WHERE parent_id=? AND category='episode' AND deleted_at IS NULL AND ((? IS NOT NULL AND file_unique_id=?) OR file_id=?) ORDER BY id LIMIT 1",
-            (parent_id, item.get("file_unique_id"), item.get("file_unique_id"), item["file_id"]),
-        ).fetchone()
+        if normalized_name:
+            seen_batch_names.add(normalized_name)
+        duplicate = _find_episode_duplicate(
+            parent_id, item.get("file_id"), item.get("file_unique_id"),
+            item.get("file_name"), exclude_session_id=collecting.get("session_id")
+        )
         if duplicate:
+            existing_id = int(duplicate["id"]) if duplicate.get("id") is not None else None
             combined.append({"kind": "duplicate", "batch_index": index, "file_id": item["file_id"],
-                             "existing_id": int(duplicate["id"]), "existing_number": int(duplicate["episode_number"] or 0),
-                             "existing_name": duplicate["name"], "source_chat_id": item["source_chat_id"],
-                             "message_id": item["message_id"]})
+                             "existing_id": existing_id, "existing_number": int(duplicate.get("episode_number") or 0),
+                             "existing_name": duplicate.get("name") or "فایل در صف آپلود",
+                             "source_chat_id": item["source_chat_id"], "message_id": item["message_id"]})
         else:
             auto_number = int(item.get("episode_number") or 0)
             combined.append({"kind": "new", "batch_index": index,
@@ -8277,26 +8519,40 @@ async def send_subscription_reminders(context: ContextTypes.DEFAULT_TYPE):
 
 
 async def expire_unpaid_pending_orders(context: ContextTypes.DEFAULT_TYPE):
-    """Permanently remove only pending orders older than 24h with no uploaded receipt."""
+    """Remove only old pending orders with no receipt in either operational or durable ledger."""
     cutoff = stamp(now() - timedelta(hours=24))
-    # The receipt guard is repeated in DELETE to avoid deleting an order if a receipt
-    # is submitted between selection and deletion. Orders with receipts remain pending
-    # for the administrator, regardless of age.
-    old_rows = db.execute(
-        "SELECT id FROM orders WHERE status='pending' AND (receipt_file_id IS NULL OR TRIM(receipt_file_id)='') AND (receipt_type IS NULL OR TRIM(receipt_type)='') AND created<=?",
-        (cutoff,)
-    ).fetchall()
     removed = 0
-    for row in old_rows:
-        cur = db.execute(
-            "DELETE FROM orders WHERE id=? AND status='pending' "
-            "AND (receipt_file_id IS NULL OR TRIM(receipt_file_id)='') AND (receipt_type IS NULL OR TRIM(receipt_type)='') AND created<=?",
-            (row["id"], cutoff)
-        )
-        removed += max(cur.rowcount, 0)
-    if removed:
+    try:
+        db.execute("SAVEPOINT expire_pending_orders")
+        old_rows = db.execute(
+            "SELECT id FROM orders WHERE status='pending' "
+            "AND (receipt_file_id IS NULL OR TRIM(receipt_file_id)='') "
+            "AND (receipt_type IS NULL OR TRIM(receipt_type)='') "
+            "AND NOT EXISTS (SELECT 1 FROM payment_receipts r WHERE r.order_id=orders.id) "
+            "AND created<=?",
+            (cutoff,)
+        ).fetchall()
+        for row in old_rows:
+            cur = db.execute(
+                "DELETE FROM orders WHERE id=? AND status='pending' "
+                "AND (receipt_file_id IS NULL OR TRIM(receipt_file_id)='') "
+                "AND (receipt_type IS NULL OR TRIM(receipt_type)='') "
+                "AND NOT EXISTS (SELECT 1 FROM payment_receipts r WHERE r.order_id=orders.id) "
+                "AND created<=?",
+                (row["id"], cutoff)
+            )
+            removed += max(cur.rowcount, 0)
+        db.execute("RELEASE SAVEPOINT expire_pending_orders")
         db.commit()
+    except Exception:
+        db.execute("ROLLBACK TO SAVEPOINT expire_pending_orders")
+        db.execute("RELEASE SAVEPOINT expire_pending_orders")
+        db.rollback()
+        raise
+    if removed:
         log.info("Automatically removed %s unpaid pending orders older than 24 hours", removed)
+
+
 
 
 async def expire_subscriptions(context: ContextTypes.DEFAULT_TYPE):

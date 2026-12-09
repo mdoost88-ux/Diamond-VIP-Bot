@@ -1758,7 +1758,7 @@ def claim_episode_delivery(user_id, episode_id):
     row = db.execute(
         "SELECT status FROM vip_episode_deliveries WHERE user_id=? AND episode_id=?", (uid, eid)
     ).fetchone()
-    if row and row["status"] in ("sent", "sending"):
+    if row and row["status"] in ("sent", "sending", "unknown"):
         return False
     cur = db.execute(
         "UPDATE vip_episode_deliveries SET status='sending',last_attempt_at=?,error=NULL "
@@ -4535,6 +4535,14 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not episode or not parent or not (has_purchase_access(target_uid, parent) or has_vip_access(target_uid, parent)):
             await q.message.reply_text("دسترسی معتبر برای این قسمت پیدا نشد؛ ارسال مجدد انجام نشد.")
             return
+        # Unknown sends are not retried by normal delivery paths. This
+        # explicit admin action is the only path that can authorize another try.
+        db.execute(
+            "UPDATE vip_episode_deliveries SET status='failed',error='تلاش مجدد با تأیید مدیر مجاز شد' "
+            "WHERE user_id=? AND episode_id=? AND status='unknown'",
+            (target_uid, episode_id)
+        )
+        db.commit()
         if not claim_episode_delivery(target_uid, episode_id):
             await q.message.reply_text("سوابق نشان می‌دهد این قسمت قبلاً ارسال شده یا در حال ارسال است؛ ارسال مجدد متوقف شد.")
             return

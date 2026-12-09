@@ -8561,26 +8561,40 @@ async def send_subscription_reminders(context: ContextTypes.DEFAULT_TYPE):
 
 
 async def expire_unpaid_pending_orders(context: ContextTypes.DEFAULT_TYPE):
-    """Permanently remove only pending orders older than 24h with no uploaded receipt."""
+    """Remove only old pending orders with no receipt in either operational or durable ledger."""
     cutoff = stamp(now() - timedelta(hours=24))
-    # The receipt guard is repeated in DELETE to avoid deleting an order if a receipt
-    # is submitted between selection and deletion. Orders with receipts remain pending
-    # for the administrator, regardless of age.
-    old_rows = db.execute(
-        "SELECT id FROM orders WHERE status='pending' AND (receipt_file_id IS NULL OR TRIM(receipt_file_id)='') AND (receipt_type IS NULL OR TRIM(receipt_type)='') AND created<=?",
-        (cutoff,)
-    ).fetchall()
     removed = 0
-    for row in old_rows:
-        cur = db.execute(
-            "DELETE FROM orders WHERE id=? AND status='pending' "
-            "AND (receipt_file_id IS NULL OR TRIM(receipt_file_id)='') AND (receipt_type IS NULL OR TRIM(receipt_type)='') AND created<=?",
-            (row["id"], cutoff)
-        )
-        removed += max(cur.rowcount, 0)
-    if removed:
+    try:
+        db.execute("SAVEPOINT expire_pending_orders")
+        old_rows = db.execute(
+            "SELECT id FROM orders WHERE status='pending' "
+            "AND (receipt_file_id IS NULL OR TRIM(receipt_file_id)='') "
+            "AND (receipt_type IS NULL OR TRIM(receipt_type)='') "
+            "AND NOT EXISTS (SELECT 1 FROM payment_receipts r WHERE r.order_id=orders.id) "
+            "AND created<=?",
+            (cutoff,)
+        ).fetchall()
+        for row in old_rows:
+            cur = db.execute(
+                "DELETE FROM orders WHERE id=? AND status='pending' "
+                "AND (receipt_file_id IS NULL OR TRIM(receipt_file_id)='') "
+                "AND (receipt_type IS NULL OR TRIM(receipt_type)='') "
+                "AND NOT EXISTS (SELECT 1 FROM payment_receipts r WHERE r.order_id=orders.id) "
+                "AND created<=?",
+                (row["id"], cutoff)
+            )
+            removed += max(cur.rowcount, 0)
+        db.execute("RELEASE SAVEPOINT expire_pending_orders")
         db.commit()
+    except Exception:
+        db.execute("ROLLBACK TO SAVEPOINT expire_pending_orders")
+        db.execute("RELEASE SAVEPOINT expire_pending_orders")
+        db.rollback()
+        raise
+    if removed:
         log.info("Automatically removed %s unpaid pending orders older than 24 hours", removed)
+
+
 
 
 async def expire_subscriptions(context: ContextTypes.DEFAULT_TYPE):

@@ -5099,46 +5099,106 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if action == "history":
-        # When Purchase History is opened from the inline button on the
-        # subscription screen, remove that screen's inline Home button first.
-        # Otherwise it remains visible alongside the persistent Home button
-        # and looks like a duplicate navigation menu.
+        # Single-series purchases are reported separately from VIP periods.
         try:
             if q.message and q.message.reply_markup:
                 await raw_q.edit_message_reply_markup(reply_markup=None)
         except Exception:
             log.debug("Could not clear previous inline navigation keyboard", exc_info=True)
-        rows = db.execute("SELECT * FROM orders WHERE user_id=? ORDER BY id DESC LIMIT 30", (uid,)).fetchall()
-        lines = ["🧾 سوابق خرید شما:"]
-        if not rows:
-            lines.append("هنوز سفارشی ثبت نکرده‌اید.")
-        for o in rows:
-            status = {"pending": "در انتظار بررسی", "approved": "تأیید شده", "rejected": "رد شده"}.get(o["status"], o["status"])
-            lines.append(f"سفارش {o['id']} | {money(o['amount'])} | {status}")
-        sub = db.execute("SELECT * FROM subscriptions WHERE user_id=?", (uid,)).fetchone()
-        if sub:
-            lines.append(f"پایان اشتراک VIP: {format_jalali_date(sub['end_date'])}")
-        await q.message.reply_text("\n".join(lines), reply_markup=persistent_home_keyboard(is_admin(uid)))
-        purchased = db.execute("""SELECT DISTINCT p.id,p.name,p.category FROM orders o JOIN products p ON p.id=o.product_id
-            WHERE o.user_id=? AND o.status='approved' AND o.product_id>0 ORDER BY p.id DESC LIMIT 30""", (uid,)).fetchall()
-        if purchased:
-            buttons = [[InlineKeyboardButton(f"🔄 {r['name'][:45]}", callback_data=f"resend_purchase_{r['id']}")] for r in purchased]
-            buttons.extend(home_menu_button_rows(is_admin(uid)))
-            await q.message.reply_text("برای دریافت دوباره خریدهای دائمی، محتوا را انتخاب کنید:",
-                                       reply_markup=InlineKeyboardMarkup(buttons, navigation=False))
+        orders = db.execute(
+            "SELECT o.*,p.name AS series_name FROM orders o LEFT JOIN products p ON p.id=o.product_id "
+            "WHERE o.user_id=? AND o.product_id>0 ORDER BY o.id DESC LIMIT 20", (uid,)
+        ).fetchall()
+        lines = ["🧾 گزارش خرید تکی سریال‌ها", "هر قسمت فقط یک‌بار ارسال موفق می‌شود؛ دریافت مجدد فقط قسمت‌های باقی‌مانده را بررسی می‌کند.", ""]
+        buttons = []
+        if not orders:
+            lines.append("هنوز خرید تکی سریالی ثبت نکرده‌اید.")
+        for order in orders:
+            series_id = int(order["product_id"])
+            series_name = order["series_name"] or f"سریال حذف‌شده #{series_id}"
+            payment = {"pending": "در انتظار پرداخت/بررسی", "approved": "پرداخت تأییدشده", "rejected": "ردشده"}.get(order["status"], order["status"])
+            lines.append(f"سفارش #{order['id']} | {series_name} | {money(order['amount'])} | وضعیت پرداخت: {payment}")
+            if order["status"] == "approved":
+                summary = get_series_delivery_summary(uid, series_id)
+                lines.append(
+                    f"قسمت‌ها: کل {summary['total']} | ارسال موفق {summary['sent']} | "
+                    f"باقی‌مانده {summary['remaining']} | ناموفق {summary['failed']} | "
+                    f"در انتظار {summary['pending']} | نامشخص {summary['unknown']}"
+                )
+                if summary["remaining"] and db.execute(
+                    "SELECT 1 FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
+                    (series_id,)
+                ).fetchone():
+                    buttons.append([InlineKeyboardButton(
+                        f"▶️ ادامه تحویل «{series_name[:35]}»",
+                        callback_data=f"download_all_{series_id}"
+                    )])
+            else:
+                lines.append("تا تأیید پرداخت، ارسال قسمت‌ها آغاز نمی‌شود.")
+            lines.append("")
+        buttons.extend(home_menu_button_rows(is_admin(uid)))
+        await q.message.reply_text(
+            "\n".join(lines),
+            reply_markup=InlineKeyboardMarkup(buttons, navigation=False)
+        )
         return
 
     if action == "vip_history":
-        rows = db.execute("""SELECT d.product_id,d.status,d.sent_at,d.resend_count,p.name
-            FROM vip_deliveries d JOIN products p ON p.id=d.product_id
-            WHERE d.user_id=? ORDER BY COALESCE(d.sent_at,d.created_at) DESC LIMIT 40""", (uid,)).fetchall()
-        lines = ["📚 محتوای ثبت‌شده در سابقه VIP:"]
-        if not rows: lines.append("هنوز محتوایی در سابقه VIP شما ثبت نشده است.")
-        for r in rows:
-            status = "ارسال شده" if r["status"] == "sent" else ("ناموفق/در انتظار" if r["status"] in ("failed","pending") else "بدون دسترسی فعلی")
-            sent = format_jalali_datetime(r["sent_at"]) if r["sent_at"] else "—"
-            lines.append(f"• {r['name']} | {status} | {sent} | ارسال مجدد: {r['resend_count']}")
-        await q.message.reply_text("\n".join(lines), reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 اشتراک من", callback_data="my_subscription")]]))
+        periods = db.execute(
+            "SELECT v.*,o.status AS payment_status FROM vip_subscription_periods v "
+            "LEFT JOIN orders o ON o.id=v.order_id WHERE v.user_id=? "
+            "ORDER BY v.start_date DESC,v.id DESC LIMIT 36", (uid,)
+        ).fetchall()
+        lines = ["💎 گزارش اشتراک VIP و تحویل سریال‌های انتخاب‌شده", ""]
+        buttons = []
+        if not periods:
+            lines.append("هنوز دوره VIP ثبت‌شده‌ای برای شما وجود ندارد.")
+        for period in periods:
+            used = int(db.execute(
+                "SELECT COUNT(*) FROM vip_period_selections WHERE period_id=? AND user_id=?",
+                (int(period["id"]), uid)
+            ).fetchone()[0])
+            quota = int(period["quota_total"] or 0)
+            payment = period["payment_status"] or ("ثبت دستی/بدون سفارش" if period["source"] == "manual" else "سوابق پرداخت موجود نیست")
+            lines.append(
+                f"دوره #{period['id']} | {format_jalali_date(parse_date(period['start_date']))} تا "
+                f"{format_jalali_date(parse_date(period['end_date']))} | پرداخت: {payment}"
+            )
+            lines.append(f"سهمیه: {quota} | انتخاب‌شده: {used} | باقی‌مانده: {max(0, quota-used)}")
+            selections = db.execute(
+                "SELECT x.series_id,x.selected_at,p.name FROM vip_period_selections x "
+                "LEFT JOIN products p ON p.id=x.series_id "
+                "WHERE x.user_id=? AND x.period_id=? ORDER BY x.selected_at,x.rowid",
+                (uid, int(period["id"]))
+            ).fetchall()
+            if not selections:
+                lines.append("در این دوره هنوز سریالی انتخاب نشده است.")
+            for selection in selections:
+                series_id = int(selection["series_id"])
+                series_name = selection["name"] or f"سریال حذف‌شده #{series_id}"
+                summary = get_series_delivery_summary(uid, series_id)
+                lines.append(
+                    f"• {series_name} | انتخاب: {format_jalali_datetime(selection['selected_at'])}\n"
+                    f"قسمت‌ها: کل {summary['total']} | ارسال موفق {summary['sent']} | "
+                    f"باقی‌مانده {summary['remaining']} | ناموفق {summary['failed']} | "
+                    f"در انتظار {summary['pending']} | نامشخص {summary['unknown']}"
+                )
+                series_row = db.execute(
+                    "SELECT * FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
+                    (series_id,)
+                ).fetchone()
+                if summary["remaining"] and series_row and (has_purchase_access(uid, series_row) or has_vip_access(uid, series_row)):
+                    buttons.append([InlineKeyboardButton(
+                        f"▶️ ادامه تحویل «{series_name[:35]}»",
+                        callback_data=f"download_all_{series_id}"
+                    )])
+            lines.append("")
+        buttons.append([InlineKeyboardButton("🔙 اشتراک من", callback_data="my_subscription")])
+        buttons.extend(home_menu_button_rows(is_admin(uid)))
+        await q.message.reply_text(
+            "\n".join(lines),
+            reply_markup=InlineKeyboardMarkup(buttons, navigation=False)
+        )
         return
 
     # Manager archive: explicit ReplyKeyboardMarkup keeps every archive control at the bottom.

@@ -400,6 +400,14 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('else:\n                action = "home"', back)
 
 
+    def test_series_catalog_detail_is_one_navigation_level_after_series_list(self):
+        callbacks = next(n for n in self.tree.body
+                         if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
+        body = ast.get_source_segment(self.source, callbacks)
+        self.assertIn('"viewseries_"', body)
+        self.assertIn('if (action in nav_actions or action.startswith(nav_prefixes)', body)
+        self.assertIn('history_stack.append(current_page)', body)
+
     def test_series_status_detail_pages_are_recorded_for_single_step_back(self):
         callbacks = next(n for n in self.tree.body
                          if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")

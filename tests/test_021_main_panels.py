@@ -238,8 +238,9 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('callback_data="admin_sec_series"', body)
         self.assertIn('callback_data="admin_sec_delivery"', body)
         self.assertIn('callback_data="admin_sec_reports"', body)
-        self.assertIn('callback_data="admin_sec_settings"', body)
+        self.assertNotIn('callback_data="admin_sec_settings"', body)
         self.assertEqual(body.count("InlineKeyboardButton("), 7)
+        self.assertNotIn('admin_sec_settings', body)
         self.assertNotIn("مدیریت مشتریان", body)
         self.assertNotIn("گزارش‌های مدیریتی", body)
 
@@ -257,13 +258,33 @@ class MainPanelNavigationTests(unittest.TestCase):
     def test_admin_section_menus_use_compact_two_column_pages(self):
         self.assertIn("page_size = 4", self.source)
         self.assertIn("visible_entries[i:i + 2]", self.source)
-        self.assertIn('InlineKeyboardButton("🔙 بازگشت", callback_data="admin")', self.source)
+        self.assertIn('InlineKeyboardButton("🔙 بازگشت", callback_data="back")', self.source)
         self.assertIn('InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")', self.source)
         self.assertNotIn("حداکثر دو گزینه عملیاتی در هر صفحه", self.source)
         for short_label in ("🔎 پرونده مشتری", "🗂 مدیریت سریال‌ها",
                             "⚠️ صف ارسال‌های ناموفق", "🛟 پشتیبان‌گیری"):
             self.assertIn(short_label, self.source)
 
+
+    def test_episode_renumbering_back_returns_to_menu_heading(self):
+        callbacks = next(n for n in self.tree.body
+                         if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
+        body = ast.get_source_segment(self.source, callbacks)
+        start = body.index('elif action == "episode_renumber_menu" and is_admin(uid):')
+        end = body.index('else:', start)
+        renumber_nav = body[start:end]
+        self.assertIn('from_child = str(current_page).startswith(("episode_renumber_series_", "episode_renumber_pick_"))', renumber_nav)
+        self.assertIn('history_stack.pop()', renumber_nav)
+        menu_start = body.index('if action == "episode_renumber_menu":')
+        menu_end = body.index('if action.startswith("episode_renumber_series_"):', menu_start)
+        self.assertIn('callback_data="back"', body[menu_start:menu_end])
+
+    def test_series_pricing_back_uses_navigation_history(self):
+        start = self.source.index('if action == "product_prices":')
+        end = self.source.index('if action.startswith("seriesprice_"):', start)
+        body = self.source[start:end]
+        self.assertIn('callback_data="back"', body)
+        self.assertNotIn('callback_data="admin_sec_series"', body)
 
     def test_archive_and_episode_selection_menus_are_compact(self):
         self.assertIn("buttons = [series_buttons[i:i + 2] for i in range(0, len(series_buttons), 2)]", self.source)

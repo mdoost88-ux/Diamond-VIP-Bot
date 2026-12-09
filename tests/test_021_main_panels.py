@@ -626,5 +626,54 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertEqual("خط اول\n\nخط دوم", clean("خط اول\n\n\nخط دوم"))
 
 
+    def test_delivery_round_schema_persists_customer_and_admin_message_identity(self):
+        self.assertIn("CREATE TABLE IF NOT EXISTS delivery_rounds", self.source)
+        self.assertIn("CREATE TABLE IF NOT EXISTS delivery_round_episodes", self.source)
+        for field in ("last_customer_message_id", "admin_report_message_id",
+                      "acknowledged_at", "customer_message_id", "error_text"):
+            self.assertIn(field, self.source)
+
+    def test_series_batch_uses_one_round_across_continue_pages(self):
+        start = self.source.index("async def deliver_series_batch(")
+        end = self.source.index("\n\ndef queue_vip_series_entry(", start)
+        body = self.source[start:end]
+        self.assertIn("create_delivery_round(", body)
+        self.assertIn("round_id=round_id", body)
+        self.assertIn("finalize_delivery_round(", body)
+        self.assertIn('callback_data=f"download_all_{int(series_id)}_{end_index}_{round_id}"', body)
+        self.assertNotIn("delivery_ack_", body)
+        self.assertNotIn('"✅ دریافت کردم"', body)
+
+    def test_final_acknowledgement_is_attached_only_to_last_media_message(self):
+        start = self.source.index("async def finalize_delivery_round(")
+        end = self.source.index("\n\nasync def acknowledge_delivery_round(", start)
+        body = self.source[start:end]
+        self.assertIn("last_customer_message_id", body)
+        self.assertIn("episodes[-1][\"customer_message_id\"]", body)
+        self.assertIn("delivery_round_ack_", body)
+        self.assertIn("edit_message_reply_markup", body)
+        self.assertIn("any(row[\"status\"] != \"sent\"", body)
+
+    def test_round_acknowledgement_checks_customer_message_and_is_idempotent(self):
+        start = self.source.index("async def acknowledge_delivery_round(")
+        end = self.source.index("\n\ndef log_delivery_message(", start)
+        body = self.source[start:end]
+        self.assertIn('int(row["user_id"]) != int(user_id)', body)
+        self.assertIn('row["last_customer_message_id"]', body)
+        self.assertIn('row["status"] == "acknowledged"', body)
+        self.assertIn('row["status"] != "awaiting_ack"', body)
+        self.assertIn("refresh_delivery_round_admin_report", body)
+
+    def test_admin_delivery_report_includes_telegram_identity_and_failure_details(self):
+        start = self.source.index("async def refresh_delivery_round_admin_report(")
+        end = self.source.index("\n\nasync def finalize_delivery_round(", start)
+        body = self.source[start:end]
+        for value in ("username", "user_id", "file_name", "error_text",
+                      "منتظر تأیید دریافت خریدار", "دریافت کامل توسط خریدار تأیید شد"):
+            self.assertIn(value, body)
+        self.assertIn("edit_message_text", body)
+        self.assertIn("send_message", body)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -277,6 +277,11 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('action = f"admin_sec_{section_name}"', body)
         self.assertIn('elif action.startswith("admin_section_page_"):', body)
         self.assertIn('context.user_data["current_page"] = action', body)
+        section_start = body.index('if action.startswith("admin_sec_") or action.startswith("admin_section_page_"):')
+        section_end = body.index('if action.startswith(("admin_role_"', section_start)
+        section = body[section_start:section_end]
+        self.assertIn('if action.startswith("admin_section_page_"):', section)
+        self.assertIn('context.user_data["current_page"] = f"admin_sec_{section}"', section)
 
     def test_pagination_does_not_add_back_history_levels(self):
         callbacks = next(n for n in self.tree.body

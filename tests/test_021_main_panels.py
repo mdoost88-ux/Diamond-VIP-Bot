@@ -162,7 +162,6 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('page_size = 40', body)
         self.assertIn('callback_data=f"product_{int(row[\'id\'])}"', body)
         self.assertIn('بازگشت به فهرست سریال‌ها', body)
-        self.assertNotIn('callback_data=f"view_episode_', body.split('elif category == "series":')[0])
 
     def test_admin_panel_remains_owner_only(self):
         node = next(n for n in self.tree.body

@@ -6698,12 +6698,13 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not is_admin(uid): return
         try: oid=int(action.rsplit('_',1)[1])
         except ValueError: return
-        row=db.execute('SELECT o.order_id AS id,o.user_id,o.amount,o.status,o.created,o.receipt_file_id,o.receipt_type,u.username FROM payment_receipts o LEFT JOIN users u ON u.id=o.user_id WHERE o.order_id=?',(oid,)).fetchone()
+        row=db.execute('SELECT o.order_id AS id,o.user_id,o.product_id,o.amount,o.status,o.created,o.receipt_file_id,o.receipt_type,u.username FROM payment_receipts o LEFT JOIN users u ON u.id=o.user_id WHERE o.order_id=?',(oid,)).fetchone()
         if not row:
             await raw_q.message.reply_text('رسید این سفارش در دیتابیس موجود نیست.'); return
         who='@'+row['username'] if row['username'] else str(row['user_id'])
         status={'pending':'در انتظار بررسی','approved':'تأییدشده','rejected':'ردشده'}.get(row['status'],row['status'])
-        caption=f"🧾 رسید سفارش #{oid}\nمشتری: {who} | شناسه: {row['user_id']}\nمبلغ: {money(row['amount'])}\nتاریخ: {format_jalali_datetime(row['created'])}\nوضعیت: {status}"
+        order_kind = f"اشتراک VIP ({abs(int(row['product_id']))} ماه)" if int(row['product_id'] or 0) < 0 else "خرید تکی سریال"
+        caption=f"🧾 رسید سفارش #{oid}\nمشتری: {who} | شناسه: {row['user_id']}\nنوع سفارش: {order_kind}\nمبلغ: {money(row['amount'])}\nتاریخ: {format_jalali_datetime(row['created'])}\nوضعیت: {status}"
         if row['receipt_type']=='document': await context.bot.send_document(chat_id=ADMIN_ID, document=row['receipt_file_id'], caption=caption, protect_content=False)
         else: await context.bot.send_photo(chat_id=ADMIN_ID, photo=row['receipt_file_id'], caption=caption, protect_content=False)
         await raw_q.message.reply_text('رسید دوباره برای مدیر ارسال شد؛ امکان ذخیره و فوروارد آن برای مدیر فعال است.')

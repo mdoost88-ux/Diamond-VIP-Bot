@@ -594,7 +594,7 @@ db.execute(
     "AND a.product_id=vip_episode_deliveries.episode_id AND a.status IN ('sent','confirmed')) "
     "OR EXISTS(SELECT 1 FROM content_delivery_messages m WHERE m.user_id=vip_episode_deliveries.user_id "
     "AND m.product_id=vip_episode_deliveries.episode_id))",
-    (stamp(),)
+    (datetime.now(timezone.utc).isoformat(),)
 )
 db.execute("UPDATE vip_episode_deliveries SET status='unknown',error=COALESCE(error,'نتیجه ارسال هنگام توقف ربات نامشخص است؛ بررسی مدیر لازم است') WHERE status='sending'")
 db.commit()

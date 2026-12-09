@@ -946,10 +946,10 @@ def money(value):
 def main_keyboard(admin=False):
     """Customer panel: single-series purchase and VIP remain separate workflows."""
     rows = [
-        [InlineKeyboardButton("🛒 خرید تکی", callback_data="series"),
+        [InlineKeyboardButton("🛒 خرید تکی سریال", callback_data="series"),
          InlineKeyboardButton("👁 مشاهده سریال‌ها", callback_data="view_series")],
-        [InlineKeyboardButton("💎 خرید VIP", callback_data="vip"),
-         InlineKeyboardButton("🔢 انتخاب سریال VIP", callback_data="vip_catalog")],
+        [InlineKeyboardButton("💎 خرید اشتراک VIP", callback_data="vip"),
+         InlineKeyboardButton("🔢 انتخاب سریال‌های VIP", callback_data="vip_catalog")],
         [InlineKeyboardButton("📦 سفارش‌های من", callback_data="history"),
          InlineKeyboardButton("📅 وضعیت اشتراک", callback_data="my_subscription")],
         [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")],

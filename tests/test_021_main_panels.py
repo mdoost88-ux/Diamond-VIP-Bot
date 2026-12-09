@@ -66,6 +66,18 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertNotIn("activate_", listing)
         self.assertIn('if action.startswith(("deactivate_", "activate_")):', self.source)
 
+    def test_owner_backup_and_staged_restore_are_wired(self):
+        self.assertIn('("🛟 تهیه نسخه پشتیبان", "admin_backup")', self.source)
+        self.assertIn('("♻️ بازیابی نسخه پشتیبان", "admin_restore_prompt")', self.source)
+        self.assertIn('if action == "admin_backup":', self.source)
+        self.assertIn('db.backup(backup_db)', self.source)
+        self.assertIn('PRAGMA integrity_check', self.source)
+        self.assertIn('if action == "admin_restore_confirm":', self.source)
+        self.assertIn('candidate.backup(db)', self.source)
+        self.assertIn('safety_db.backup(db)', self.source)
+        self.assertIn('awaiting_db_restore_upload', self.source)
+        self.assertIn('pending_db_restore_path', self.source)
+
     def test_admin_panel_remains_owner_only(self):
         node = next(n for n in self.tree.body
                     if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "callbacks")

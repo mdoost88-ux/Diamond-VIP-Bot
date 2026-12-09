@@ -970,24 +970,25 @@ def persistent_back_only_keyboard():
 
 
 def persistent_admin_keyboard(section="admin"):
-    """Context-sensitive bottom navigation for admin screens."""
+    """Compact admin navigation with one customer area and persistent navigation."""
     if section == "content":
         rows = [
             [KeyboardButton("🗃 آرشیو سریال‌ها")],
             [KeyboardButton("🗂 محتوای فعال"), KeyboardButton("📦 محتوای غیرفعال")],
             [KeyboardButton("🗑 حذف کامل محتوا")],
-            [KeyboardButton("🔙 بازگشت")],
+            [KeyboardButton("🔙 بازگشت"), KeyboardButton("🏠 منوی اصلی")],
+            [KeyboardButton("⚙️ پنل مدیریت")],
         ]
     else:
         rows = [
-            [KeyboardButton("👥 ۱. مشتریان"), KeyboardButton("🛒 ۲. خریداران")],
-            [KeyboardButton("💰 ۳. امور مالی و فروش")],
-            [KeyboardButton("🎬 ۴. مدیریت سریال و قسمت‌ها")],
-            [KeyboardButton("📨 ۵. کنترل ارسال و رسیدها")],
-            [KeyboardButton("📊 ۶. گزارش‌های مدیریتی")],
-            [KeyboardButton("🔐 ۷. مدیران و سطح دسترسی")],
-            [KeyboardButton("⚙️ ۸. تنظیمات ربات")],
-            [KeyboardButton("🔙 بازگشت")],
+            [KeyboardButton("👥 مدیریت مشتریان")],
+            [KeyboardButton("💰 امور مالی و فروش")],
+            [KeyboardButton("🎬 مدیریت سریال و قسمت‌ها")],
+            [KeyboardButton("📨 کنترل ارسال و رسیدها")],
+            [KeyboardButton("📊 گزارش‌های مدیریتی")],
+            [KeyboardButton("⚙️ تنظیمات ربات")],
+            [KeyboardButton("🔙 بازگشت"), KeyboardButton("🏠 منوی اصلی")],
+            [KeyboardButton("⚙️ پنل مدیریت")],
         ]
     rows = _dedupe_navigation_rows(rows)
     return ReplyKeyboardMarkup(rows, resize_keyboard=True, is_persistent=True,
@@ -995,70 +996,7 @@ def persistent_admin_keyboard(section="admin"):
                                input_field_placeholder="گزینه مدیریتی را انتخاب کنید...")
 
 
-def archive_reply_keyboard(rows):
-    """Explicit bottom-only keyboard for archive browsing and actions."""
-    keyboard = [
-        [KeyboardButton(label if len(str(label)) <= 64 else str(label)[:63] + "…")
-         for label in row]
-        for row in rows if row
-    ]
-    # Archive is nested under Content Management. One contextual Back button
-    # is enough; repeated Back presses move through archive -> content -> Admin.
-    keyboard.append([KeyboardButton("⚙️ پنل مدیریت"), KeyboardButton("🏠 منوی اصلی")])
-    keyboard.append([KeyboardButton("🔙 بازگشت")])
-    keyboard = _dedupe_navigation_rows(keyboard)
-    return ReplyKeyboardMarkup(keyboard, resize_keyboard=True, is_persistent=True,
-                               one_time_keyboard=False,
-                               input_field_placeholder="مورد آرشیو را انتخاب کنید...")
-
-
-def archive_action_from_text(text):
-    """Resolve archive reply-keyboard labels, tolerating Telegram Unicode variants."""
-    import re
-    value = str(text or "").strip()
-    # Telegram clients may preserve invisible direction/format characters in
-    # copied or tapped keyboard labels. Remove them before matching.
-    value = re.sub(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]", "", value)
-    value = re.sub(r"\s+", " ", value).strip()
-    static = {
-        "🗃 آرشیو سریال‌ها": "archive_series",
-        "📺 فهرست سریال‌های آرشیو": "archive_series",
-        "🎬 ساخت تیزر تبلیغاتی": "teaser_series",
-        "🔎 جست‌وجوی آرشیو": "archive_search",
-        "🔙 آرشیو مدیریت": "archive_admin",
-    }
-    normalized_static = {
-        re.sub(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]", "", key): route
-        for key, route in static.items()
-    }
-    if value in normalized_static:
-        return normalized_static[value]
-
-    # Match the ID independently from the display name/status. The old parser
-    # required an exact prefix and could miss labels altered by client spacing.
-    match = re.match(r"^(?:📺|🎞)\s*#\s*(\d+)(?:\s*[|｜].*)?$", value)
-    if match:
-        return "archive_open_" + match.group(1)
-
-    patterns = (
-        (r"^▶️\s*مشاهده فایل\s*#\s*(\d+)", "archive_preview_"),
-        (r"^✏️\s*تغییر نام\s*#\s*(\d+)", "archive_editname_"),
-        (r"^🔢\s*(?:تغییر شماره قسمت|اصلاح شماره)\s*#\s*(\d+)", "archive_editnumber_"),
-        (r"^💰\s*تغییر قیمت\s*#\s*(\d+)", "archive_editprice_"),
-        (r"^🔄\s*جایگزینی فایل\s*#\s*(\d+)", "archive_replace_"),
-        (r"^⛔\s*غیرفعال‌سازی\s*#\s*(\d+)", "deactivate_"),
-        (r"^✅\s*فعال‌سازی\s*#\s*(\d+)", "activate_"),
-        (r"^🗑\s*حذف کامل\s*#\s*(\d+)", "delete_"),
-        (r"^🧹\s*بررسی تکراری‌های سریال\s*#\s*(\d+)", "archive_dups_"),
-    )
-    for pattern, action_prefix in patterns:
-        match = re.match(pattern, value)
-        if match:
-            return action_prefix + match.group(1)
-    return None
-
-
-async def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Route taps on the bottom keyboard to the existing callback actions."""
     text = (update.message.text or "").strip()
     main_routes = {
@@ -1267,17 +1205,15 @@ async def dispatch_bottom_action(update, context, action):
 
 
 def admin_keyboard():
-    """Eight-section Diamond VIP admin home; all destinations are server-guarded."""
+    """Six-section admin home; customer/buyer entries are unified."""
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("👥 ۱. مشتریان", callback_data="admin_sec_customers"),
-         InlineKeyboardButton("🛒 ۲. خریداران", callback_data="admin_sec_buyers")],
-        [InlineKeyboardButton("💰 ۳. امور مالی و فروش", callback_data="admin_sec_finance")],
-        [InlineKeyboardButton("🎬 ۴. مدیریت سریال و قسمت‌ها", callback_data="admin_sec_series")],
-        [InlineKeyboardButton("📨 ۵. کنترل ارسال و رسیدها", callback_data="admin_sec_delivery")],
-        [InlineKeyboardButton("📊 ۶. گزارش‌های مدیریتی", callback_data="admin_sec_reports")],
-        [InlineKeyboardButton("🔐 ۷. مدیران و سطح دسترسی", callback_data="admin_sec_roles")],
-        [InlineKeyboardButton("⚙️ ۸. تنظیمات ربات", callback_data="admin_sec_settings")],
-        [InlineKeyboardButton("🔙 منوی اصلی", callback_data="home")]
+        [InlineKeyboardButton("👥 مدیریت مشتریان", callback_data="admin_sec_customers")],
+        [InlineKeyboardButton("💰 امور مالی و فروش", callback_data="admin_sec_finance")],
+        [InlineKeyboardButton("🎬 مدیریت سریال و قسمت‌ها", callback_data="admin_sec_series")],
+        [InlineKeyboardButton("📨 کنترل ارسال و رسیدها", callback_data="admin_sec_delivery")],
+        [InlineKeyboardButton("📊 گزارش‌های مدیریتی", callback_data="admin_sec_reports")],
+        [InlineKeyboardButton("⚙️ تنظیمات ربات", callback_data="admin_sec_settings")],
+        [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")]
     ])
 
 

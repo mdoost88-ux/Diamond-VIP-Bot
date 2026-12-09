@@ -5818,10 +5818,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Keep named actions such as "product_prices" available to their own handlers below.
     if action.startswith("product_") and action.split("_", 1)[1].isdigit():
         pid = int(action.split("_", 1)[1])
-        p = db.execute(
-            "SELECT * FROM products WHERE id=? AND active=1 AND deleted_at IS NULL",
-            (pid,)
-        ).fetchone()
+        p = db.execute("SELECT * FROM products WHERE id=? AND active=1", (pid,)).fetchone()
         if not p:
             await q.edit_message_text("این محتوا در دسترس نیست.")
             return

@@ -308,6 +308,9 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('back_anchor_prefixes = ("failed_deliveries",)', body)
         self.assertIn('elif current_page.startswith("receipt_delete_"):', body)
         self.assertIn('back_anchor_prefixes = ("receipt_archive",)', body)
+        self.assertIn('("manage_delete", ("delete_",))', body)
+        self.assertIn('("failed_deliveries", ("retry_delivery_attempt_",))', body)
+        self.assertIn('("receipt_archive", ("receipt_delete_",))', body)
 
     def test_new_series_wizard_back_returns_to_its_entry_menu(self):
         callbacks = next(n for n in self.tree.body

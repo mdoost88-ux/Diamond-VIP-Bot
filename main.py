@@ -955,9 +955,7 @@ def main_keyboard(admin=False):
         [InlineKeyboardButton("📦 سفارش‌های من", callback_data="history"),
          InlineKeyboardButton("📅 وضعیت اشتراک", callback_data="my_subscription")],
     ]
-    if admin:
-        rows.append([InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")])
-    rows.append([InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")])
+    # Navigation lives in the persistent bottom keyboard, not inside page content.
     return InlineKeyboardMarkup(rows)
 
 def home_menu_button_rows(admin=False):
@@ -988,37 +986,37 @@ def persistent_home_keyboard(admin=False):
 
 
 def persistent_main_keyboard(admin=False):
-    """Use the same customer menu labels for the owner; admin-only routes stay guarded."""
+    """Customer menu with one shared navigation footer pinned at the bottom."""
     rows = [
         [KeyboardButton("🛒 خرید تکی سریال"), KeyboardButton("👁 مشاهده سریال‌ها")],
         [KeyboardButton("💎 خرید اشتراک VIP"), KeyboardButton("🔢 انتخاب سریال‌های VIP")],
         [KeyboardButton("📦 سفارش‌های من"), KeyboardButton("📅 وضعیت اشتراک من")],
     ]
+    footer = [KeyboardButton("🏠 منوی اصلی")]
     if admin:
-        rows.append([KeyboardButton("⚙️ پنل مدیریت")])
-    rows.append([KeyboardButton("🔙 بازگشت"), KeyboardButton("🏠 منوی اصلی")])
+        footer.append(KeyboardButton("⚙️ پنل مدیریت"))
+    footer.append(KeyboardButton("🔙 بازگشت"))
+    rows.append(footer)
     return ReplyKeyboardMarkup(rows, resize_keyboard=True, is_persistent=True,
                                one_time_keyboard=False,
                                input_field_placeholder="یک بخش را انتخاب کنید...")
-
-
-def persistent_back_only_keyboard():
-    """A single Back control for a self-contained flow whose Back path is enough."""
+def persistent_back_only_keyboard(admin=True):
+    """Keep the common bottom navigation visible during text-input flows."""
+    footer = [KeyboardButton("🏠 منوی اصلی")]
+    if admin:
+        footer.append(KeyboardButton("⚙️ پنل مدیریت"))
+    footer.append(KeyboardButton("🔙 بازگشت"))
     return ReplyKeyboardMarkup(
-        [[KeyboardButton("🔙 بازگشت")]], resize_keyboard=True,
-        is_persistent=True, one_time_keyboard=False,
-        input_field_placeholder="برای بازگشت، دکمه پایین را بزنید...",
+        [footer], resize_keyboard=True, is_persistent=True,
+        one_time_keyboard=False,
+        input_field_placeholder="از دکمه‌های پایین برای جابه‌جایی استفاده کنید...",
     )
-
-
 def persistent_admin_keyboard(section="admin"):
-    """Compact admin navigation with one customer area and persistent navigation."""
+    """Admin section controls with the shared three-button footer on one row."""
     if section == "content":
         rows = [
             [KeyboardButton("🗃 آرشیو سریال‌ها"), KeyboardButton("🗂 مدیریت سریال‌ها")],
             [KeyboardButton("🗑 حذف محتوا")],
-            [KeyboardButton("⚙️ پنل مدیریت")],
-            [KeyboardButton("🔙 بازگشت"), KeyboardButton("🏠 منوی اصلی")],
         ]
     else:
         rows = [
@@ -1026,31 +1024,32 @@ def persistent_admin_keyboard(section="admin"):
             [KeyboardButton("🎬 آرشیو سریال‌ها"), KeyboardButton("📨 کنترل ارسال")],
             [KeyboardButton("🧾 پیگیری درخواست خریداران")],
             [KeyboardButton("📊 گزارش‌ها")],
-            [KeyboardButton("🔙 بازگشت"), KeyboardButton("🏠 منوی اصلی")],
         ]
+    rows.append([
+        KeyboardButton("🏠 منوی اصلی"),
+        KeyboardButton("⚙️ پنل مدیریت"),
+        KeyboardButton("🔙 بازگشت"),
+    ])
     rows = _dedupe_navigation_rows(rows)
     return ReplyKeyboardMarkup(rows, resize_keyboard=True, is_persistent=True,
                                one_time_keyboard=False,
                                input_field_placeholder="گزینه مدیریتی را انتخاب کنید...")
-
-
 def archive_reply_keyboard(rows):
-    """Explicit bottom-only keyboard for archive browsing and actions."""
+    """Archive controls followed by the same single-row bottom navigation."""
     keyboard = [
         [KeyboardButton(label if len(str(label)) <= 64 else str(label)[:63] + "…")
          for label in row]
         for row in rows if row
     ]
-    # Archive is nested under Content Management. One contextual Back button
-    # is enough; repeated Back presses move through archive -> content -> Admin.
-    keyboard.append([KeyboardButton("⚙️ پنل مدیریت"), KeyboardButton("🏠 منوی اصلی")])
-    keyboard.append([KeyboardButton("🔙 بازگشت")])
+    keyboard.append([
+        KeyboardButton("🏠 منوی اصلی"),
+        KeyboardButton("⚙️ پنل مدیریت"),
+        KeyboardButton("🔙 بازگشت"),
+    ])
     keyboard = _dedupe_navigation_rows(keyboard)
     return ReplyKeyboardMarkup(keyboard, resize_keyboard=True, is_persistent=True,
                                one_time_keyboard=False,
                                input_field_placeholder="مورد آرشیو را انتخاب کنید...")
-
-
 def archive_action_from_text(text):
     """Resolve archive reply-keyboard labels, tolerating Telegram Unicode variants."""
     import re
@@ -1333,7 +1332,6 @@ def admin_keyboard():
         [InlineKeyboardButton("🧾 پیگیری درخواست خریداران", callback_data="admin_sec_buyer_requests")],
         [InlineKeyboardButton("📊 گزارش‌ها", callback_data="admin_sec_reports"),
          InlineKeyboardButton("⚙️ تنظیمات", callback_data="admin_sec_settings")],
-        [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")]
     ])
 
 
@@ -5192,6 +5190,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text(
             "👤 پنل اصلی کاربران\n\nبخش موردنظر را انتخاب کنید:",
             reply_markup=main_keyboard(is_admin(uid)),
+        )
+        await q.message.reply_text(
+            "برای جابه‌جایی بین صفحه‌ها از نوار ثابت پایین استفاده کنید.",
+            reply_markup=persistent_main_keyboard(is_admin(uid)),
         )
         return
 

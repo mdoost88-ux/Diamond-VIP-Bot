@@ -1015,6 +1015,69 @@ def persistent_admin_keyboard(section="admin"):
                                input_field_placeholder="گزینه مدیریتی را انتخاب کنید...")
 
 
+def archive_reply_keyboard(rows):
+    """Explicit bottom-only keyboard for archive browsing and actions."""
+    keyboard = [
+        [KeyboardButton(label if len(str(label)) <= 64 else str(label)[:63] + "…")
+         for label in row]
+        for row in rows if row
+    ]
+    # Archive is nested under Content Management. One contextual Back button
+    # is enough; repeated Back presses move through archive -> content -> Admin.
+    keyboard.append([KeyboardButton("⚙️ پنل مدیریت"), KeyboardButton("🏠 منوی اصلی")])
+    keyboard.append([KeyboardButton("🔙 بازگشت")])
+    keyboard = _dedupe_navigation_rows(keyboard)
+    return ReplyKeyboardMarkup(keyboard, resize_keyboard=True, is_persistent=True,
+                               one_time_keyboard=False,
+                               input_field_placeholder="مورد آرشیو را انتخاب کنید...")
+
+
+def archive_action_from_text(text):
+    """Resolve archive reply-keyboard labels, tolerating Telegram Unicode variants."""
+    import re
+    value = str(text or "").strip()
+    # Telegram clients may preserve invisible direction/format characters in
+    # copied or tapped keyboard labels. Remove them before matching.
+    value = re.sub(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]", "", value)
+    value = re.sub(r"\s+", " ", value).strip()
+    static = {
+        "🗃 آرشیو سریال‌ها": "archive_series",
+        "📺 فهرست سریال‌های آرشیو": "archive_series",
+        "🎬 ساخت تیزر تبلیغاتی": "teaser_series",
+        "🔎 جست‌وجوی آرشیو": "archive_search",
+        "🔙 آرشیو مدیریت": "archive_admin",
+    }
+    normalized_static = {
+        re.sub(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]", "", key): route
+        for key, route in static.items()
+    }
+    if value in normalized_static:
+        return normalized_static[value]
+
+    # Match the ID independently from the display name/status. The old parser
+    # required an exact prefix and could miss labels altered by client spacing.
+    match = re.match(r"^(?:📺|🎞)\s*#\s*(\d+)(?:\s*[|｜].*)?$", value)
+    if match:
+        return "archive_open_" + match.group(1)
+
+    patterns = (
+        (r"^▶️\s*مشاهده فایل\s*#\s*(\d+)", "archive_preview_"),
+        (r"^✏️\s*تغییر نام\s*#\s*(\d+)", "archive_editname_"),
+        (r"^🔢\s*(?:تغییر شماره قسمت|اصلاح شماره)\s*#\s*(\d+)", "archive_editnumber_"),
+        (r"^💰\s*تغییر قیمت\s*#\s*(\d+)", "archive_editprice_"),
+        (r"^🔄\s*جایگزینی فایل\s*#\s*(\d+)", "archive_replace_"),
+        (r"^⛔\s*غیرفعال‌سازی\s*#\s*(\d+)", "deactivate_"),
+        (r"^✅\s*فعال‌سازی\s*#\s*(\d+)", "activate_"),
+        (r"^🗑\s*حذف کامل\s*#\s*(\d+)", "delete_"),
+        (r"^🧹\s*بررسی تکراری‌های سریال\s*#\s*(\d+)", "archive_dups_"),
+    )
+    for pattern, action_prefix in patterns:
+        match = re.match(pattern, value)
+        if match:
+            return action_prefix + match.group(1)
+    return None
+
+
 async def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Route taps on the bottom keyboard to the existing callback actions."""
     text = (update.message.text or "").strip()

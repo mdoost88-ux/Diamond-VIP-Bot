@@ -29,6 +29,7 @@ jobs:
           zip -r ../Diamond_VIP_Bot_020_rebased_019.zip .
           cd ..
           sha256sum Diamond_VIP_Bot_020_rebased_019.zip > Diamond_VIP_Bot_020_rebased_019.sha256
+          cat Diamond_VIP_Bot_020_rebased_019.sha256
       - name: Upload ZIP and checksum
         uses: actions/upload-artifact@v4
         with:

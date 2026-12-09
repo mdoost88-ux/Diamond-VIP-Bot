@@ -438,6 +438,22 @@ ensure_column("products", "episode_number", "INTEGER")
 ensure_column("products", "file_unique_id", "TEXT")
 ensure_column("products", "file_name", "TEXT")
 ensure_column("products", "planned_episode_count", "INTEGER NOT NULL DEFAULT 0")
+db.executescript("""
+CREATE TABLE IF NOT EXISTS product_file_replacement_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    product_id INTEGER NOT NULL,
+    old_file_id TEXT,
+    old_file_type TEXT,
+    old_file_unique_id TEXT,
+    old_file_name TEXT,
+    old_source_chat_id INTEGER,
+    old_source_message_id INTEGER,
+    replaced_by INTEGER NOT NULL,
+    replaced_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_file_replacement_product
+    ON product_file_replacement_history(product_id, replaced_at);
+""")
 ensure_column("payment_receipts", "product_id", "INTEGER")
 # Recover product type for older receipt-ledger rows while their order still exists.
 db.execute("""UPDATE payment_receipts
@@ -6189,8 +6205,9 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                             InlineKeyboardButton("🔢 تغییر شماره", callback_data=f"archive_editnumber_{epid}"),
                         ])
                         inline_rows.append([
-                            InlineKeyboardButton("▶️ مشاهده فایل", callback_data=f"archive_preview_{epid}"),
-                            InlineKeyboardButton("🗑 حذف قسمت", callback_data=f"delete_{epid}"),
+                            InlineKeyboardButton("▶️ فایل", callback_data=f"archive_preview_{epid}"),
+                            InlineKeyboardButton("🔄 جایگزینی", callback_data=f"archive_replace_{epid}"),
+                            InlineKeyboardButton("🗑 حذف", callback_data=f"delete_{epid}"),
                         ])
             else:
                 lines.append("هنوز هیچ شماره قسمتی در آرشیو ثبت نشده است.")
@@ -6223,7 +6240,12 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 inline_rows.append([InlineKeyboardButton("🔙 بازگشت به سریال مادر", callback_data=f"archive_open_{parent_id}")])
 
         if product["file_id"]:
-            inline_rows.append([InlineKeyboardButton("▶️ مشاهده فایل", callback_data=f"archive_preview_{pid}")])
+            inline_rows.append([
+                InlineKeyboardButton("▶️ مشاهده فایل", callback_data=f"archive_preview_{pid}"),
+                InlineKeyboardButton("🔄 جایگزینی فایل", callback_data=f"archive_replace_{pid}"),
+            ])
+        elif product["category"] == "episode":
+            inline_rows.append([InlineKeyboardButton("📥 ثبت فایل قسمت", callback_data=f"archive_replace_{pid}")])
         # Episode labels are intentionally not editable: only their numeric order is managed.
         if product["category"] == "series":
             inline_rows.append([InlineKeyboardButton("✏️ تغییر نام سریال", callback_data=f"archive_editname_{pid}")])
@@ -6325,9 +6347,30 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if action.startswith("archive_replace_"):
-        if not is_admin(uid): return
-        await q.message.reply_text("جایگزینی فایل مستقل غیرفعال است؛ فایل‌ها فقط هنگام افزودن قسمت به سریال ثبت می‌شوند.",
-                                   reply_markup=persistent_admin_keyboard("content"))
+        if not is_admin(uid):
+            return
+        try:
+            episode_id = int(action.rsplit("_", 1)[1])
+        except ValueError:
+            await q.answer("شناسه قسمت معتبر نیست.", show_alert=True)
+            return
+        episode = db.execute(
+            "SELECT id,name,parent_id,file_id FROM products "
+            "WHERE id=? AND category='episode' AND deleted_at IS NULL",
+            (episode_id,),
+        ).fetchone()
+        if not episode:
+            await q.answer("قسمت موردنظر پیدا نشد.", show_alert=True)
+            return
+        context.user_data["archive_product_id"] = episode_id
+        context.user_data["admin_state"] = "archive_replace_file"
+        await q.message.reply_text(
+            f"🔄 جایگزینی فایل قسمت «{episode['name']}»\\n"
+            f"فایل فعلی: {'ثبت شده' if episode['file_id'] else 'وجود ندارد'}\\n"
+            "فایل ویدئویی جدید را به‌صورت ویدئو یا سند ارسال کنید. "
+            "پس از ثبت، فایل قبلی در سابقه نگهداری می‌شود و قسمت/خریدها دوباره ایجاد نمی‌شوند.",
+            reply_markup=persistent_back_only_keyboard(),
+        )
         return
 
     if action in ("add_movie", "add_series", "add_episode", "add_series_new"):
@@ -8958,10 +9001,61 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await _edit_episode_batch_status(context.bot, collecting, msg.chat_id, status_text, status_markup)
         return
     if context.user_data.get("admin_state") == "archive_replace_file":
+        episode_id = context.user_data.get("archive_product_id")
+        if not episode_id:
+            context.user_data.pop("admin_state", None)
+            await msg.reply_text("عملیات جایگزینی منقضی شده است؛ از صفحه آرشیو دوباره آغاز کنید.")
+            return
+        if not (msg.video or msg.document):
+            await msg.reply_text("لطفاً فایل جدید را به‌صورت ویدئو یا سند ارسال کنید.")
+            return
+        episode = db.execute(
+            "SELECT id,name,parent_id,file_id,file_type,file_unique_id,file_name,source_chat_id,source_message_id "
+            "FROM products WHERE id=? AND category='episode' AND deleted_at IS NULL",
+            (int(episode_id),),
+        ).fetchone()
+        if not episode:
+            context.user_data.pop("admin_state", None)
+            context.user_data.pop("archive_product_id", None)
+            await msg.reply_text("قسمت موردنظر دیگر در آرشیو موجود نیست.")
+            return
+        new_file_id, new_file_type, new_unique_id, new_file_name = _media_identity(msg)
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(
+                """INSERT INTO product_file_replacement_history
+                   (product_id,old_file_id,old_file_type,old_file_unique_id,old_file_name,
+                    old_source_chat_id,old_source_message_id,replaced_by,replaced_at)
+                   VALUES(?,?,?,?,?,?,?,?,?)""",
+                (int(episode_id), episode["file_id"], episode["file_type"],
+                 episode["file_unique_id"], episode["file_name"], episode["source_chat_id"],
+                 episode["source_message_id"], uid, stamp()),
+            )
+            db.execute(
+                """UPDATE products SET file_id=?,file_type=?,file_unique_id=?,file_name=?,
+                   published_at=?,source_chat_id=?,source_message_id=?
+                   WHERE id=? AND category='episode' AND deleted_at IS NULL""",
+                (new_file_id, new_file_type, new_unique_id, new_file_name, stamp(),
+                 msg.chat_id, msg.message_id, int(episode_id)),
+            )
+            if db.execute("SELECT changes()").fetchone()[0] != 1:
+                raise RuntimeError("episode row changed during replacement")
+            db.commit()
+        except Exception:
+            db.rollback()
+            log.exception("Archive file replacement failed episode=%s", episode_id)
+            await msg.reply_text("❌ جایگزینی انجام نشد؛ اطلاعات فایل قبلی حفظ شده است.")
+            return
         context.user_data.pop("admin_state", None)
         context.user_data.pop("archive_product_id", None)
-        await msg.reply_text("جایگزینی فایل مستقل غیرفعال است؛ فایل‌ها فقط هنگام افزودن قسمت به سریال ثبت می‌شوند.",
-                             reply_markup=persistent_admin_keyboard("content"))
+        log_admin(uid, "archive_episode_file_replaced",
+                  f"episode={episode_id}; previous_file={'yes' if episode['file_id'] else 'no'}")
+        parent_id = int(episode["parent_id"] or 0)
+        await msg.reply_text(
+            f"✅ فایل قسمت «{episode['name']}» جایگزین شد. سابقه فایل قبلی محفوظ است. "
+            "ارسال مجدد خودکار به خریداران انجام نشد تا از ارسال تکراری جلوگیری شود.",
+            reply_markup=archive_reply_keyboard([[f"📺 #{parent_id} | بازگشت به سریال"]]) if parent_id else persistent_admin_keyboard("content"),
+        )
         return
     if context.user_data.get("admin_state") != "product_file":
         return

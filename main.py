@@ -2519,7 +2519,7 @@ async def notify_purchased_series_episode(context, user_id, series, episode):
         finish_episode_delivery(int(user_id), int(episode["id"]), "unknown" if delivery_error_is_ambiguous(exc) else "failed", exc)
         log.exception("Permanent-purchase episode notification failed user=%s episode=%s",
                       user_id, episode["id"])
-        return "failed"
+        return "unknown" if delivery_error_is_ambiguous(exc) else "failed"
 
 
 async def deliver_new_content_to_active_vips(context, product_id, notify_admin=True, target_user_id=None):
@@ -2688,7 +2688,7 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
                 sent += 1
             except Exception as exc:
                 access_type = "purchase" if has_purchase_access(user_id, product) else "vip"
-                record_delivery_attempt(user_id, published, access_type, "new_episode_auto_delivery", "failed", error=exc)
+                record_delivery_attempt(user_id, published, access_type, "new_episode_auto_delivery", "unknown" if delivery_error_is_ambiguous(exc) else "failed", error=exc)
                 finish_episode_delivery(user_id, int(published["id"]), "unknown" if delivery_error_is_ambiguous(exc) else "failed", exc)
                 log.exception("VIP/grace new episode auto-delivery failed user=%s episode=%s", user_id, published["id"])
                 failed += 1
@@ -4605,7 +4605,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.message.reply_text("ارسال مجدد انجام شد.")
         except Exception as retry_error:
             finish_episode_delivery(target, int(product["id"]), "unknown" if delivery_error_is_ambiguous(retry_error) else "failed", retry_error)
-            record_delivery_attempt(target, product, attempt["access_type"], "unknown" if delivery_error_is_ambiguous(retry_error) else "failed", error=retry_error)
+            record_delivery_attempt(target, product, attempt["access_type"], "manual_retry", "unknown" if delivery_error_is_ambiguous(retry_error) else "failed", error=retry_error)
             log.exception("Manual delivery retry failed attempt=%s", attempt_id)
             await q.message.reply_text("ارسال مجدد ناموفق بود؛ خطا ثبت شد.")
         return

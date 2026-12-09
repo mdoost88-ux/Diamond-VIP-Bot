@@ -203,7 +203,13 @@ class PermanentPurchaseEpisodeNotificationTests(unittest.IsolatedAsyncioTestCase
         """)
         self.db.execute("""
             CREATE TABLE delivery_rounds (
-                id INTEGER PRIMARY KEY, status TEXT
+                id INTEGER PRIMARY KEY, user_id INTEGER, series_id INTEGER,
+                access_type TEXT, status TEXT, created_at TEXT
+            )
+        """)
+        self.db.execute("""
+            CREATE TABLE delivery_round_episodes (
+                round_id INTEGER, episode_id INTEGER, status TEXT
             )
         """)
         self.db.commit()

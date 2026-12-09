@@ -88,7 +88,7 @@ class MainPanelNavigationTests(unittest.TestCase):
         episode_start = callback_body.index('if p["category"] == "episode":')
         episode_end = callback_body.index('if action.startswith("buy_"):', episode_start)
         delivery = callback_body[episode_start:episode_end]
-        self.assertIn("send_stored_media(", delivery)
+        self.assertIn("send_episode_delivery_round(", delivery)
         self.assertIn("claim_episode_delivery(", delivery)
         self.assertIn("finish_episode_delivery(", delivery)
 

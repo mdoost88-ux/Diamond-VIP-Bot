@@ -940,15 +940,16 @@ async def update_series_flow_prompt(update, context, text_value, reply_markup=No
 
 
 def clean_user_message_text(value):
-    """Keep Telegram status text plain, readable, and free of decorative emoji clutter."""
+    """Keep Telegram message bodies concise while preserving useful Persian text and punctuation."""
     text = str(value or "")
-    # Remove emoji/pictographs and decorative dingbats from message bodies.
+    # Remove pictographs and decorative symbols, but preserve ordinary arrows,
+    # mathematical signs, Persian punctuation, and meaningful text.
     text = re.sub(
-        "[\\U0001F000-\\U0001FAFF\\U00002600-\\U000027BF\\U0000FE0F\\U000020E3]",
+        r"[\\U0001F000-\\U0001FAFF\\u2600-\\u26FF\\u2700-\\u27BF\\uFE0F\\u20E3\\u200D]",
         "",
         text,
     )
-    # Remove repeated decorative separators while preserving useful punctuation.
+    # Strip decorative separators only at line starts; normalize real whitespace.
     text = re.sub(r"^[\\s|=*_~—–·•]+", "", text, flags=re.MULTILINE)
     text = re.sub(r"[ \\t]{2,}", " ", text)
     text = re.sub(r"\\n{3,}", "\\n\\n", text)

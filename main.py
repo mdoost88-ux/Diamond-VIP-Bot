@@ -992,8 +992,8 @@ def persistent_admin_keyboard(section="admin"):
     if section == "content":
         rows = [
             [KeyboardButton("🗃 آرشیو سریال‌ها")],
-            [KeyboardButton("🗂 محتوای فعال"), KeyboardButton("📦 محتوای غیرفعال")],
-            [KeyboardButton("🗑 حذف کامل محتوا")],
+            [KeyboardButton("🗂 فهرست و مدیریت سریال‌ها")],
+            [KeyboardButton("🗑 حذف محتوا")],
             [KeyboardButton("🔙 بازگشت"), KeyboardButton("🏠 منوی اصلی")],
             [KeyboardButton("⚙️ پنل مدیریت")],
         ]
@@ -7310,20 +7310,29 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if action == "manage_products":
         if not is_admin(uid):
             return
-        rows = db.execute("SELECT * FROM products WHERE active=1 AND category='series' AND deleted_at IS NULL ORDER BY id DESC LIMIT 50").fetchall()
+        rows = db.execute(
+            "SELECT id,name,price FROM products WHERE category='series' "
+            "AND deleted_at IS NULL ORDER BY name COLLATE NOCASE LIMIT 100"
+        ).fetchall()
         if not rows:
-            await q.message.reply_text("محتوای فعالی وجود ندارد.")
-        for p in rows:
-            buttons = []
-            buttons.append(InlineKeyboardButton("⛔ غیرفعال‌سازی", callback_data=f"deactivate_{p['id']}"))
-            buttons.append(InlineKeyboardButton("🗑 حذف کامل", callback_data=f"delete_{p['id']}"))
-            await q.message.reply_text(
-                f"{p['id']} | {p['name']} | {p['category']} | {money(p['price'])}",
-                reply_markup=InlineKeyboardMarkup([buttons])
+            await q.edit_message_text(
+                "🎬 هنوز سریالی در آرشیو ثبت نشده است.",
+                reply_markup=TelegramInlineKeyboardMarkup([
+                    [InlineKeyboardButton("➕ افزودن سریال", callback_data="add_series")],
+                    [InlineKeyboardButton("↩️ بازگشت به مدیریت سریال‌ها", callback_data="admin_sec_series")],
+                ])
             )
-        await q.message.reply_text(
-            "برای مشاهده و فعال‌سازی محتواهای غیرفعال‌شده، این گزینه را بزنید:",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("📦 نمایش محتواهای غیرفعال", callback_data="manage_inactive")]])
+            return
+        buttons = [
+            [InlineKeyboardButton(f"📺 {str(p['name'])[:48]}", callback_data=f"archive_open_{int(p['id'])}")]
+            for p in rows
+        ]
+        buttons.append([InlineKeyboardButton("➕ افزودن سریال", callback_data="add_series")])
+        buttons.append([InlineKeyboardButton("↩️ بازگشت به مدیریت سریال‌ها", callback_data="admin_sec_series")])
+        await q.edit_message_text(
+            "🎬 فهرست سریال‌ها\nهمه سریال‌های ثبت‌شده در این فهرست قابل مدیریت‌اند. "
+            "وضعیت انتشار را از صفحه همان سریال پیگیری کنید؛ غیرفعال‌سازی سریال وجود ندارد.",
+            reply_markup=TelegramInlineKeyboardMarkup(buttons)
         )
         return
 
@@ -7456,7 +7465,13 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
         return
 
-    if action.startswith("deactivate_"):
+    if action.startswith(("deactivate_", "activate_")):
+        if not is_admin(uid):
+            return
+        await q.answer("طبق تنظیمات ربات، سریال‌ها همیشه فعال هستند؛ برای اصلاح فایل معیوب از گزینه جایگزینی فایل استفاده کنید.", show_alert=True)
+        return
+
+    if action.startswith("deactivate_legacy_disabled_"):
         if not is_admin(uid):
             return
         pid = int(action.split("_", 1)[1])

@@ -3095,7 +3095,7 @@ async def show_failed_deliveries(update: Update, context: ContextTypes.DEFAULT_T
         await update.callback_query.edit_message_text(
             "کنترل ارسال\n\nدر حال حاضر موردی برای بررسی یا ارسال مجدد وجود ندارد.",
             reply_markup=TelegramInlineKeyboardMarkup([[
-                InlineKeyboardButton("بازگشت به پنل مدیریت", callback_data="admin")
+                InlineKeyboardButton("🔙 بازگشت", callback_data="back")
             ]])
         )
         return
@@ -3484,7 +3484,7 @@ async def render_pending_orders(message, offset=0, edit=False):
     if not rows:
         text = "📋 سفارش در انتظار بررسی وجود ندارد."
         markup = TelegramInlineKeyboardMarkup([
-            [InlineKeyboardButton("🔙 بازگشت به پنل مدیریت", callback_data="admin")]
+            [InlineKeyboardButton("🔙 بازگشت", callback_data="back")]
         ])
     else:
         page = offset // page_size + 1
@@ -6665,7 +6665,11 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             label = f"{m} ماه | {money(pr['value']) if pr and int(pr['value'])>0 else 'قیمت ثبت نشده'} | {'فعال' if en and en['value']=='1' else 'غیرفعال'}"
             plan_buttons.append(InlineKeyboardButton(label, callback_data=f"vip_edit_{m}"))
         buttons = [plan_buttons[i:i + 2] for i in range(0, len(plan_buttons), 2)]
-        buttons.append([InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")])
+        buttons.append([
+            InlineKeyboardButton("🔙 بازگشت", callback_data="back"),
+            InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin"),
+            InlineKeyboardButton("🏠 منوی اصلی", callback_data="home"),
+        ])
         base_row = db.execute("SELECT value FROM settings WHERE key='vip_base_price'").fetchone()
         base_value = int(base_row["value"]) if base_row else VIP_BASE_PRICE_INITIAL
         await q.message.reply_text(

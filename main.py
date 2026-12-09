@@ -6365,8 +6365,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["archive_product_id"] = episode_id
         context.user_data["admin_state"] = "archive_replace_file"
         await q.message.reply_text(
-            f"🔄 جایگزینی فایل قسمت «{episode['name']}»\\n"
-            f"فایل فعلی: {'ثبت شده' if episode['file_id'] else 'وجود ندارد'}\\n"
+            f"🔄 جایگزینی فایل قسمت «{episode['name']}»\n"
+            f"فایل فعلی: {'ثبت شده' if episode['file_id'] else 'وجود ندارد'}\n"
             "فایل ویدئویی جدید را به‌صورت ویدئو یا سند ارسال کنید. "
             "پس از ثبت، فایل قبلی در سابقه نگهداری می‌شود و قسمت/خریدها دوباره ایجاد نمی‌شوند.",
             reply_markup=persistent_back_only_keyboard(),

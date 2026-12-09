@@ -140,9 +140,9 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('parent_status == "ongoing"', delivery)
 
     def test_admin_authorization_is_primary_owner_only(self):
-        start = self.source.index("def is_admin(")
-        end = self.source.index("\\ndef ", start + 10)
-        body = self.source[start:end]
+        node = next(n for n in self.tree.body
+                    if isinstance(n, ast.FunctionDef) and n.name == "is_admin")
+        body = ast.get_source_segment(self.source, node)
         self.assertIn("int(user_id) == int(ADMIN_ID)", body)
         self.assertNotIn("admin_role_for(user_id) is not None", body)
 

@@ -210,7 +210,11 @@ class PermanentPurchaseEpisodeNotificationTests(unittest.IsolatedAsyncioTestCase
             "InlineKeyboardButton": lambda text, callback_data=None: (text, callback_data),
             "TelegramInlineKeyboardMarkup": lambda rows: rows,
         }
-        helpers = [helper_nodes["claim_episode_delivery"], helper_nodes["finish_episode_delivery"]]
+        helpers = [
+            helper_nodes["claim_episode_delivery"],
+            helper_nodes["delivery_error_is_ambiguous"],
+            helper_nodes["finish_episode_delivery"],
+        ]
         exec(compile(ast.Module(body=helpers + [node], type_ignores=[]), str(SOURCE), "exec"), namespace)
         return namespace["notify_purchased_series_episode"]
 

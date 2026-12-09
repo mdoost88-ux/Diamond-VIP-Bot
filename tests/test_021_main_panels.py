@@ -114,6 +114,14 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('("🛟 ایجاد نسخه پشتیبان", "admin_backup")', self.source)
         self.assertIn('("♻️ بازیابی نسخه پشتیبان", "admin_restore_prompt")', self.source)
 
+    def test_persistent_admin_keyboard_has_no_empty_settings_entry(self):
+        node = next(n for n in self.tree.body
+                    if isinstance(n, ast.FunctionDef) and n.name == "persistent_admin_keyboard")
+        body = ast.get_source_segment(self.source, node)
+        self.assertIn('KeyboardButton("📊 گزارش‌ها")', body)
+        self.assertNotIn("تنظیمات", body)
+        self.assertNotIn("admin_sec_settings", self.source)
+
     def test_owner_backup_and_staged_restore_are_wired(self):
         self.assertIn('if action == "admin_backup":', self.source)
         self.assertIn('db.backup(backup_db)', self.source)

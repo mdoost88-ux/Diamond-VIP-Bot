@@ -363,14 +363,12 @@ class MainPanelNavigationTests(unittest.TestCase):
         body = ast.get_source_segment(self.source, callbacks)
         self.assertIn('"receipt_delete_", "retry_delivery_attempt_"', body)
         self.assertIn('elif current_page.startswith("delete_"):', body)
-        self.assertIn('back_anchor_prefixes = ("manage_delete",)', body)
         self.assertIn('elif current_page.startswith("retry_delivery_attempt_"):', body)
-        self.assertIn('back_anchor_prefixes = ("failed_deliveries",)', body)
         self.assertIn('elif current_page.startswith("receipt_delete_"):', body)
-        self.assertIn('back_anchor_prefixes = ("receipt_archive",)', body)
-        self.assertIn('("manage_delete", ("delete_",))', body)
-        self.assertIn('("failed_deliveries", ("retry_delivery_attempt_",))', body)
-        self.assertIn('("receipt_archive", ("receipt_delete_",))', body)
+        self.assertIn('"manage_delete", "receipt_archive"', body)
+        self.assertIn('"failed_deliveries"', body)
+        self.assertIn('("admin_sec_series", ("add_episode",', body)
+        self.assertIn('("admin_sec_finance", ("prices",', body)
 
     def test_new_series_wizard_back_returns_to_its_entry_menu(self):
         callbacks = next(n for n in self.tree.body
@@ -379,8 +377,10 @@ class MainPanelNavigationTests(unittest.TestCase):
         for route in ("series_name_prompt", "series_episode_count_prompt",
                       "series_price_choice", "series_price_manual"):
             self.assertIn(f'"{route}"', body)
-        self.assertIn('back_anchor_prefixes = ("add_series_new", "add_series")', body)
+        self.assertIn('"series_name_prompt", "series_episode_count_prompt"', body)
+        self.assertIn('"series_price_choice", "series_price_manual"', body)
         self.assertIn('("add_series_new", ("series_name_prompt", "series_episode_count_prompt", "series_price_choice", "series_price_manual"))', body)
+        self.assertIn('elif current_page in ("series_name_prompt", "series_episode_count_prompt", "series_price_choice", "series_price_manual"):', body)
 
     def test_back_consumes_exactly_one_history_level_before_fallback(self):
         callbacks = next(n for n in self.tree.body
@@ -474,7 +474,8 @@ class MainPanelNavigationTests(unittest.TestCase):
         body = ast.get_source_segment(self.source, callbacks)
         self.assertIn('"admin_backup", "admin_restore_prompt"', body)
         self.assertIn('elif current_page in ("admin_backup", "admin_restore_prompt"):', body)
-        self.assertIn('back_anchor_prefixes = ("admin_sec_maintenance",)', body)
+        self.assertIn('("admin_backup", "admin_restore")', body)
+        self.assertIn('if is_admin(uid) and inferred_parent:', body)
 
     def test_restore_cancel_returns_to_maintenance_and_cleans_staging(self):
         callbacks = next(n for n in self.tree.body

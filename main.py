@@ -1026,15 +1026,15 @@ def persistent_admin_keyboard(section="admin"):
     if section == "content":
         rows = [
             [KeyboardButton("🗃 آرشیو سریال‌ها"), KeyboardButton("🗂 مدیریت سریال‌ها")],
-            [KeyboardButton("🗑 حذف محتوا"), KeyboardButton("⚙️ پنل مدیریت")],
-            [KeyboardButton("🔙 بازگشت"), KeyboardButton("🏠 منوی اصلی")],
+            [KeyboardButton("🗑 حذف محتوا")],
+            [KeyboardButton("🔙 بازگشت"), KeyboardButton("⚙️ پنل مدیریت"), KeyboardButton("🏠 منوی اصلی")],
         ]
     else:
         rows = [
             [KeyboardButton("👥 مشتریان"), KeyboardButton("💰 امور مالی")],
             [KeyboardButton("🎬 آرشیو سریال‌ها"), KeyboardButton("📨 کنترل ارسال")],
             [KeyboardButton("📊 گزارش‌ها")],
-            [KeyboardButton("🔙 بازگشت"), KeyboardButton("🏠 منوی اصلی")],
+            [KeyboardButton("🔙 بازگشت"), KeyboardButton("⚙️ پنل مدیریت"), KeyboardButton("🏠 منوی اصلی")],
         ]
     rows = _dedupe_navigation_rows(rows)
     return ReplyKeyboardMarkup(rows, resize_keyboard=True, is_persistent=True,
@@ -4744,7 +4744,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if page_nav:
             rows.append(page_nav)
         rows.append([
-            InlineKeyboardButton("🔙 بازگشت", callback_data="admin"),
+            InlineKeyboardButton("🔙 بازگشت", callback_data="back"),
+            InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin"),
             InlineKeyboardButton("🏠 منوی اصلی", callback_data="home"),
         ])
         await q.edit_message_text(

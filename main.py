@@ -5157,10 +5157,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.answer("⛔ شما به این بخش دسترسی ندارید.", show_alert=True)
             return
         if action.startswith("admin_section_page_"):
-            parts = action.split("_")
-            section = parts[3]
+            page_data = action[len("admin_section_page_"):]
+            section, _, page_text = page_data.rpartition("_")
             try:
-                section_page = max(0, int(parts[4]))
+                section_page = max(0, int(page_text))
             except (IndexError, ValueError):
                 section_page = 0
         else:
@@ -5226,7 +5226,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context.user_data["current_page"] = f"admin_sec_{section}"
         title, entries = sections[section]
         allowed_entries = [(label, dest) for label, dest in entries if admin_can_callback(uid, dest)]
-        page_size = 4
+        page_size = 6 if section == "buyer_requests" else 4
         total_pages = max(1, (len(allowed_entries) + page_size - 1) // page_size)
         section_page = min(section_page, total_pages - 1)
         visible_entries = allowed_entries[section_page * page_size:(section_page + 1) * page_size]
@@ -5247,8 +5247,9 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin"),
             InlineKeyboardButton("🏠 منوی اصلی", callback_data="home"),
         ])
+        page_text = (f"صفحه {section_page+1} از {total_pages}\n\n" if total_pages > 1 else "")
         await q.edit_message_text(
-            f"Diamond VIP\n{title}\nصفحه {section_page+1} از {total_pages}\n\nبرای ادامه، یکی از گزینه‌های زیر را انتخاب کنید:",
+            f"Diamond VIP\n{title}\n{page_text}برای ادامه، یکی از گزینه‌های زیر را انتخاب کنید:",
             reply_markup=TelegramInlineKeyboardMarkup(rows)
         )
         return

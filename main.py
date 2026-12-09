@@ -1595,6 +1595,7 @@ async def refresh_delivery_round_admin_report(bot, round_id):
         f"شناسه تلگرام: {int(row['user_id'])}",
         f"آدرس تلگرام: @{username if username else 'ندارد'}",
         f"شناسه نوبت: {int(round_id)} | شناسه سریال: {int(row['series_id'])}",
+        f"وضعیت پرداخت/دسترسی: {'پرداخت تأییدشده' if row['access_type']=='purchase' else 'اشتراک VIP معتبر یا حق دسترسی ثبت‌شده'}",
         f"کل قسمت‌ها: {int(row['expected_count'])}",
         f"ارسال موفق: {sent} | در انتظار: {pending} | ناموفق: {len(failed)}",
         f"وضعیت دریافت: {ack_status}",
@@ -1631,7 +1632,23 @@ async def refresh_delivery_round_admin_report(bot, round_id):
 async def send_episode_delivery_round(bot, user_id, series, episode, access_type, event_type, caption=None):
     """Send a one-episode delivery round with one final customer confirmation button."""
     uid = int(user_id)
-    round_id = create_delivery_round(uid, int(series["id"]), access_type, [int(episode["id"])])
+    # An admin retry should repair the original incomplete series round when
+    # this episode belongs to it, so the final customer acknowledgement remains
+    # attached to the same delivery session and admin report.
+    existing_round = db.execute(
+        """SELECT r.id,r.access_type FROM delivery_rounds r
+           JOIN delivery_round_episodes e ON e.round_id=r.id
+           WHERE r.user_id=? AND r.series_id=? AND e.episode_id=?
+             AND r.status IN ('incomplete','sending')
+             AND e.status IN ('failed','pending')
+           ORDER BY r.id DESC LIMIT 1""",
+        (uid, int(series["id"]), int(episode["id"]))
+    ).fetchone()
+    if existing_round:
+        round_id = int(existing_round["id"])
+        access_type = str(existing_round["access_type"])
+    else:
+        round_id = create_delivery_round(uid, int(series["id"]), access_type, [int(episode["id"])])
     try:
         message = await send_stored_media(
             bot, uid, episode,

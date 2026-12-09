@@ -707,7 +707,8 @@ class MainPanelNavigationTests(unittest.TestCase):
         end = body.index('if action == "catalog_report":', start)
         report = body[start:end]
         for value in ("delivery_rounds", "series_name", "customer_name", "username",
-                      "sent_count", "expected_count", "آخرین نوبت‌های تحویل"):
+                      "round_confirmed_count", "sent_count", "expected_count",
+                      "آخرین نوبت‌های تحویل"):
             self.assertIn(value, report)
 
 

@@ -6606,7 +6606,11 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 for s in series
             ]
             buttons = [series_buttons[i:i + 2] for i in range(0, len(series_buttons), 2)]
-            buttons.append([InlineKeyboardButton("🔙 بازگشت", callback_data="back")])
+            buttons.append([
+                InlineKeyboardButton("🔙 بازگشت", callback_data="back"),
+                InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin"),
+                InlineKeyboardButton("🏠 منوی اصلی", callback_data="home"),
+            ])
             await q.message.reply_text("سریال را انتخاب کنید:", reply_markup=InlineKeyboardMarkup(buttons, navigation=False))
             return
         context.user_data["admin_state"] = "new_name"

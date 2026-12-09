@@ -4862,7 +4862,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # from episode lists, archive item actions, price editors and subscription
     # management sub-pages too (not only from the top-level menus).
     nav_prefixes = (
-        "product_", "plan_", "episodes_", "archive_",
+        "product_", "plan_", "episodes_", "viewseries_", "archive_",
         "series_finish_", "series_reopen_", "vip_edit_", "vip_setprice_",
         "vip_toggle_", "vip_plan_toggle_", "bulkprice_", "pickprice_", "seriesprice_",
         "sub_suspend_", "sub_resume_", "deactivate_", "activate_", "delete_",

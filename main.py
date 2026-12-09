@@ -5481,18 +5481,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.answer("این قسمت قبلاً ارسال شده یا ارسال دیگری در جریان است؛ از ارسال تکراری جلوگیری شد.", show_alert=True)
             return
         try:
-            sent = await send_stored_media(
-                context.bot, uid, episode, f"{parent['name']} - {episode['name']}",
-                reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton(
-                    "✅ دریافت کردم", callback_data=f"delivery_ack_{int(episode_id)}"
-                )]])
+            await send_episode_delivery_round(
+                context.bot, uid, parent, episode, access_type, "episode_access"
             )
-            log_delivery_message(uid, episode_id, sent)
             finish_episode_delivery(uid, episode_id, "sent")
-            record_delivery_attempt(uid, episode, access_type, "episode_access", "sent", message=sent)
-            if access_type == "vip":
-                record_vip_series_start(uid, parent["id"], episode_id)
-            log_content_delivery(uid, episode_id, access_type, "episode_access")
         except Exception as delivery_error:
             finish_episode_delivery(uid, episode_id, "unknown" if delivery_error_is_ambiguous(delivery_error) else "failed", delivery_error)
             record_delivery_attempt(uid, episode, access_type, "episode_access", "unknown" if delivery_error_is_ambiguous(delivery_error) else "failed", error=delivery_error)

@@ -4882,7 +4882,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "قیمت پلن‌های VIP و تعرفه سریال‌ها در بخش «امور مالی و قیمت‌گذاری» مدیریت می‌شوند.",
             "اطلاعات محرمانه و توکن ربات در این صفحه نمایش داده نمی‌شود."
         ]
-        await q.edit_message_text("\\n".join(lines), reply_markup=InlineKeyboardMarkup([
+        await q.edit_message_text("\n".join(lines), reply_markup=InlineKeyboardMarkup([
             [InlineKeyboardButton("🗃 مدیریت آرشیو", callback_data="archive_series")],
             [InlineKeyboardButton("🔙 بازگشت", callback_data="admin_sec_settings")]
         ]))

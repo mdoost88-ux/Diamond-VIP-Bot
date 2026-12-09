@@ -4682,6 +4682,13 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "history_page_", "vip_history_page_",
         )
         is_pagination = action.startswith(pagination_prefixes)
+        # Archive episode pages use archive_open_<series_id>_p<page>. Treat
+        # these as in-place pagination and keep the series detail as the
+        # canonical Back destination instead of stacking every numbered page.
+        archive_episode_page = re.fullmatch(r"archive_open_(\\d+)_p(\\d+)", action)
+        if archive_episode_page:
+            is_pagination = True
+            context.user_data["current_page"] = f"archive_open_{archive_episode_page.group(1)}"
         if action.startswith("customer_history_"):
             try:
                 is_pagination = int(action.rsplit("_", 1)[1]) > 0
@@ -6345,7 +6352,9 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 pending_by_number.setdefault(suggested, []).append(pending)
             planned_count = max(0, int(product["planned_episode_count"] or 0))
             expected_max = max(max_number, planned_count, max(pending_by_number.keys(), default=0))
-            episode_page_size = 10
+            # Fifteen numbered slots per page keeps the archive compact while
+            # showing more than ten episodes; navigation edits this same message.
+            episode_page_size = 15
             # Include the planned tail as explicit empty upload slots, even when
             # no file has yet been uploaded for the final expected episode numbers.
             page_count = max(1, (expected_max + episode_page_size - 1) // episode_page_size)

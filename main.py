@@ -1745,6 +1745,58 @@ def log_content_delivery(user_id, product_id, access_type, event_type):
     db.commit()
 
 
+
+def claim_episode_delivery(user_id, episode_id):
+    """Atomically claim one user/episode across VIP and permanent-purchase paths."""
+    uid, eid = int(user_id), int(episode_id)
+    db.execute(
+        "INSERT OR IGNORE INTO vip_episode_deliveries(user_id,episode_id,status,created_at) "
+        "VALUES(?,?,'pending',?)", (uid, eid, stamp())
+    )
+    historical = db.execute(
+        "SELECT 1 FROM delivery_attempts WHERE user_id=? AND product_id=? "
+        "AND status IN ('sent','confirmed') LIMIT 1", (uid, eid)
+    ).fetchone()
+    if not historical:
+        historical = db.execute(
+            "SELECT 1 FROM content_delivery_messages WHERE user_id=? AND product_id=? "
+            "AND deleted_at IS NULL LIMIT 1", (uid, eid)
+        ).fetchone()
+    if historical:
+        db.execute(
+            "UPDATE vip_episode_deliveries SET status='sent',sent_at=COALESCE(sent_at,?),error=NULL "
+            "WHERE user_id=? AND episode_id=?", (stamp(), uid, eid)
+        )
+        db.commit()
+        return False
+    row = db.execute(
+        "SELECT status FROM vip_episode_deliveries WHERE user_id=? AND episode_id=?", (uid, eid)
+    ).fetchone()
+    if row and row["status"] in ("sent", "sending"):
+        return False
+    cur = db.execute(
+        "UPDATE vip_episode_deliveries SET status='sending',last_attempt_at=?,error=NULL "
+        "WHERE user_id=? AND episode_id=? AND status NOT IN ('sent','sending')",
+        (stamp(), uid, eid)
+    )
+    db.commit()
+    return cur.rowcount == 1
+
+
+def finish_episode_delivery(user_id, episode_id, status, error=None):
+    """Close a claimed episode delivery while retaining immutable attempt history."""
+    if status not in ("sent", "failed", "pending"):
+        raise ValueError("invalid episode delivery status")
+    db.execute(
+        "UPDATE vip_episode_deliveries SET status=?,"
+        "sent_at=CASE WHEN ?='sent' THEN ? ELSE sent_at END,error=?,last_attempt_at=? "
+        "WHERE user_id=? AND episode_id=?",
+        (status, status, stamp(), str(error)[:500] if error else None, stamp(),
+         int(user_id), int(episode_id))
+    )
+    db.commit()
+
+
 def has_purchase_access(user_id, product):
     """Permanent purchase entitlement; the administrator is always exempt from checkout."""
     if not product or product["category"] not in ("series", "episode"):
@@ -2190,22 +2242,28 @@ def has_vip_access(user_id, product, at_time=None):
 
 
 async def deliver_purchased_product(bot, user_id, product, event_type="initial"):
-    """Confirm a permanent series purchase and show the buyer's episode library."""
+    """Deliver every published episode of a permanent series purchase once."""
     if product["category"] != "series":
         raise RuntimeError("فقط خرید کامل سریال در ربات پشتیبانی می‌شود.")
-    episodes = db.execute("SELECT * FROM products WHERE parent_id=? AND category='episode' AND file_id IS NOT NULL AND active=1 AND deleted_at IS NULL",
-                          (product["id"],)).fetchall()
+    episodes = db.execute(
+        "SELECT * FROM products WHERE parent_id=? AND category='episode' AND file_id IS NOT NULL "
+        "AND active=1 AND deleted_at IS NULL", (product["id"],)
+    ).fetchall()
     episodes = sorted(episodes, key=_episode_sort_key)
     if not episodes:
         raise RuntimeError("برای این سریال هنوز قسمتی ثبت نشده است.")
     await bot.send_message(
         chat_id=user_id,
-        text=(f"✅ خرید دائمی سریال «{product['name']}» ثبت شد.\n"
-              f"ارسال {len(episodes)} قسمت منتشرشده آغاز می‌شود. قسمت‌های آینده نیز پس از انتشار ارسال خواهند شد."),
+        text=(f"✅ خرید دائمی سریال «{product['name']}» ثبت شد.\\n"
+              f"تعداد قسمت‌های منتشرشده: {len(episodes)}\\n"
+              "قسمت‌های آینده نیز پس از انتشار برای شما ارسال خواهند شد."),
         protect_content=int(user_id) != int(ADMIN_ID)
     )
-    sent_count = 0
+    sent_count = skipped_count = 0
     for episode in episodes:
+        if not claim_episode_delivery(user_id, int(episode["id"])):
+            skipped_count += 1
+            continue
         try:
             sent = await send_stored_media(
                 bot, int(user_id), episode,
@@ -2217,38 +2275,44 @@ async def deliver_purchased_product(bot, user_id, product, event_type="initial")
             log_delivery_message(int(user_id), int(episode["id"]), sent)
             record_delivery_attempt(int(user_id), episode, "purchase", "initial_episode_delivery", "sent", message=sent)
             log_content_delivery(int(user_id), int(episode["id"]), "purchase", "initial_episode_delivery")
+            finish_episode_delivery(user_id, int(episode["id"]), "sent")
             sent_count += 1
             await asyncio.sleep(0.35)
         except Exception as delivery_error:
+            finish_episode_delivery(user_id, int(episode["id"]), "failed", delivery_error)
             record_delivery_attempt(int(user_id), episode, "purchase", "initial_episode_delivery", "failed", error=delivery_error)
             log.exception("Initial permanent-purchase episode delivery failed user=%s episode=%s",
                           user_id, episode["id"])
             await bot.send_message(
                 chat_id=user_id,
                 text=(f"⚠️ ارسال در قسمت {_episode_display_number(episode)} متوقف شد. "
-                      "از فهرست سریال‌های من می‌توانید دریافت قسمت‌های باقی‌مانده را ادامه دهید.")
+                      "قسمت‌های باقی‌مانده از مسیر ادامه دریافت قابل پیگیری هستند.")
             )
             break
     log_content_delivery(user_id, product["id"], "purchase", event_type)
     await bot.send_message(
         chat_id=user_id,
-        text=f"📦 تعداد قسمت‌های ارسال‌شده در این نوبت: {sent_count} از {len(episodes)}"
+        text=f"📦 ارسال جدید این نوبت: {sent_count} | قبلاً ارسال‌شده/در حال ارسال: {skipped_count} | کل قسمت‌ها: {len(episodes)}"
     )
 
 
 async def deliver_series_batch(update, context, series_id, start_index=0):
-    """Send a purchased/VIP series in small resumable batches, rechecking access each time."""
+    """Send only not-yet-delivered episodes in small resumable batches."""
     uid = update.effective_user.id
-    series = db.execute("SELECT * FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL", (series_id,)).fetchone()
+    series = db.execute(
+        "SELECT * FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
+        (series_id,)
+    ).fetchone()
     if not series:
         await update.callback_query.message.reply_text("این سریال دیگر در دسترس نیست.")
         return
-    purchased = has_purchase_access(uid, series)
-    vip = has_vip_access(uid, series)
-    if not (purchased or vip):
+    if not (has_purchase_access(uid, series) or has_vip_access(uid, series)):
         await update.callback_query.message.reply_text("دسترسی معتبر برای دریافت این سریال ندارید.")
         return
-    episodes = db.execute("SELECT * FROM products WHERE parent_id=? AND category='episode' AND active=1 AND deleted_at IS NULL AND file_id IS NOT NULL", (series_id,)).fetchall()
+    episodes = db.execute(
+        "SELECT * FROM products WHERE parent_id=? AND category='episode' AND active=1 "
+        "AND deleted_at IS NULL AND file_id IS NOT NULL", (series_id,)
+    ).fetchall()
     episodes = sorted(episodes, key=_episode_sort_key)
     if not episodes:
         await update.callback_query.message.reply_text("هنوز قسمتی برای دریافت وجود ندارد.")
@@ -2256,43 +2320,51 @@ async def deliver_series_batch(update, context, series_id, start_index=0):
     start_index = max(0, int(start_index))
     batch_size = 8
     end_index = min(len(episodes), start_index + batch_size)
-    sent_count = 0
+    sent_count = skipped_count = 0
     for episode in episodes[start_index:end_index]:
-        # Revalidate before every individual file; already-earned series access survives expiry.
         if not has_purchase_access(uid, series) and not has_vip_access(uid, series):
             await update.callback_query.message.reply_text("اعتبار دسترسی شما پایان یافته است؛ ارسال متوقف شد.")
             return
+        if not claim_episode_delivery(uid, int(episode["id"])):
+            skipped_count += 1
+            continue
+        access = "purchase" if has_purchase_access(uid, series) else "vip"
         try:
-            sent = await send_stored_media(context.bot, uid, episode,
+            sent = await send_stored_media(
+                context.bot, uid, episode,
                 f"{series['name']} - قسمت {_episode_display_number(episode):02d} - {episode['name']}",
                 reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton(
                     "✅ دریافت کردم", callback_data=f"delivery_ack_{int(episode['id'])}"
-                )]]))
-            log_delivery_message(uid, episode['id'], sent)
-            access = "purchase" if has_purchase_access(uid, series) else "vip"
+                )]])
+            )
+            log_delivery_message(uid, int(episode["id"]), sent)
             record_delivery_attempt(uid, episode, access, "series_batch_download", "sent", message=sent)
             if access == "vip":
-                record_vip_series_start(uid, series_id, episode['id'])
-            log_content_delivery(uid, episode['id'], access, "series_batch_download")
+                record_vip_series_start(uid, series_id, episode["id"])
+            log_content_delivery(uid, episode["id"], access, "series_batch_download")
+            finish_episode_delivery(uid, int(episode["id"]), "sent")
             sent_count += 1
         except Exception as delivery_error:
-            access = "purchase" if has_purchase_access(uid, series) else "vip"
+            finish_episode_delivery(uid, int(episode["id"]), "failed", delivery_error)
             record_delivery_attempt(uid, episode, access, "series_batch_download", "failed", error=delivery_error)
-            log.exception("Series batch delivery failed user=%s episode=%s", uid, episode['id'])
+            log.exception("Series batch delivery failed user=%s episode=%s", uid, episode["id"])
             await update.callback_query.message.reply_text(
-                f"ارسال در قسمت {_episode_display_number(episode)} متوقف شد. برای ادامه، دوباره دریافت همه را بزنید.")
+                f"ارسال در قسمت {_episode_display_number(episode)} متوقف شد. برای ادامه، دوباره دریافت همه را بزنید."
+            )
             return
         await asyncio.sleep(0.35)
     if end_index < len(episodes):
         await update.callback_query.message.reply_text(
-            f"✅ {sent_count} قسمت ارسال شد. برای دریافت بخش بعدی، ادامه را بزنید.",
+            f"✅ ارسال جدید: {sent_count} | قبلاً ارسال‌شده/در حال ارسال: {skipped_count}. برای بخش بعدی ادامه را بزنید.",
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
                 f"▶️ ادامه دریافت ({end_index + 1} تا {len(episodes)})",
-                callback_data=f"download_all_{series_id}_{end_index}")]])
+                callback_data=f"download_all_{series_id}_{end_index}"
+            )]])
         )
     else:
         await update.callback_query.message.reply_text(
-            f"✅ دریافت همه قسمت‌های منتشرشده سریال «{series['name']}» کامل شد. ({len(episodes)} قسمت)")
+            f"✅ بررسی این نوبت کامل شد. ارسال جدید: {sent_count} | قبلاً ارسال‌شده/در حال ارسال: {skipped_count}."
+        )
 
 
 def queue_vip_series_entry(user_id, series_id):
@@ -2424,21 +2496,8 @@ async def notify_purchased_series_episode(context, user_id, series, episode):
     # notification failed or no earlier notice exists; never duplicate it.
     if prior_notice:
         return "skipped"
-    existing = db.execute(
-        "SELECT status FROM vip_episode_deliveries WHERE user_id=? AND episode_id=?",
-        (int(user_id), int(episode["id"]))
-    ).fetchone()
-    if existing and existing["status"] in ("sent", "sending"):
+    if not claim_episode_delivery(int(user_id), int(episode["id"])):
         return "skipped"
-    db.execute(
-        "INSERT OR IGNORE INTO vip_episode_deliveries(user_id,episode_id,status,created_at) VALUES(?,?,'pending',?)",
-        (int(user_id), int(episode["id"]), stamp())
-    )
-    db.execute(
-        "UPDATE vip_episode_deliveries SET status='sending',last_attempt_at=?,error=NULL WHERE user_id=? AND episode_id=?",
-        (stamp(), int(user_id), int(episode["id"]))
-    )
-    db.commit()
     try:
         caption = (
             f"🔔 قسمت جدید سریال خریداری‌شده شما منتشر شد.\n"
@@ -2455,20 +2514,12 @@ async def notify_purchased_series_episode(context, user_id, series, episode):
         )
         log_delivery_message(int(user_id), int(episode["id"]), sent_message)
         record_delivery_attempt(int(user_id), episode, "purchase", "new_episode_notification", "sent", message=sent_message)
-        db.execute(
-            "UPDATE vip_episode_deliveries SET status='sent',sent_at=?,error=NULL WHERE user_id=? AND episode_id=?",
-            (stamp(), int(user_id), int(episode["id"]))
-        )
-        db.commit()
+        finish_episode_delivery(int(user_id), int(episode["id"]), "sent")
         log_content_delivery(int(user_id), int(episode["id"]), "purchase", "new_episode_notification")
         return "sent"
     except Exception as exc:
         record_delivery_attempt(int(user_id), episode, "purchase", "new_episode_notification", "failed", error=exc)
-        db.execute(
-            "UPDATE vip_episode_deliveries SET status='failed',error=? WHERE user_id=? AND episode_id=?",
-            (str(exc)[:500], int(user_id), int(episode["id"]))
-        )
-        db.commit()
+        finish_episode_delivery(int(user_id), int(episode["id"]), "failed", exc)
         log.exception("Permanent-purchase episode notification failed user=%s episode=%s",
                       user_id, episode["id"])
         return "failed"
@@ -2619,21 +2670,8 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
         if published["category"] == "episode":
             # Per-user/per-episode ledger prevents duplicate sends when upload
             # callbacks, retries, or webhook handling run more than once.
-            episode_delivery = db.execute(
-                "SELECT status FROM vip_episode_deliveries WHERE user_id=? AND episode_id=?",
-                (user_id, int(published["id"]))
-            ).fetchone()
-            if episode_delivery and episode_delivery["status"] in ("sent", "sending"):
+            if not claim_episode_delivery(user_id, int(published["id"])):
                 continue
-            db.execute(
-                "INSERT OR IGNORE INTO vip_episode_deliveries(user_id,episode_id,status,created_at) VALUES(?,?,'pending',?)",
-                (user_id, int(published["id"]), stamp())
-            )
-            db.execute(
-                "UPDATE vip_episode_deliveries SET status='sending',last_attempt_at=?,error=NULL WHERE user_id=? AND episode_id=?",
-                (stamp(), user_id, int(published["id"]))
-            )
-            db.commit()
             try:
                 delivered = await send_stored_media(
                     context.bot, user_id, published,
@@ -2649,20 +2687,12 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
                     record_vip_series_start(user_id, product["id"], published["id"], at_time=now())
                 access_type = "purchase" if has_purchase_access(user_id, product) else "vip"
                 log_content_delivery(user_id, published["id"], access_type, "new_episode_auto_delivery")
-                db.execute(
-                    "UPDATE vip_episode_deliveries SET status='sent',sent_at=?,error=NULL WHERE user_id=? AND episode_id=?",
-                    (stamp(), user_id, int(published["id"]))
-                )
-                db.commit()
+                finish_episode_delivery(user_id, int(published["id"]), "sent")
                 sent += 1
             except Exception as exc:
                 access_type = "purchase" if has_purchase_access(user_id, product) else "vip"
                 record_delivery_attempt(user_id, published, access_type, "new_episode_auto_delivery", "failed", error=exc)
-                db.execute(
-                    "UPDATE vip_episode_deliveries SET status='failed',error=? WHERE user_id=? AND episode_id=?",
-                    (str(exc)[:500], user_id, int(published["id"]))
-                )
-                db.commit()
+                finish_episode_delivery(user_id, int(published["id"]), "failed", exc)
                 log.exception("VIP/grace new episode auto-delivery failed user=%s episode=%s", user_id, published["id"])
                 failed += 1
             continue
@@ -4465,6 +4495,9 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not allowed:
             await q.message.reply_text("دسترسی فعلی مشتری معتبر نیست؛ ارسال انجام نشد.")
             return
+        if not claim_episode_delivery(target, int(product["id"])):
+            await q.message.reply_text("این قسمت قبلاً با موفقیت ارسال شده یا ارسال دیگری در جریان است؛ ارسال تکراری انجام نشد.")
+            return
         db.execute("UPDATE delivery_attempts SET status='retry_attempted' WHERE id=? AND status='failed'", (attempt_id,))
         db.commit()
         try:
@@ -4476,10 +4509,12 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 )]])
             )
             log_delivery_message(target, int(product["id"]), sent)
+            finish_episode_delivery(target, int(product["id"]), "sent")
             record_delivery_attempt(target, product, attempt["access_type"], "manual_retry", "sent", message=sent)
             log_content_delivery(target, int(product["id"]), attempt["access_type"], "manual_retry")
             await q.message.reply_text("ارسال مجدد انجام شد.")
         except Exception as retry_error:
+            finish_episode_delivery(target, int(product["id"]), "failed", retry_error)
             record_delivery_attempt(target, product, attempt["access_type"], "manual_retry", "failed", error=retry_error)
             log.exception("Manual delivery retry failed attempt=%s", attempt_id)
             await q.message.reply_text("ارسال مجدد ناموفق بود؛ خطا ثبت شد.")
@@ -4534,6 +4569,9 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.message.reply_text("برای دریافت این قسمت، خرید کل سریال یا دسترسی VIP معتبر لازم است.")
             return
         access_type = "purchase" if has_purchase_access(uid, parent) else "vip"
+        if not claim_episode_delivery(uid, episode_id):
+            await q.answer("این قسمت قبلاً ارسال شده یا ارسال دیگری در جریان است؛ از ارسال تکراری جلوگیری شد.", show_alert=True)
+            return
         try:
             sent = await send_stored_media(
                 context.bot, uid, episode, f"{parent['name']} - {episode['name']}",
@@ -4542,11 +4580,13 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 )]])
             )
             log_delivery_message(uid, episode_id, sent)
+            finish_episode_delivery(uid, episode_id, "sent")
             record_delivery_attempt(uid, episode, access_type, "episode_access", "sent", message=sent)
             if access_type == "vip":
                 record_vip_series_start(uid, parent["id"], episode_id)
             log_content_delivery(uid, episode_id, access_type, "episode_access")
         except Exception as delivery_error:
+            finish_episode_delivery(uid, episode_id, "failed", delivery_error)
             record_delivery_attempt(uid, episode, access_type, "episode_access", "failed", error=delivery_error)
             log.exception("Purchased episode delivery failed user=%s episode=%s", uid, episode_id)
             await q.message.reply_text("ارسال این قسمت فعلاً ناموفق بود؛ کمی بعد دوباره تلاش کنید.")
@@ -4760,6 +4800,9 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 return
             if has_purchase_access(uid, parent) or has_vip_access(uid, parent):
                 access_type = "purchase" if has_purchase_access(uid, parent) else "vip"
+                if not claim_episode_delivery(uid, int(p["id"])):
+                    await q.answer("این قسمت قبلاً ارسال شده یا ارسال دیگری در جریان است؛ ارسال تکراری انجام نشد.", show_alert=True)
+                    return
                 try:
                     sent = await send_stored_media(
                         context.bot, uid, p, f"{parent['name']} - {p['name']}",
@@ -4768,11 +4811,13 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         )]])
                     )
                     log_delivery_message(uid, p['id'], sent)
+                    finish_episode_delivery(uid, int(p["id"]), "sent")
                     record_delivery_attempt(uid, p, access_type, "episode_access", "sent", message=sent)
                     if access_type == "vip":
                         record_vip_series_start(uid, parent["id"], p['id'])
                     log_content_delivery(uid, p['id'], access_type, "episode_access")
                 except Exception as delivery_error:
+                    finish_episode_delivery(uid, int(p["id"]), "failed", delivery_error)
                     record_delivery_attempt(uid, p, access_type, "episode_access", "failed", error=delivery_error)
                     log.exception("Purchased episode delivery failed user=%s episode=%s", uid, p['id'])
                     await q.message.reply_text("ارسال این قسمت فعلاً ناموفق بود؛ کمی بعد دوباره تلاش کنید.")

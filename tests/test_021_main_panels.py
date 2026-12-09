@@ -204,5 +204,16 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('KeyboardButton("🛒 خرید تکی سریال"), KeyboardButton("👁 مشاهده سریال‌ها")', body)
 
 
+    def test_admin_section_menus_use_compact_two_column_pages(self):
+        self.assertIn("page_size = 4", self.source)
+        self.assertIn("visible_entries[i:i + 2]", self.source)
+        self.assertIn('InlineKeyboardButton("🔙 بازگشت", callback_data="admin")', self.source)
+        self.assertIn('InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")', self.source)
+        self.assertNotIn("حداکثر دو گزینه عملیاتی در هر صفحه", self.source)
+        for short_label in ("🔎 پرونده مشتری", "🗂 مدیریت سریال‌ها",
+                            "⚠️ صف ارسال‌های ناموفق", "🛟 پشتیبان‌گیری"):
+            self.assertIn(short_label, self.source)
+
+
 if __name__ == "__main__":
     unittest.main()

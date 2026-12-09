@@ -4572,6 +4572,9 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             admin_heading_routes = (
                 ("add_episode", ("choose_series_", "episode_batch_")),
                 ("add_series_new", ("series_name_prompt", "series_episode_count_prompt", "series_price_choice", "series_price_manual")),
+                ("manage_delete", ("delete_",)),
+                ("failed_deliveries", ("retry_delivery_attempt_",)),
+                ("receipt_archive", ("receipt_delete_",)),
                 ("archive_series", ("archive_open_", "archive_preview_", "archive_editname_", "archive_editnumber_", "archive_editprice_", "archive_replace_", "archive_dups_", "series_finish_", "series_reopen_")),
                 ("prices", ("vip_edit_", "vip_setprice_", "vip_plan_toggle_")),
                 ("vip_catalog", ("vip_toggle_",)),
@@ -4591,10 +4594,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 None,
             )
             admin_parent_routes = (
-                ("admin_sec_series", ("add_episode", "add_series", "add_series_new", "choose_series_", "episode_", "manage_products", "manage_inactive", "manage_delete", "archive_", "series_", "series_upload_review", "series_status_review", "teaser_")),
-                ("admin_sec_finance", ("prices", "product_prices", "vip_edit_", "vip_setprice_", "vip_plan_toggle_", "seriesprice_", "bulkprice_", "pickprice_", "receipt_")),
+                ("admin_sec_series", ("add_episode", "add_series", "add_series_new", "choose_series_", "episode_", "manage_products", "manage_inactive", "manage_delete", "delete_", "archive_", "series_", "series_upload_review", "series_status_review", "teaser_")),
+                ("admin_sec_finance", ("prices", "product_prices", "vip_edit_", "vip_setprice_", "vip_plan_toggle_", "seriesprice_", "bulkprice_", "pickprice_", "receipt_", "receipt_delete_")),
                 ("admin_sec_customers", ("customer_", "customers", "orders", "manage_subscriptions", "manualsub", "vip_migration_review", "purge_")),
-                ("admin_sec_delivery", ("failed_deliveries", "retry_")),
+                ("admin_sec_delivery", ("failed_deliveries", "retry_delivery_attempt_", "retry_")),
                 ("admin_sec_reports", ("reports", "dashboard", "catalog_report", "delivery_report_")),
                 ("admin_sec_maintenance", ("admin_backup", "admin_restore")),
             )

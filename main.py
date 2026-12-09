@@ -944,12 +944,12 @@ def main_keyboard(admin=False):
 def home_menu_button_rows(admin=False):
     """Root destinations kept available on root screens without Back/Home controls."""
     rows = [
-        [InlineKeyboardButton("🛒 خرید تکی سریال", callback_data="series")],
-        [InlineKeyboardButton("👁 مشاهده سریال‌ها", callback_data="view_series")],
-        [InlineKeyboardButton("💎 خرید اشتراک VIP", callback_data="vip"),
+        [InlineKeyboardButton("🛒 خرید تکی", callback_data="series"),
+         InlineKeyboardButton("👁 مشاهده سریال‌ها", callback_data="view_series")],
+        [InlineKeyboardButton("💎 خرید VIP", callback_data="vip"),
          InlineKeyboardButton("📅 اشتراک من", callback_data="my_subscription")],
-        [InlineKeyboardButton("🧾 گزارش خرید تکی سریال", callback_data="history")],
-        [InlineKeyboardButton("💎 گزارش اشتراک VIP", callback_data="vip_history")],
+        [InlineKeyboardButton("🧾 خریدهای تکی", callback_data="history"),
+         InlineKeyboardButton("💎 سوابق VIP", callback_data="vip_history")],
     ]
     if admin:
         rows.append([InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")])

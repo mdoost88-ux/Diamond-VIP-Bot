@@ -3074,7 +3074,7 @@ async def render_pending_orders(message, offset=0, edit=False):
     page_size = 15
     total = db.execute("SELECT COUNT(*) FROM orders WHERE status='pending'").fetchone()[0]
     rows = db.execute(
-        "SELECT id,user_id,amount,receipt_file_id,created FROM orders "
+        "SELECT id,user_id,product_id,amount,status,receipt_file_id,receipt_type,created FROM orders "
         "WHERE status='pending' ORDER BY id DESC LIMIT ? OFFSET ?",
         (page_size, offset)
     ).fetchall()

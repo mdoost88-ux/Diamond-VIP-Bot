@@ -1563,7 +1563,8 @@ async def refresh_delivery_round_admin_report(bot, round_id):
     if not row:
         return
     items = db.execute(
-        """SELECT r.episode_id,r.status,r.error_text,p.name,p.file_name
+        """SELECT r.episode_id,r.status,r.error_text,p.name,p.file_name,
+                  p.episode_number,p.source_chat_id,p.source_message_id
            FROM delivery_round_episodes r JOIN products p ON p.id=r.episode_id
            WHERE r.round_id=? ORDER BY p.episode_number,p.id""", (int(round_id),)
     ).fetchall()
@@ -1609,7 +1610,11 @@ async def refresh_delivery_round_admin_report(bot, round_id):
         label = "ارسال موفق" if item["status"] == "sent" else (
             "ناموفق" if item["status"] == "failed" else "در انتظار"
         )
-        lines.append(f"• قسمت {int(item['episode_id'])}: {filename} — {label}")
+        episode_no = item["episode_number"] or item["episode_id"]
+        lines.append(
+            f"• قسمت {int(episode_no)} | شناسه آرشیو: {int(item['episode_id'])} | "
+            f"فایل: {filename} — {label}"
+        )
         if item["status"] == "failed" and item["error_text"]:
             lines.append(f"  علت: {str(item['error_text'])[:250]}")
     report = "\n".join(lines)

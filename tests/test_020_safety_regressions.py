@@ -167,6 +167,14 @@ class AdminAndReceipt020Tests(unittest.TestCase):
         self.assertNotIn("🔐 مدیران و سطح دسترسی", source)
         self.assertIn('callback_data=f"admin_section_page_{section}_{section_page+1}"', source)
 
+    def test_admin_root_does_not_offer_a_redundant_admin_panel_button(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        start = source.index("def persistent_admin_keyboard(")
+        end = source.index("\ndef ", start + 5)
+        body = source[start:end]
+        self.assertNotIn('[KeyboardButton("⚙️ پنل مدیریت")]', body.split("else:", 1)[1])
+        self.assertIn('[KeyboardButton("⚙️ پنل مدیریت")]', body.split("if section == \"content\":', 1)[1].split("else:", 1)[0])
+
     def test_pending_order_expiry_preserves_every_order_with_a_receipt(self):
         db = sqlite3.connect(":memory:")
         db.row_factory = sqlite3.Row

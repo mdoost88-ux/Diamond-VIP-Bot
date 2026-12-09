@@ -138,7 +138,7 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('callback_data="back"', section_body)
         self.assertIn('callback_data="admin"', section_body)
         self.assertIn('callback_data="home"', section_body)
-        self.assertIn('context.user_data["current_page"] = f"admin_section_{section}"', section_body)
+        self.assertIn('context.user_data["current_page"] = f"admin_sec_{section}"', section_body)
         self.assertNotIn('context.user_data["nav_history"] = ["home", "admin"]', section_body)
 
     def test_back_returns_to_the_current_menu_heading_not_always_admin(self):
@@ -148,7 +148,7 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('is_admin_section_pagination = action.startswith("admin_section_page_")', body)
         self.assertIn('and not is_admin_section_pagination', body)
         self.assertNotIn('history_stack.append("admin")', body)
-        self.assertIn('context.user_data["current_page"] = f"admin_section_{section}"', body)
+        self.assertIn('context.user_data["current_page"] = f"admin_sec_{section}"', body)
         self.assertIn('if history_stack:', body)
         self.assertIn('action = history_stack.pop()', body)
 

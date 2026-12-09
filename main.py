@@ -964,12 +964,17 @@ def persistent_home_keyboard(admin=False):
 
 
 def persistent_main_keyboard(admin=False):
-    """Customer menu with one shared navigation footer pinned at the bottom."""
-    rows = [
-        [KeyboardButton("🛒 خرید تکی سریال"), KeyboardButton("👁 مشاهده سریال‌ها")],
-        [KeyboardButton("💎 خرید اشتراک VIP"), KeyboardButton("🔢 انتخاب سریال‌های VIP")],
-        [KeyboardButton("📦 سفارش‌های من"), KeyboardButton("📅 وضعیت اشتراک من")],
-    ]
+    """Customer menu; the owner sees only the free series catalogue, not purchase flows."""
+    if admin:
+        rows = [
+            [KeyboardButton("👁 مشاهده سریال‌ها")],
+        ]
+    else:
+        rows = [
+            [KeyboardButton("🛒 خرید تکی سریال"), KeyboardButton("👁 مشاهده سریال‌ها")],
+            [KeyboardButton("💎 خرید اشتراک VIP"), KeyboardButton("🔢 انتخاب سریال‌های VIP")],
+            [KeyboardButton("📦 سفارش‌های من"), KeyboardButton("📅 وضعیت اشتراک من")],
+        ]
     footer = [KeyboardButton("🏠 منوی اصلی")]
     if admin:
         footer.append(KeyboardButton("⚙️ پنل مدیریت"))

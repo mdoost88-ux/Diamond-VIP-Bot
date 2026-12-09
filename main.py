@@ -1305,12 +1305,12 @@ async def dispatch_bottom_action(update, context, action):
 def admin_keyboard():
     """Six-section admin home; customer/buyer entries are unified."""
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("👥 مدیریت مشتریان", callback_data="admin_sec_customers")],
-        [InlineKeyboardButton("💰 امور مالی و فروش", callback_data="admin_sec_finance")],
-        [InlineKeyboardButton("🎬 مدیریت سریال و قسمت‌ها", callback_data="admin_sec_series")],
-        [InlineKeyboardButton("📨 کنترل ارسال", callback_data="admin_sec_delivery")],
-        [InlineKeyboardButton("📊 گزارش‌های مدیریتی", callback_data="admin_sec_reports")],
-        [InlineKeyboardButton("⚙️ تنظیمات ربات", callback_data="admin_sec_settings")],
+        [InlineKeyboardButton("👥 مشتریان", callback_data="admin_sec_customers"),
+         InlineKeyboardButton("💰 امور مالی", callback_data="admin_sec_finance")],
+        [InlineKeyboardButton("🎬 سریال‌ها و قسمت‌ها", callback_data="admin_sec_series"),
+         InlineKeyboardButton("📨 کنترل ارسال", callback_data="admin_sec_delivery")],
+        [InlineKeyboardButton("📊 گزارش‌ها", callback_data="admin_sec_reports"),
+         InlineKeyboardButton("⚙️ تنظیمات", callback_data="admin_sec_settings")],
         [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")]
     ])
 
@@ -1344,7 +1344,11 @@ async def show_catalog(query, category, parent_id=None, page=0):
             "AND (deleted_at IS NULL OR deleted_at='') ORDER BY name COLLATE NOCASE"
         ).fetchall()
         title = "👁 مشاهده سریال‌ها\n\nبرای مشاهده قسمت‌ها، نام سریال را انتخاب کنید:"
-        buttons = [[InlineKeyboardButton(str(row["name"]), callback_data=f"viewseries_{int(row['id'])}")] for row in rows]
+        series_buttons = [
+            InlineKeyboardButton(str(row["name"]), callback_data=f"viewseries_{int(row['id'])}")
+            for row in rows
+        ]
+        buttons = [series_buttons[i:i + 2] for i in range(0, len(series_buttons), 2)]
         if not rows:
             title = "👁 مشاهده سریال‌ها\n\nفعلاً سریالی در آرشیو ثبت نشده است."
         buttons.append([InlineKeyboardButton("↩️ بازگشت به پنل کاربران", callback_data="user_panel")])
@@ -1400,7 +1404,12 @@ async def show_catalog(query, category, parent_id=None, page=0):
             "AND (deleted_at IS NULL OR deleted_at='') ORDER BY id DESC"
         ).fetchall()
         title = "📺 فهرست سریال‌ها"
-        buttons = [[InlineKeyboardButton(("🏁 " if series_is_completed(row["id"]) else "📺 ") + row["name"], callback_data=f"product_{row['id']}")] for row in rows]
+        series_buttons = [
+            InlineKeyboardButton(("🏁 " if series_is_completed(row["id"]) else "📺 ") + row["name"],
+                                 callback_data=f"product_{row['id']}")
+            for row in rows
+        ]
+        buttons = [series_buttons[i:i + 2] for i in range(0, len(series_buttons), 2)]
         if not rows:
             title += "\nمحتوایی ثبت نشده است."
         buttons.extend(home_menu_button_rows(is_admin(query.from_user.id)))

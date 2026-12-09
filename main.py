@@ -6500,7 +6500,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         context.user_data["admin_state"] = "new_name"
         context.user_data["new_kind"] = "series"
-        prompt = await q.message.reply_text("نام سریال را بفرستید. برای لغو و بازگشت به پنل مدیریت، دکمه پایین را بزنید.",
+        prompt = await q.message.reply_text("نام سریال را بفرستید. برای لغو و بازگشت به منوی سریال‌ها، دکمه بازگشت پایین را بزنید.",
                                             reply_markup=TelegramInlineKeyboardMarkup([
                                                 [InlineKeyboardButton("🔙 بازگشت", callback_data="back")],
                                                 [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
@@ -6795,7 +6795,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if action.startswith("manualsub"):
         if not is_admin(uid): return
         context.user_data['admin_state']='manual_user_id'
-        await q.message.reply_text("شناسه عددی تلگرام مشتری را بفرستید. برای لغو و بازگشت به پنل مدیریت، دکمه پایین را بزنید.",
+        await q.message.reply_text("شناسه عددی تلگرام مشتری را بفرستید. برای لغو و بازگشت به منوی مشتریان، دکمه بازگشت پایین را بزنید.",
                                    reply_markup=persistent_back_only_keyboard())
         return
 
@@ -8720,7 +8720,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except ValueError:
             await update.message.reply_text("شناسه باید عددی باشد."); return
         context.user_data['manual_user_id']=user_id; context.user_data['admin_state']='manual_months'
-        await update.message.reply_text("مدت اشتراک را به ماه (۱ تا ۱۲) بفرستید. برای لغو و بازگشت به پنل مدیریت، دکمه پایین را بزنید.",
+        await update.message.reply_text("مدت اشتراک را به ماه (۱ تا ۱۲) بفرستید. برای لغو و بازگشت به منوی مشتریان، دکمه بازگشت پایین را بزنید.",
                                         reply_markup=persistent_back_only_keyboard()); return
 
     if state == "manual_months":

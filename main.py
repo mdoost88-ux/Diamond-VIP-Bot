@@ -3090,9 +3090,14 @@ async def render_pending_orders(message, offset=0, edit=False):
         keyboard = []
         for order in rows:
             receipt = "✅ رسید دریافت شده" if order["receipt_file_id"] else "⚠️ بدون رسید"
+            if int(order["product_id"] or 0) < 0:
+                order_kind = f"اشتراک VIP ({abs(int(order['product_id']))} ماه)"
+            else:
+                order_kind = "خرید تکی سریال"
+            receipt_detail = f"{receipt} | نوع رسید: {order['receipt_type'] or 'نامشخص'}"
             lines.append(
-                f"\nدرخواست #{order['id']} | کاربر: {order['user_id']} | "
-                f"مبلغ: {money(order['amount'])}\n{receipt}\nثبت: {format_jalali_datetime(order['created'])}"
+                f"\nدرخواست #{order['id']} | نوع: {order_kind} | کاربر: {order['user_id']} | "
+                f"مبلغ: {money(order['amount'])}\n{receipt_detail}\nثبت: {format_jalali_datetime(order['created'])}"
             )
             if order["receipt_file_id"]:
                 keyboard.append([

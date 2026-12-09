@@ -4222,7 +4222,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "episode_renumber_series_", "episode_renumber_pick_", "teaser_build_", "choose_series_",
         "episode_page_", "orders_page_", "receipt_page_",
         "seriesprice_", "pickprice_", "bulkprice_",
-        "episode_batch_count_", "episode_batch_resume_", "customer_history_", "admin_sec_", "admin_section_page_",
+        "episode_batch_count_", "episode_batch_resume_", "customer_history_", "history_page_", "vip_history_page_", "admin_sec_", "admin_section_page_",
     )
     nav_actions = {
         "home", "series", "vip", "my_subscription",
@@ -5146,18 +5146,36 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    if action == "history":
+    if action == "history" or action.startswith("history_page_"):
         # Single-series purchases are reported separately from VIP periods.
         try:
             if q.message and q.message.reply_markup:
                 await raw_q.edit_message_reply_markup(reply_markup=None)
         except Exception:
             log.debug("Could not clear previous inline navigation keyboard", exc_info=True)
+        try:
+            history_offset = max(0, int(action.rsplit("_", 1)[1])) if action.startswith("history_page_") else 0
+        except ValueError:
+            history_offset = 0
+        page_size = 10
+        total_orders = int(db.execute(
+            "SELECT COUNT(*) FROM orders WHERE user_id=? AND product_id>0", (uid,)
+        ).fetchone()[0])
+        max_offset = max(0, ((total_orders - 1) // page_size) * page_size) if total_orders else 0
+        history_offset = min(history_offset, max_offset)
         orders = db.execute(
             "SELECT o.*,p.name AS series_name FROM orders o LEFT JOIN products p ON p.id=o.product_id "
-            "WHERE o.user_id=? AND o.product_id>0 ORDER BY o.id DESC LIMIT 20", (uid,)
+            "WHERE o.user_id=? AND o.product_id>0 ORDER BY o.id DESC LIMIT ? OFFSET ?",
+            (uid, page_size, history_offset)
         ).fetchall()
-        lines = ["🧾 گزارش خرید تکی سریال‌ها", "هر قسمت فقط یک‌بار ارسال موفق می‌شود؛ دریافت مجدد فقط قسمت‌های باقی‌مانده را بررسی می‌کند.", ""]
+        total_pages = max(1, (total_orders + page_size - 1) // page_size)
+        current_page = history_offset // page_size + 1
+        lines = [
+            "🧾 گزارش خرید تکی سریال‌ها",
+            f"صفحه {current_page} از {total_pages} | مجموع سفارش‌ها: {total_orders}",
+            "هر قسمت فقط یک‌بار ارسال موفق می‌شود؛ دریافت مجدد فقط قسمت‌های باقی‌مانده را بررسی می‌کند.",
+            ""
+        ]
         buttons = []
         if not orders:
             lines.append("هنوز خرید تکی سریالی ثبت نکرده‌اید.")
@@ -5184,6 +5202,13 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             else:
                 lines.append("تا تأیید پرداخت، ارسال قسمت‌ها آغاز نمی‌شود.")
             lines.append("")
+        page_nav = []
+        if history_offset > 0:
+            page_nav.append(InlineKeyboardButton("⬅️ صفحه قبل", callback_data=f"history_page_{max(0, history_offset-page_size)}"))
+        if history_offset + page_size < total_orders:
+            page_nav.append(InlineKeyboardButton("صفحه بعد ➡️", callback_data=f"history_page_{history_offset+page_size}"))
+        if page_nav:
+            buttons.append(page_nav)
         buttons.extend(home_menu_button_rows(is_admin(uid)))
         await q.edit_message_text(
             "\n".join(lines),
@@ -5191,13 +5216,27 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    if action == "vip_history":
+    if action == "vip_history" or action.startswith("vip_history_page_"):
+        try:
+            vip_history_offset = max(0, int(action.rsplit("_", 1)[1])) if action.startswith("vip_history_page_") else 0
+        except ValueError:
+            vip_history_offset = 0
+        total_periods = int(db.execute(
+            "SELECT COUNT(*) FROM vip_subscription_periods WHERE user_id=?", (uid,)
+        ).fetchone()[0])
+        vip_history_offset = min(vip_history_offset, max(0, total_periods - 1))
         periods = db.execute(
             "SELECT v.*,o.status AS payment_status FROM vip_subscription_periods v "
             "LEFT JOIN orders o ON o.id=v.order_id WHERE v.user_id=? "
-            "ORDER BY v.start_date DESC,v.id DESC LIMIT 36", (uid,)
+            "ORDER BY v.start_date DESC,v.id DESC LIMIT 1 OFFSET ?", (uid, vip_history_offset)
         ).fetchall()
-        lines = ["💎 گزارش اشتراک VIP و تحویل سریال‌های انتخاب‌شده", ""]
+        total_pages = max(1, total_periods)
+        current_page = vip_history_offset + 1
+        lines = [
+            "💎 گزارش اشتراک VIP و تحویل سریال‌های انتخاب‌شده",
+            f"صفحه {current_page} از {total_pages} | مجموع دوره‌ها: {total_periods}",
+            ""
+        ]
         buttons = []
         if not periods:
             lines.append("هنوز دوره VIP ثبت‌شده‌ای برای شما وجود ندارد.")
@@ -5241,6 +5280,13 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         callback_data=f"download_all_{series_id}"
                     )])
             lines.append("")
+        page_nav = []
+        if vip_history_offset > 0:
+            page_nav.append(InlineKeyboardButton("⬅️ دوره قبلی", callback_data=f"vip_history_page_{vip_history_offset-1}"))
+        if vip_history_offset + 1 < total_periods:
+            page_nav.append(InlineKeyboardButton("دوره بعدی ➡️", callback_data=f"vip_history_page_{vip_history_offset+1}"))
+        if page_nav:
+            buttons.append(page_nav)
         buttons.append([InlineKeyboardButton("🔙 اشتراک من", callback_data="my_subscription")])
         buttons.extend(home_menu_button_rows(is_admin(uid)))
         await q.edit_message_text(

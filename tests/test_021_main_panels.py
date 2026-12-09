@@ -241,7 +241,7 @@ class MainPanelNavigationTests(unittest.TestCase):
 
     def test_episode_filename_normalization_handles_persian_arabic_variants(self):
         start = self.source.index("def _normalize_episode_filename(")
-        end = self.source.index("\\n\\ndef _find_episode_duplicate", start)
+        end = self.source.index("def _find_episode_duplicate", start)
         normalizer = self.source[start:end]
         for token in ('"ي": "ی"', '"ك": "ک"', '"ى": "ی"', "NFKD", "\\u200c"):
             self.assertIn(token, normalizer)

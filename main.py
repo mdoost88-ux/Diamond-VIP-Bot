@@ -945,16 +945,15 @@ def clean_user_message_text(value):
     # Remove pictographs and decorative symbols, but preserve ordinary arrows,
     # mathematical signs, Persian punctuation, and meaningful text.
     text = re.sub(
-        r"[\\U0001F000-\\U0001FAFF\\u2600-\\u26FF\\u2700-\\u27BF\\uFE0F\\u20E3\\u200D]",
+        r"[\U0001F000-\U0001FAFF\u2600-\u26FF\u2700-\u27BF\uFE0F\u20E3\u200D]",
         "",
         text,
     )
     # Strip decorative separators only at line starts; normalize real whitespace.
-    text = re.sub(r"^[\\s|=*_~—–·•]+", "", text, flags=re.MULTILINE)
-    text = re.sub(r"[ \\t]{2,}", " ", text)
-    text = re.sub(r"\\n{3,}", "\\n\\n", text)
+    text = re.sub(r"^[\s|=*_~—–·•]+", "", text, flags=re.MULTILINE)
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
-
 
 def money(value):
     return f"{int(value):,} تومان"

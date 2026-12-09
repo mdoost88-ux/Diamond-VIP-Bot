@@ -1370,11 +1370,14 @@ async def show_catalog(query, category, parent_id=None, page=0):
         pages = max(1, (total + page_size - 1) // page_size)
         page = max(0, min(int(page or 0), pages - 1))
         rows = all_rows[page * page_size:(page + 1) * page_size]
-        title = f"قسمت‌های {parent['name']}\\nصفحه {page + 1} از {pages}"
+        title = f"قسمت‌های {parent['name']}\nصفحه {page + 1} از {pages}"
+        # Episode numbers are the only content actions in this read-only menu.
+        # product_<id> routes an entitled customer straight to the stored media
+        # sender; it does not replace this catalogue message.
         buttons = [[InlineKeyboardButton(str(_episode_display_number(row)), callback_data=f"product_{int(row['id'])}")
                     for row in rows[i:i + 4]] for i in range(0, len(rows), 4)]
         if not rows:
-            title += "\\nهنوز قسمتی برای این سریال ثبت نشده است."
+            title += "\nهنوز قسمتی برای این سریال ثبت نشده است."
         nav = []
         if page > 0:
             nav.append(InlineKeyboardButton("⬅️ صفحه قبل", callback_data=f"view_episode_page_{int(parent_id)}_{page-1}"))

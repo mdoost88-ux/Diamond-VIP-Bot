@@ -845,12 +845,18 @@ def is_admin(user_id):
 
 def admin_can_callback(user_id, action):
     """All administrative callbacks are exclusive to the configured owner."""
-    return is_admin(user_id)
+    try:
+        return int(user_id) == int(ADMIN_ID)
+    except (TypeError, ValueError):
+        return False
 
 
 def admin_can_text_state(user_id, state):
     """All administrative text-input flows are exclusive to the configured owner."""
-    return is_admin(user_id)
+    try:
+        return int(user_id) == int(ADMIN_ID)
+    except (TypeError, ValueError):
+        return False
 
 
 def clear_transient_flow_state(context, preserve_keys=()):

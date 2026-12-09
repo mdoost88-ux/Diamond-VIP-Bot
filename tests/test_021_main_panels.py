@@ -712,5 +712,14 @@ class MainPanelNavigationTests(unittest.TestCase):
             self.assertIn(value, report)
 
 
+    def test_delivery_round_continuation_uses_frozen_episode_membership(self):
+        start = self.source.index("async def deliver_series_batch(")
+        end = self.source.index("\n\ndef queue_vip_series_entry(", start)
+        body = self.source[start:end]
+        self.assertIn("FROM delivery_round_episodes r", body)
+        self.assertIn("JOIN products p ON p.id=r.episode_id", body)
+        self.assertIn('len(round_episodes) != int(round_row["expected_count"])', body)
+
+
 if __name__ == "__main__":
     unittest.main()

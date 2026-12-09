@@ -586,7 +586,17 @@ db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_products_channel_message ON pr
 # Recover interrupted in-flight rows after a process restart. Telegram delivery is at-least-once,
 # so a crash after Telegram accepted a message but before SQLite commit can rarely duplicate it.
 db.execute("UPDATE vip_deliveries SET status='pending', retry_at=NULL WHERE status='sending'")
-db.execute("UPDATE vip_episode_deliveries SET status='failed',error=COALESCE(error,'ارسال در زمان توقف ربات ناتمام ماند') WHERE status='sending'")
+db.execute("UPDATE vip_deliveries SET status='pending', retry_at=NULL WHERE status='sending'")
+db.execute(
+    "UPDATE vip_episode_deliveries SET status='sent',sent_at=COALESCE(sent_at,?),error=NULL "
+    "WHERE status='sending' AND ("
+    "EXISTS(SELECT 1 FROM delivery_attempts a WHERE a.user_id=vip_episode_deliveries.user_id "
+    "AND a.product_id=vip_episode_deliveries.episode_id AND a.status IN ('sent','confirmed')) "
+    "OR EXISTS(SELECT 1 FROM content_delivery_messages m WHERE m.user_id=vip_episode_deliveries.user_id "
+    "AND m.product_id=vip_episode_deliveries.episode_id))",
+    (datetime.now(timezone.utc).isoformat(),)
+)
+db.execute("UPDATE vip_episode_deliveries SET status='unknown',error=COALESCE(error,'نتیجه ارسال هنگام توقف ربات نامشخص است؛ بررسی مدیر لازم است') WHERE status='sending'")
 db.commit()
 
 

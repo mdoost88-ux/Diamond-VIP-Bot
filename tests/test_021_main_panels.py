@@ -42,12 +42,17 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertNotIn('callback_data="admin"', body)
         self.assertNotIn('callback_data="home"', body)
 
-    def test_admin_user_panel_reuses_customer_menu_and_adds_owner_panel(self):
+    def test_admin_user_panel_shows_only_free_series_catalogue(self):
         node = next(n for n in self.tree.body
                     if isinstance(n, ast.FunctionDef) and n.name == "main_keyboard")
         body = ast.get_source_segment(self.source, node)
+        admin_branch = body.split("if admin:", 1)[1].split("else:", 1)[0]
+        customer_branch = body.split("else:", 1)[1]
+        self.assertIn('callback_data="view_series"', admin_branch)
+        for route in ("series", "vip", "vip_catalog", "history", "my_subscription"):
+            self.assertNotIn(f'callback_data="{route}"', admin_branch)
         for route in ("series", "view_series", "vip", "vip_catalog", "history", "my_subscription"):
-            self.assertIn(f'callback_data="{route}"', body)
+            self.assertIn(f'callback_data="{route}"', customer_branch)
         self.assertNotIn('callback_data="admin"', body)
         self.assertNotIn('callback_data="home"', body)
 

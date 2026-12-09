@@ -1615,6 +1615,11 @@ async def refresh_delivery_round_admin_report(bot, round_id):
             f"• قسمت {int(episode_no)} | شناسه آرشیو: {int(item['episode_id'])} | "
             f"فایل: {filename} — {label}"
         )
+        if item["source_chat_id"] and item["source_message_id"]:
+            lines.append(
+                f"  منبع ثبت فایل در تلگرام: chat_id={int(item['source_chat_id'])} "
+                f"| message_id={int(item['source_message_id'])}"
+            )
         if item["status"] == "failed" and item["error_text"]:
             lines.append(f"  علت: {str(item['error_text'])[:250]}")
     report = "\n".join(lines)

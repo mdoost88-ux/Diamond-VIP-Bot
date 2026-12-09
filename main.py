@@ -1733,6 +1733,10 @@ async def acknowledge_delivery_round(query, user_id, round_id):
     if not row or int(row["user_id"]) != int(user_id):
         await query.answer("این تأیید متعلق به حساب شما نیست.", show_alert=True)
         return
+    message_chat_id = getattr(getattr(query.message, "chat", None), "id", None)
+    if message_chat_id is not None and int(message_chat_id) != int(user_id):
+        await query.answer("این پیام در گفت‌وگوی خریدار اصلی نیست.", show_alert=True)
+        return
     if int(getattr(query.message, "message_id", 0) or 0) != int(row["last_customer_message_id"] or 0):
         await query.answer("این دکمه به پیام نهایی این نوبت تعلق ندارد.", show_alert=True)
         return
@@ -1749,10 +1753,13 @@ async def acknowledge_delivery_round(query, user_id, round_id):
     if int(incomplete or 0):
         await query.answer("ارسال همه قسمت‌ها کامل نشده است.", show_alert=True)
         return
-    db.execute(
+    updated = db.execute(
         "UPDATE delivery_rounds SET status='acknowledged',acknowledged_at=? WHERE id=? AND status='awaiting_ack'",
         (stamp(), int(round_id))
     )
+    if updated.rowcount != 1:
+        await query.answer("این نوبت قبلاً تأیید شده یا وضعیت آن تغییر کرده است.", show_alert=True)
+        return
     db.commit()
     try:
         old_caption = str(getattr(query.message, "caption", "") or "")

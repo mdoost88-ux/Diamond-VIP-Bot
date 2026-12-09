@@ -2210,7 +2210,7 @@ async def deliver_purchased_product(bot, user_id, product, event_type="initial")
             sent = await send_stored_media(
                 bot, int(user_id), episode,
                 f"{product['name']} - قسمت {_episode_display_number(episode):02d} - {episode['name']}",
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton(
                     "✅ دریافت کردم", callback_data=f"delivery_ack_{int(episode['id'])}"
                 )]])
             )
@@ -2265,7 +2265,7 @@ async def deliver_series_batch(update, context, series_id, start_index=0):
         try:
             sent = await send_stored_media(context.bot, uid, episode,
                 f"{series['name']} - قسمت {_episode_display_number(episode):02d} - {episode['name']}",
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton(
                     "✅ دریافت کردم", callback_data=f"delivery_ack_{int(episode['id'])}"
                 )]]))
             log_delivery_message(uid, episode['id'], sent)
@@ -2449,7 +2449,7 @@ async def notify_purchased_series_episode(context, user_id, series, episode):
         sent_message = await send_stored_media(
             context.bot, int(user_id), episode,
             f"{series['name']} - قسمت {_episode_display_number(episode):02d} - {episode['name']}",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+            reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton(
                 "✅ دریافت کردم", callback_data=f"delivery_ack_{int(episode['id'])}"
             )]])
         )
@@ -2638,7 +2638,7 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
                 delivered = await send_stored_media(
                     context.bot, user_id, published,
                     f"💎 قسمت جدید سریال | {product['name']} - قسمت {_episode_display_number(published):02d} - {published['name']}",
-                    reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                    reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton(
                         "✅ دریافت کردم", callback_data=f"delivery_ack_{int(published['id'])}"
                     )]])
                 )
@@ -4471,7 +4471,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             sent = await send_stored_media(
                 context.bot, target, product,
                 f"{parent['name']} - قسمت {_episode_display_number(product):02d} - {product['name']}",
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton(
                     "✅ دریافت کردم", callback_data=f"delivery_ack_{int(product['id'])}"
                 )]])
             )
@@ -4537,7 +4537,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         try:
             sent = await send_stored_media(
                 context.bot, uid, episode, f"{parent['name']} - {episode['name']}",
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton(
                     "✅ دریافت کردم", callback_data=f"delivery_ack_{int(episode_id)}"
                 )]])
             )
@@ -4763,7 +4763,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 try:
                     sent = await send_stored_media(
                         context.bot, uid, p, f"{parent['name']} - {p['name']}",
-                        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                        reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton(
                             "✅ دریافت کردم", callback_data=f"delivery_ack_{int(p['id'])}"
                         )]])
                     )

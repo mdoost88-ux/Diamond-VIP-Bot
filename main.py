@@ -5146,7 +5146,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 lines.append("تا تأیید پرداخت، ارسال قسمت‌ها آغاز نمی‌شود.")
             lines.append("")
         buttons.extend(home_menu_button_rows(is_admin(uid)))
-        await q.message.reply_text(
+        await q.edit_message_text(
             "\n".join(lines),
             reply_markup=InlineKeyboardMarkup(buttons, navigation=False)
         )
@@ -5204,7 +5204,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             lines.append("")
         buttons.append([InlineKeyboardButton("🔙 اشتراک من", callback_data="my_subscription")])
         buttons.extend(home_menu_button_rows(is_admin(uid)))
-        await q.message.reply_text(
+        await q.edit_message_text(
             "\n".join(lines),
             reply_markup=InlineKeyboardMarkup(buttons, navigation=False)
         )
@@ -6931,7 +6931,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "WHERE status='approved' AND product_id<0 AND created>=?", (year_start,)
         ).fetchone()
         context.user_data["bottom_menu"] = "admin"
-        await q.message.reply_text(
+        await q.edit_message_text(
             "📊 گزارش فروش تفکیک‌شده\n"
             f"این ماه — خرید تکی سریال: {month_single['n']} سفارش | {money(month_single['total'])}\n"
             f"این ماه — اشتراک VIP: {month_vip['n']} سفارش | {money(month_vip['total'])}\n"
@@ -6962,7 +6962,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "AND d.product_id=a.product_id AND d.access_type=?)", (access_type,)
         ).fetchone()[0])
         status_text = "\n".join(f"• {row['status']}: {row['total']}" for row in status_rows) or "• هنوز تلاشی ثبت نشده است."
-        await q.message.reply_text(
+        await q.edit_message_text(
             f"📨 گزارش تحویل — {label}\n"
             f"مجموع تلاش‌ها: {total_attempts}\nارسال موفق ثبت‌شده: {sent_attempts}\n"
             f"ناموفق: {failed_attempts}\nمشتریان دارای سابقه ارسال: {customer_count}\n"

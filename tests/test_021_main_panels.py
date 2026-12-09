@@ -27,6 +27,18 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('if action == "user_panel":', self.source)
         self.assertIn("reply_markup=main_keyboard(False)", self.source)
 
+    def test_customer_panel_keeps_single_purchase_and_vip_separate(self):
+        node = next(n for n in self.tree.body
+                    if isinstance(n, ast.FunctionDef) and n.name == "main_keyboard")
+        body = ast.get_source_segment(self.source, node)
+        self.assertIn('callback_data="series"', body)
+        self.assertIn('callback_data="vip"', body)
+        self.assertIn('callback_data="vip_catalog"', body)
+        self.assertIn('callback_data="history"', body)
+        self.assertIn("خرید تکی سریال", body)
+        self.assertIn("خرید اشتراک VIP", body)
+        self.assertNotIn("پنل مدیریت", body)
+
     def test_admin_panel_remains_owner_only(self):
         node = next(n for n in self.tree.body
                     if isinstance(n, ast.FunctionDef) and n.name == "callbacks")

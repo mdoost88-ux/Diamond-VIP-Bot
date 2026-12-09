@@ -931,6 +931,7 @@ def main_keyboard(admin=False):
     """Customer panel: single-series purchase and VIP remain separate workflows."""
     rows = [
         [InlineKeyboardButton("🛒 خرید تکی سریال", callback_data="series")],
+        [InlineKeyboardButton("👁 مشاهده سریال‌ها", callback_data="view_series")],
         [InlineKeyboardButton("💎 خرید اشتراک VIP", callback_data="vip")],
         [InlineKeyboardButton("🔢 انتخاب سریال‌های VIP", callback_data="vip_catalog")],
         [InlineKeyboardButton("👁 مشاهده سریال‌ها", callback_data="view_series")],

@@ -121,7 +121,7 @@ class VipMultiSeriesCatalogTests(unittest.TestCase):
         self.assertIn('callback_data=f"vip_page_{page+1}"', body)
         self.assertIn("await message.edit_text(text, reply_markup=markup)", body)
 
-    def test_vip_selection_is_staged_until_explicit_confirmation(self):
+    def test_vip_selection_is_committed_on_first_tap(self):
         source = SOURCE.read_text(encoding="utf-8")
         tree = ast.parse(source)
         catalog = next(
@@ -130,42 +130,47 @@ class VipMultiSeriesCatalogTests(unittest.TestCase):
             and item.name == "show_vip_series_choices"
         )
         catalog_body = ast.get_source_segment(source, catalog)
-        self.assertIn('callback_data="vip_confirm"', catalog_body)
-        self.assertIn('callback_data="vip_cancel"', catalog_body)
-        self.assertIn('user_data["_vip_series_staging"]', catalog_body)
-        self.assertIn("staged_order = {sid: used + index + 1", catalog_body)
+        self.assertIn('callback = f"vip_toggle_{sid}"', catalog_body)
+        self.assertIn("Each selection is committed immediately", catalog_body)
+        self.assertIn("سهمیه همان لحظه کسر و انتخاب قطعی می‌شود", catalog_body)
 
-        handler_start = source.index('    if action == "vip_confirm":')
-        handler_end = source.index('    if action == "series":', handler_start)
+        handler_start = source.index('    if action.startswith("vip_toggle_") or action.startswith("vip_pick_"):')
+        handler_end = source.index('    if action in ("vip_confirm", "vip_cancel"):', handler_start)
         handler = source[handler_start:handler_end]
         self.assertIn('db.execute("BEGIN IMMEDIATE")', handler)
-        self.assertIn('INSERT INTO vip_period_selections', handler)
+        self.assertIn("INSERT INTO vip_period_selections", handler)
         self.assertIn("db.commit()", handler)
-        self.assertIn('context.user_data.pop("_vip_series_staging", None)', handler)
 
-    def test_vip_quota_report_includes_used_and_remaining_counts(self):
+    def test_vip_quota_report_includes_total_used_and_remaining(self):
         source = SOURCE.read_text(encoding="utf-8")
-        self.assertIn("مجموع انتخاب‌های این اشتراک", source)
-        self.assertIn("انتخاب باقی‌مانده", source)
-        self.assertIn("سهمیه این اشتراک", source)
+        self.assertIn("سهمیه این اشتراک:", source)
+        self.assertIn("ثبت نهایی:", source)
+        self.assertIn("باقی‌مانده:", source)
 
-    def test_vip_series_selection_numbers_are_global_across_pages(self):
+    def test_vip_selection_numbers_are_persisted_and_stable_across_pages(self):
         source = SOURCE.read_text(encoding="utf-8")
-        self.assertIn("used + index + 1", source)
-        self.assertIn("selected_order = {int(item[\"series_id\"]): index + 1", source)
+        self.assertIn('ORDER BY selected_at,rowid', source)
+        self.assertIn('selected_order = {int(item["series_id"]): index + 1', source)
+        self.assertIn('mark = f"🟦【{selected_order[sid]}】"', source)
 
-    def test_vip_catalog_marks_prior_period_series_and_warns_before_reselection(self):
+    def test_prior_period_selection_is_marked_and_can_be_selected_again(self):
         source = SOURCE.read_text(encoding="utf-8")
         self.assertIn("def vip_previously_selected_series(user_id, current_period_id):", source)
         self.assertIn("WHERE user_id=? AND period_id<>?", source)
         self.assertIn("UNION", source)
         self.assertIn("FROM vip_series_selections", source)
         self.assertIn('mark = "🟨【↻】"', source)
-        self.assertIn('mark = f"🟩【{staged_order[sid]}】"', source)
-        self.assertIn('mark = f"🟦【{selected_order[sid]}】"', source)
-        self.assertIn("در یکی از اشتراک‌های قبلی شما انتخاب شده است", source)
+        self.assertIn("قبلاً در اشتراک قبلی انتخاب شده", source)
         self.assertIn("با انتخاب دوباره، یک سهمیه از اشتراک فعلی مصرف می‌شود", source)
-        self.assertIn("سریال زرد را می‌توانید دوباره انتخاب کنید", source)
+
+    def test_customer_selection_and_admin_plan_toggle_use_distinct_callback_prefixes(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn('callback = f"vip_toggle_{sid}"', source)
+        self.assertIn('callback_data=f"vip_plan_toggle_{m}"', source)
+        self.assertIn('if action.startswith("vip_plan_toggle_"):', source)
+        self.assertNotIn('if action.startswith("vip_toggle_"):\n        if not is_admin(uid): return', source)
+
+
 
 
 if __name__ == "__main__":

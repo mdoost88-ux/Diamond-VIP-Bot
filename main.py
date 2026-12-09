@@ -4807,7 +4807,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 log.warning("Could not remove cancelled database restore staging file")
         context.user_data["bottom_menu"] = "admin"
         context.user_data["current_page"] = "admin"
-        await q.edit_message_text("💎 Diamond VIP | پنل مدیریت\n\nیکی از ۶ بخش را انتخاب کنید:",
+        await q.edit_message_text("💎 Diamond VIP | پنل مدیریت\n\nیکی از ۷ بخش را انتخاب کنید:",
                                   reply_markup=admin_keyboard())
         return
 

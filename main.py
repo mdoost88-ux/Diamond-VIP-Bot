@@ -4685,7 +4685,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # Archive episode pages use archive_open_<series_id>_p<page>. Treat
         # these as in-place pagination and keep the series detail as the
         # canonical Back destination instead of stacking every numbered page.
-        archive_episode_page = re.fullmatch(r"archive_open_(\\d+)_p(\\d+)", action)
+        archive_episode_page = re.fullmatch(r"archive_open_(\d+)_p(\d+)", action)
         if archive_episode_page:
             is_pagination = True
             context.user_data["current_page"] = f"archive_open_{archive_episode_page.group(1)}"

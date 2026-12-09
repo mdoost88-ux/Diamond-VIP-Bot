@@ -115,7 +115,7 @@ class MainPanelNavigationTests(unittest.TestCase):
     def test_series_can_wait_for_continuation_without_being_completed(self):
         helper = self.source[self.source.index("def set_series_waiting("):
                               self.source.index("def unknown_series_for_review(")]
-        self.assertIn("status='waiting'", helper)
+        self.assertIn("status,'waiting'", helper)
         self.assertIn("DELETE FROM series_completion", helper)
 
         callbacks = next(n for n in self.tree.body

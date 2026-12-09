@@ -5246,7 +5246,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not series:
             await q.answer("این سریال در دسترس نیست.", show_alert=True)
             return
-        if get_series_status(series_id) != "ongoing":
+        if get_series_status(series_id) not in ("ongoing", "completed"):
             await q.answer("این سریال هنوز برای انتخاب VIP تأیید نشده یا پایان‌یافته است.", show_alert=True)
             return
         if has_purchase_access(uid, series):
@@ -5260,7 +5260,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "SELECT id FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
                 (series_id,)
             ).fetchone()
-            if not fresh_series or get_series_status(series_id) != "ongoing":
+            if not fresh_series or get_series_status(series_id) not in ("ongoing", "completed"):
                 db.rollback()
                 await q.answer("وضعیت یا دسترسی سریال تغییر کرده است؛ سهمیه مصرف نشد.", show_alert=True)
                 return

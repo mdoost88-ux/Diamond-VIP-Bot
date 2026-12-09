@@ -1,5 +1,6 @@
 """Regression tests for the two-panel root navigation."""
 import ast
+import re
 import unittest
 from pathlib import Path
 
@@ -358,6 +359,20 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn("clean_user_message_text(text)", body)
         self.assertIn("raw_q.edit_message_text", body)
         self.assertIn("raw_q.message.reply_text", body)
+
+
+    def test_message_cleaner_normalizes_whitespace_and_preserves_useful_punctuation(self):
+        node = next(n for n in self.tree.body
+                    if isinstance(n, ast.FunctionDef) and n.name == "clean_user_message_text")
+        module = ast.Module(body=[node], type_ignores=[])
+        namespace = {"re": re}
+        exec(compile(module, "<message-cleaner>", "exec"), namespace)
+        clean = namespace["clean_user_message_text"]
+        self.assertEqual(
+            "سریال ۱: قسمت ۲، قیمت ۱,۵۰۰ تومان! ← دریافت",
+            clean("🎬 سریال ۱:   قسمت ۲، قیمت ۱,۵۰۰ تومان!   ← دریافت"),
+        )
+        self.assertEqual("خط اول\n\nخط دوم", clean("خط اول\n\n\nخط دوم"))
 
 
 if __name__ == "__main__":

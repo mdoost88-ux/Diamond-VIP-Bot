@@ -2891,27 +2891,79 @@ async def process_vip_delivery(context, user_id, product_id, allow_retry=True):
         db.execute("UPDATE vip_deliveries SET status='sent',sent_at=?,error=NULL,retry_at=NULL WHERE user_id=? AND product_id=?",
                    (stamp(), user_id, product_id))
         db.commit()
-        # The series may have been published after its episodes were uploaded.
-        # Deliver all currently available episodes as part of this same durable
-        # series-entry workflow, including after a suspended/failed link is retried.
+        # Deliver every currently available episode for this selected VIP series
+        # as one customer-confirmed round, rather than separate per-episode acknowledgements.
         existing_episodes = db.execute(
             "SELECT * FROM products WHERE parent_id=? AND category='episode' "
             "AND active=1 AND deleted_at IS NULL AND file_id IS NOT NULL",
             (int(product_id),)
         ).fetchall()
-        for episode in sorted(existing_episodes, key=_episode_sort_key):
-            try:
-                await deliver_new_content_to_active_vips(
-                    context, int(episode["id"]), notify_admin=False,
-                    target_user_id=int(user_id)
+        ordered_episodes = sorted(existing_episodes, key=_episode_sort_key)
+        if ordered_episodes:
+            round_id = create_delivery_round(
+                int(user_id), int(product_id), "vip",
+                [int(episode["id"]) for episode in ordered_episodes]
+            )
+            for episode in ordered_episodes:
+                episode_id = int(episode["id"])
+                db.execute(
+                    "INSERT OR IGNORE INTO vip_episode_deliveries(user_id,episode_id,status,created_at) "
+                    "VALUES(?,?,'pending',?)", (int(user_id), episode_id, stamp())
                 )
-            except Exception:
-                # The series link is already delivered; episode retries have
-                # their own per-user ledger and must not resend that link.
-                log.exception(
-                    "Initial VIP episode delivery queue failed user=%s episode=%s",
-                    user_id, episode["id"]
-                )
+                db.commit()
+                if not claim_episode_delivery(int(user_id), episode_id):
+                    prior = db.execute(
+                        "SELECT message_id FROM content_delivery_messages "
+                        "WHERE user_id=? AND product_id=? AND deleted_at IS NULL "
+                        "ORDER BY id DESC LIMIT 1", (int(user_id), episode_id)
+                    ).fetchone()
+                    if prior and prior["message_id"]:
+                        set_delivery_round_episode(round_id, episode_id, "sent", int(prior["message_id"]))
+                    else:
+                        set_delivery_round_episode(
+                            round_id, episode_id, "failed",
+                            error="قسمت قبلاً در حال ارسال بوده و پیام تحویل قابل بازیابی نیست"
+                        )
+                    continue
+                try:
+                    sent_message = await send_stored_media(
+                        context.bot, int(user_id), episode,
+                        f"{product['name']} - قسمت {_episode_display_number(episode):02d} - {episode['name']}"
+                    )
+                    log_delivery_message(int(user_id), episode_id, sent_message)
+                    record_delivery_attempt(
+                        int(user_id), episode, "vip", "vip_series_selection", "sent", message=sent_message
+                    )
+                    finish_episode_delivery(int(user_id), episode_id, "sent")
+                    record_vip_series_start(int(user_id), int(product_id), episode_id)
+                    log_content_delivery(int(user_id), episode_id, "vip", "vip_series_selection")
+                    set_delivery_round_episode(round_id, episode_id, "sent", sent_message.message_id)
+                    db.execute(
+                        "UPDATE vip_episode_deliveries SET status='sent',sent_at=?,error=NULL "
+                        "WHERE user_id=? AND episode_id=?",
+                        (stamp(), int(user_id), episode_id)
+                    )
+                    db.commit()
+                    await asyncio.sleep(0.35)
+                except Exception as episode_error:
+                    episode_status = "unknown" if delivery_error_is_ambiguous(episode_error) else "failed"
+                    finish_episode_delivery(int(user_id), episode_id, episode_status, episode_error)
+                    set_delivery_round_episode(round_id, episode_id, "failed", error=episode_error)
+                    record_delivery_attempt(
+                        int(user_id), episode, "vip", "vip_series_selection",
+                        episode_status, error=episode_error
+                    )
+                    db.execute(
+                        "UPDATE vip_episode_deliveries SET status=?,error=? "
+                        "WHERE user_id=? AND episode_id=?",
+                        (episode_status, str(episode_error)[:500], int(user_id), episode_id)
+                    )
+                    db.commit()
+                    log.exception(
+                        "Initial VIP series episode delivery failed user=%s episode=%s",
+                        user_id, episode_id
+                    )
+            await finalize_delivery_round(context.bot, round_id)
         return "sent"
     except Exception as exc:
         retry_count = int(delivery["retry_count"] or 0) + 1

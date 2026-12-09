@@ -4916,68 +4916,13 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     log.warning("Could not remove cancelled database restore staging file")
         history_stack = context.user_data.setdefault("nav_history", [])
         current_page = str(context.user_data.get("current_page") or "")
-        # Deep pages return to the heading of their active workflow in one
-        # Back action. The heading itself then returns to its parent menu.
-        back_anchor_prefixes = ()
-        if current_page.startswith(("choose_series_", "episode_batch_")):
-            back_anchor_prefixes = ("add_episode", "series_upload_review", "add_series", "add_series_new")
-        elif current_page in ("series_name_prompt", "series_episode_count_prompt",
-                              "series_price_choice", "series_price_manual"):
-            back_anchor_prefixes = ("add_series_new", "add_series")
-        elif current_page.startswith(("archive_open_", "archive_preview_", "archive_editname_",
-                                      "archive_editnumber_", "archive_editprice_", "archive_replace_",
-                                      "archive_dups_", "series_finish_", "series_reopen_")):
-            back_anchor_prefixes = (
-                "archive_series", "manage_products", "manage_inactive", "manage_delete",
-                "series_upload_review", "series_status_review",
-            )
-        elif current_page.startswith("delete_"):
-            back_anchor_prefixes = ("manage_delete",)
-        elif current_page.startswith(("activate_", "deactivate_")):
-            back_anchor_prefixes = ("manage_products", "manage_inactive")
-        elif current_page.startswith("retry_delivery_attempt_"):
-            back_anchor_prefixes = ("failed_deliveries",)
-        elif current_page.startswith("receipt_delete_"):
-            back_anchor_prefixes = ("receipt_archive",)
-        elif current_page.startswith(("vip_edit_", "vip_setprice_", "vip_plan_toggle_")):
-            back_anchor_prefixes = ("prices",)
-        elif current_page.startswith("vip_toggle_"):
-            back_anchor_prefixes = ("vip_catalog",)
-        elif current_page.startswith(("seriesprice_", "bulkprice_", "pickprice_")):
-            back_anchor_prefixes = ("product_prices",)
-        elif current_page == "finish_price_selection":
-            back_anchor_prefixes = ("pickprice_",)
-        elif current_page.startswith(("episode_renumber_series_", "episode_renumber_pick_")):
-            back_anchor_prefixes = ("episode_renumber_menu",)
-        elif current_page.startswith("customer_history_"):
-            back_anchor_prefixes = ("customer_lookup", "customers")
-        elif current_page.startswith("vip_migration_review_user_"):
-            back_anchor_prefixes = ("vip_migration_review",)
-        elif current_page.startswith("sub_suspend_") or current_page.startswith("sub_resume_"):
-            back_anchor_prefixes = ("manage_subscriptions",)
-        elif current_page.startswith("teaser_build_"):
-            back_anchor_prefixes = ("teaser_series", "archive_series")
-        elif current_page == "archive_search_results":
-            back_anchor_prefixes = ("archive_search",)
-        elif current_page.startswith("product_") and current_page.split("_", 1)[1].isdigit():
-            back_anchor_prefixes = ("episodes_", "view_series", "series")
-        elif current_page.startswith("plan_"):
-            back_anchor_prefixes = ("vip", "vip_catalog")
-        elif current_page in ("admin_backup", "admin_restore_prompt"):
-            back_anchor_prefixes = ("admin_sec_maintenance",)
-        back_anchor = next(
-            (entry for entry in reversed(history_stack)
-             if any(entry == prefix or entry.startswith(prefix) for prefix in back_anchor_prefixes)),
-            None,
-        )
+        # Back always consumes exactly one recorded navigation level.
+        # Workflow-specific cleanup above remains intact; when history is empty,
+        # the inference fallback below recovers the appropriate root/section.
         if current_page.startswith("admin_section_page_"):
             section_parts = current_page.split("_")
             section_name = section_parts[3] if len(section_parts) > 3 else "series"
             action = f"admin_sec_{section_name}"
-        elif back_anchor:
-            anchor_index = len(history_stack) - 1 - history_stack[::-1].index(back_anchor)
-            del history_stack[anchor_index:]
-            action = back_anchor
         elif history_stack:
             action = history_stack.pop()
         else:

@@ -950,7 +950,7 @@ def clean_user_message_text(value):
         text,
     )
     # Strip decorative separators only at line starts; normalize real whitespace.
-    text = re.sub(r"^[\s|=*_~—–·•]+", "", text, flags=re.MULTILINE)
+    text = re.sub(r"^[ \t|=*_~—–·•]+", "", text, flags=re.MULTILINE)
     text = re.sub(r"[ \t]{2,}", " ", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
@@ -3096,14 +3096,26 @@ async def show_failed_deliveries(update: Update, context: ContextTypes.DEFAULT_T
         "WHERE status='failed' ORDER BY attempted_at DESC LIMIT 25"
     ).fetchall()
     if not rows and not attempts:
-        await update.callback_query.message.reply_text("ارسال ناموفق یا نامشخصی برای بررسی وجود ندارد.")
+        await update.callback_query.edit_message_text(
+            "کنترل ارسال\\n\\nدر حال حاضر موردی برای بررسی یا ارسال مجدد وجود ندارد.",
+            reply_markup=TelegramInlineKeyboardMarkup([[
+                InlineKeyboardButton("بازگشت به پنل مدیریت", callback_data="admin")
+            ]])
+        )
         return
     status_labels = {
         "failed": "ناموفق",
         "pending": "در انتظار",
-        "unknown": "نامشخص؛ نیازمند بررسی",
+        "unknown": "نامشخص؛ نیازمند بررسی دستی",
     }
-    lines = ["⚠️ صف ارسال‌های نیازمند بررسی:"]
+    lines = [
+        "کنترل ارسال",
+        "موارد زیر به بررسی نیاز دارند.",
+        "برای هر مورد، دکمه ارسال مجدد همان ردیف را انتخاب کنید.",
+        "",
+        f"تعداد موارد: {len(rows) + len(attempts)}",
+        "",
+    ]
     buttons = []
     for r in rows:
         status = str(r["status"] or "pending")
@@ -3127,9 +3139,10 @@ async def show_failed_deliveries(update: Update, context: ContextTypes.DEFAULT_T
         buttons.append([InlineKeyboardButton(
             f"🔁 تلاش مجدد #{attempt['id']}", callback_data=f"retry_delivery_attempt_{int(attempt['id'])}"
         )])
-    await update.callback_query.message.reply_text(
-        "\n".join(lines),
-        reply_markup=TelegramInlineKeyboardMarkup(buttons) if buttons else None
+    buttons.append([InlineKeyboardButton("بازگشت به پنل مدیریت", callback_data="admin")])
+    await update.callback_query.edit_message_text(
+        clean_user_message_text("\n".join(lines)),
+        reply_markup=TelegramInlineKeyboardMarkup(buttons)
     )
 
 
@@ -4743,7 +4756,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             InlineKeyboardButton("🏠 منوی اصلی", callback_data="home"),
         ])
         await q.edit_message_text(
-            f"💎 Diamond VIP\\n{title}\\nصفحه {section_page+1} از {total_pages}\\n\\nیک گزینه را انتخاب کنید:",
+            f"Diamond VIP\n{title}\nصفحه {section_page+1} از {total_pages}\n\nبرای ادامه، یکی از گزینه‌های زیر را انتخاب کنید:",
             reply_markup=TelegramInlineKeyboardMarkup(rows)
         )
         return

@@ -112,6 +112,33 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('awaiting_db_restore_upload', self.source)
         self.assertIn('pending_db_restore_path', self.source)
 
+    def test_series_can_wait_for_continuation_without_being_completed(self):
+        helper = self.source[self.source.index("def set_series_waiting("):
+                              self.source.index("def unknown_series_for_review(")]
+        self.assertIn("status='waiting'", helper)
+        self.assertIn("DELETE FROM series_completion", helper)
+
+        callbacks = next(n for n in self.tree.body
+                         if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
+        body = ast.get_source_segment(self.source, callbacks)
+        self.assertIn('action.startswith("series_set_waiting_")', body)
+        self.assertIn("set_series_waiting(series_id, uid)", body)
+        self.assertIn("در انتظار ادامه", body)
+
+        archive_start = self.source.index('if product["category"] == "series":', self.source.index('if action.startswith("archive_open_")'))
+        archive_end = self.source.index('if product["category"] == "episode":', archive_start)
+        archive = self.source[archive_start:archive_end]
+        self.assertIn('series_state == "waiting"', archive)
+        self.assertIn('callback_data=f"series_set_waiting_{pid}"', archive)
+
+    def test_new_episode_resumes_series_waiting_for_continuation(self):
+        start = self.source.index("async def deliver_new_content_to_active_vips(")
+        end = self.source.index("async def ", start + 20)
+        delivery = self.source[start:end]
+        self.assertIn('parent_status == "waiting"', delivery)
+        self.assertIn("set_series_ongoing(int(parent_for_status[\"id\"]))", delivery)
+        self.assertIn('parent_status == "ongoing"', delivery)
+
     def test_admin_panel_remains_owner_only(self):
         node = next(n for n in self.tree.body
                     if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "callbacks")

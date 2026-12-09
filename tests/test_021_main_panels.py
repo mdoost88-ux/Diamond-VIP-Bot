@@ -138,6 +138,8 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('callback_data="back"', section_body)
         self.assertIn('callback_data="admin"', section_body)
         self.assertIn('callback_data="home"', section_body)
+        self.assertIn('context.user_data["nav_history"] = ["home", "admin"]', section_body)
+        self.assertIn('context.user_data["current_page"] = f"admin_section_{section}"', section_body)
 
     def test_owner_backup_and_staged_restore_are_wired(self):
         self.assertIn('if action == "admin_backup":', self.source)

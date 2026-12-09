@@ -1764,8 +1764,10 @@ async def acknowledge_delivery_round(query, user_id, round_id):
     try:
         old_caption = str(getattr(query.message, "caption", "") or "")
         if "دریافت کامل شما تأیید شد" not in old_caption:
+            confirmation = "\n\n✅ دریافت کامل شما تأیید شد."
+            safe_caption = old_caption[:max(0, 1024 - len(confirmation))]
             await query.message.edit_caption(
-                caption=(old_caption + "\n\n✅ دریافت کامل شما تأیید شد.").strip(),
+                caption=(safe_caption + confirmation).strip(),
                 reply_markup=None
             )
         else:

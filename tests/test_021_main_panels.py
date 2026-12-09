@@ -147,6 +147,23 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn("int(user_id) == int(ADMIN_ID)", body)
         self.assertNotIn("admin_role_for(user_id) is not None", body)
 
+    def test_customer_panel_exposes_read_only_series_viewing_separately(self):
+        node = next(n for n in self.tree.body
+                    if isinstance(n, ast.FunctionDef) and n.name == "main_keyboard")
+        body = ast.get_source_segment(self.source, node)
+        self.assertIn('callback_data="view_series"', body)
+        self.assertIn("مشاهده سریال‌ها", body)
+        self.assertIn('callback_data="series"', body)
+
+    def test_read_only_catalog_uses_episode_number_callbacks_and_40_item_pages(self):
+        start = self.source.index('async def show_catalog')
+        end = self.source.index('\n\n', self.source.index('return', self.source.index('if category == "view_episode":', start)))
+        body = self.source[start:start+3600]
+        self.assertIn('page_size = 40', body)
+        self.assertIn('callback_data=f"product_{int(row[\'id\'])}"', body)
+        self.assertIn('بازگشت به فهرست سریال‌ها', body)
+        self.assertNotIn('callback_data=f"view_episode_', body.split('elif category == "series":')[0])
+
     def test_admin_panel_remains_owner_only(self):
         node = next(n for n in self.tree.body
                     if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "callbacks")

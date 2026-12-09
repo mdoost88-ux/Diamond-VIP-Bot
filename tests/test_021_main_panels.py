@@ -314,6 +314,16 @@ class MainPanelNavigationTests(unittest.TestCase):
         menu_end = body.index('if action.startswith("episode_renumber_series_"):', menu_start)
         self.assertIn('callback_data="back"', body[menu_start:menu_end])
 
+    def test_orders_and_failed_delivery_back_return_to_their_section(self):
+        pending = self.source[self.source.index("async def render_pending_orders("):
+                              self.source.index("# Episode identity helpers", self.source.index("async def render_pending_orders("))]
+        self.assertIn('callback_data="back"', pending)
+        self.assertNotIn('callback_data="admin"', pending)
+        delivery = self.source[self.source.index("async def show_failed_deliveries("):
+                               self.source.index("async def retry_all_failed(", self.source.index("async def show_failed_deliveries("))]
+        self.assertIn('callback_data="back"', delivery)
+        self.assertNotIn('callback_data="admin"', delivery)
+
     def test_series_pricing_back_uses_navigation_history(self):
         start = self.source.index('if action == "product_prices":')
         end = self.source.index('if action.startswith("seriesprice_"):', start)

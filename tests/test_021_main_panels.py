@@ -102,18 +102,19 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertNotIn("activate_", listing)
         self.assertIn('if action.startswith(("deactivate_", "activate_")):', self.source)
 
-    def test_settings_menu_is_removed_and_backup_has_its_own_section(self):
+    def test_settings_menu_has_status_and_maintenance_submenu(self):
         admin = next(n for n in self.tree.body
                      if isinstance(n, ast.FunctionDef) and n.name == "admin_keyboard")
         admin_body = ast.get_source_segment(self.source, admin)
-        self.assertIn('callback_data="admin_sec_maintenance"', admin_body)
-        self.assertNotIn('admin_sec_settings', admin_body)
-        self.assertNotIn('"settings":', self.source)
-        self.assertNotIn('admin_settings_info', self.source)
-        self.assertNotIn('admin_sec_settings', self.source)
+        self.assertIn('callback_data="admin_sec_settings"', admin_body)
+        self.assertIn('"settings": ("⚙️ تنظیمات ربات"', self.source)
+        self.assertIn('("ℹ️ وضعیت ربات", "admin_settings_status")', self.source)
+        self.assertIn('("🛟 پشتیبان‌گیری و نگهداری", "admin_sec_maintenance")', self.source)
         self.assertIn('"maintenance": ("🛟 پشتیبان‌گیری و نگهداری"', self.source)
         self.assertIn('("🛟 ایجاد نسخه پشتیبان", "admin_backup")', self.source)
         self.assertIn('("♻️ بازیابی نسخه پشتیبان", "admin_restore_prompt")', self.source)
+        self.assertIn('if action == "admin_settings_status":', self.source)
+        self.assertIn('قیمت پلن‌های VIP و قیمت خرید تکی سریال‌ها', self.source)
 
     def test_persistent_admin_keyboard_has_no_empty_settings_entry(self):
         node = next(n for n in self.tree.body
@@ -121,7 +122,6 @@ class MainPanelNavigationTests(unittest.TestCase):
         body = ast.get_source_segment(self.source, node)
         self.assertIn('KeyboardButton("📊 گزارش‌ها")', body)
         self.assertNotIn("تنظیمات", body)
-        self.assertNotIn("admin_sec_settings", self.source)
 
     def test_add_episode_selector_keeps_back_admin_and_home_at_bottom(self):
         start = self.source.index('if action == "add_episode":')
@@ -253,9 +253,8 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('callback_data="admin_sec_delivery"', body)
         self.assertIn('callback_data="admin_sec_reports"', body)
         self.assertIn('callback_data="admin_sec_buyer_requests"', body)
-        self.assertNotIn('callback_data="admin_sec_settings"', body)
+        self.assertIn('callback_data="admin_sec_settings"', body)
         self.assertEqual(body.count("InlineKeyboardButton("), 8)
-        self.assertNotIn('admin_sec_settings', body)
         self.assertNotIn("مدیریت مشتریان", body)
         self.assertNotIn("گزارش‌های مدیریتی", body)
 

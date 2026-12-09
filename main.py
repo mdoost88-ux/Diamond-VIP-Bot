@@ -3009,7 +3009,7 @@ async def show_failed_deliveries(update: Update, context: ContextTypes.DEFAULT_T
             f"🔁 تلاش مجدد #{attempt['id']}", callback_data=f"retry_delivery_attempt_{int(attempt['id'])}"
         )])
     await update.callback_query.message.reply_text(
-        "\\n".join(lines),
+        "\n".join(lines),
         reply_markup=TelegramInlineKeyboardMarkup(buttons) if buttons else None
     )
 

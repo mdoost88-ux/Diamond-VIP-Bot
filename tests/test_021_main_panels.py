@@ -305,5 +305,16 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn("INSERT INTO products", body)
 
 
+    def test_bulk_episode_confirmation_rechecks_duplicates_inside_write_lock(self):
+        start = self.source.index('if action == "episode_batch_confirm":')
+        end = self.source.index('    # Navigation history stores only page-level actions', start)
+        body = self.source[start:end]
+        self.assertIn('db.execute("BEGIN IMMEDIATE")', body)
+        self.assertIn("_find_episode_duplicate(", body)
+        self.assertIn("exclude_session_id=state.get(\"session_id\")", body)
+        self.assertIn("برای جلوگیری از ثبت تکراری", body)
+        self.assertIn("db.rollback()", body)
+
+
 if __name__ == "__main__":
     unittest.main()

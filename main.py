@@ -3097,7 +3097,7 @@ async def show_failed_deliveries(update: Update, context: ContextTypes.DEFAULT_T
     ).fetchall()
     if not rows and not attempts:
         await update.callback_query.edit_message_text(
-            "کنترل ارسال\\n\\nدر حال حاضر موردی برای بررسی یا ارسال مجدد وجود ندارد.",
+            "کنترل ارسال\n\nدر حال حاضر موردی برای بررسی یا ارسال مجدد وجود ندارد.",
             reply_markup=TelegramInlineKeyboardMarkup([[
                 InlineKeyboardButton("بازگشت به پنل مدیریت", callback_data="admin")
             ]])

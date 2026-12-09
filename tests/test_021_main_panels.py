@@ -41,7 +41,7 @@ class MainPanelNavigationTests(unittest.TestCase):
 
     def test_admin_panel_remains_owner_only(self):
         node = next(n for n in self.tree.body
-                    if isinstance(n, ast.FunctionDef) and n.name == "callbacks")
+                    if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "callbacks")
         body = ast.get_source_segment(self.source, node)
         self.assertIn('if action == "admin":', body)
         self.assertIn("if not is_admin(uid):", body)

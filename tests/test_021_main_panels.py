@@ -91,7 +91,7 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn("finish_episode_delivery(", delivery)
 
     def test_series_management_does_not_offer_activate_or_deactivate(self):
-        self.assertIn('("🗂 فهرست و مدیریت سریال‌ها", "manage_products")', self.source)
+        self.assertIn('("🗂 مدیریت سریال‌ها", "manage_products")', self.source)
         start = self.source.index('if action == "manage_products":')
         end = self.source.index('if action == "manage_delete":', start)
         listing = self.source[start:end]
@@ -221,6 +221,31 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('InlineKeyboardButton("📺 " + str(r["name"])[:48]', self.source)
         self.assertNotIn('("📺 " if r["active"] else "⏸ ")', self.source)
         self.assertIn('callback_data=f"choose_series_{s[\'id\']}"', self.source)
+
+
+    def test_archive_does_not_display_inactive_content_states(self):
+        start = self.source.index('if action.startswith("archive_open_")')
+        end = self.source.index('if action.startswith("archive_editnumber_")', start)
+        archive = self.source[start:end]
+        self.assertNotIn("وضعیت محتوا:", archive)
+        self.assertNotIn("غیرفعال", archive)
+        self.assertNotIn('ep_status += " | غیرفعال"', archive)
+        self.assertIn('SELECT id,name FROM products WHERE category=\'series\' AND deleted_at IS NULL ORDER BY id DESC', self.source)
+
+    def test_series_add_episode_selector_does_not_filter_active_flag(self):
+        start = self.source.index('if action == "add_episode":')
+        end = self.source.index('if action.startswith("choose_series_"):', start)
+        selector = self.source[start:end]
+        self.assertIn("category='series' AND deleted_at IS NULL", selector)
+        self.assertNotIn("active=1", selector)
+
+    def test_episode_filename_normalization_handles_persian_arabic_variants(self):
+        start = self.source.index("def _normalize_episode_filename(")
+        end = self.source.index("\\n\\ndef _find_episode_duplicate", start)
+        normalizer = self.source[start:end]
+        for token in ('"ي": "ی"', '"ك": "ک"', '"ى": "ی"', "NFKD", "\\u200c"):
+            self.assertIn(token, normalizer)
+        self.assertIn("re.sub(r\"[\\\\W_]+\", \" \", name", normalizer)
 
 
 if __name__ == "__main__":

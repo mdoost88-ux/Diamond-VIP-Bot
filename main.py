@@ -6207,10 +6207,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             inline_rows.append([InlineKeyboardButton("✏️ تغییر نام سریال", callback_data=f"archive_editname_{pid}")])
         if product["category"] == "episode":
             inline_rows.append([InlineKeyboardButton("🔢 اصلاح شماره قسمت", callback_data=f"archive_editnumber_{pid}")])
-        inline_rows.append([InlineKeyboardButton(
-            "⛔ غیرفعال‌سازی" if product["active"] else "✅ فعال‌سازی",
-            callback_data=f"deactivate_{pid}" if product["active"] else f"activate_{pid}"
-        )])
+        # Series and episodes remain available; repair only a broken file instead of disabling content.
         inline_rows.append([InlineKeyboardButton("🗑 حذف کامل محتوا", callback_data=f"delete_{pid}")])
         inline_rows.append([InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin"),
                             InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")])

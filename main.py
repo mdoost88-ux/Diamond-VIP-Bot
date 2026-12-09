@@ -4508,10 +4508,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             # falls back to Home; child pages fall back to their own heading.
             current_page = str(context.user_data.get("current_page") or "")
             admin_parent_routes = (
-                ("admin_sec_series", ("add_episode", "add_series", "add_series_new", "choose_series_", "episode_", "manage_products", "manage_inactive", "manage_delete", "archive_", "seriesprice_", "series_finish_", "series_reopen_", "teaser_")),
+                ("admin_sec_series", ("add_episode", "add_series", "add_series_new", "choose_series_", "episode_", "manage_products", "manage_inactive", "manage_delete", "archive_", "series_finish_", "series_reopen_", "teaser_")),
                 ("admin_sec_finance", ("prices", "product_prices", "vip_edit_", "vip_setprice_", "vip_plan_toggle_", "seriesprice_", "bulkprice_", "pickprice_", "receipt_", "purge_")),
                 ("admin_sec_customers", ("customer_", "customers", "orders", "manage_subscriptions", "manualsub", "vip_migration_review")),
-                ("admin_sec_delivery", ("failed_deliveries", "retry_", "delivery_")),
+                ("admin_sec_delivery", ("failed_deliveries", "retry_")),
                 ("admin_sec_reports", ("reports", "dashboard", "catalog_report")),
                 ("admin_sec_maintenance", ("admin_backup", "admin_restore")),
             )

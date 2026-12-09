@@ -182,8 +182,8 @@ class AdminCorrectionWiringTests(unittest.TestCase):
         self.assertIn("admin_section_page_", self.source)
 
     def test_sales_and_delivery_reports_are_separated(self):
-        self.assertIn('"📨 گزارش تحویل خرید تکی", "delivery_report_purchase"', self.source)
-        self.assertIn('"💎 گزارش تحویل VIP", "delivery_report_vip"', self.source)
+        self.assertIn('"📨 تحویل خرید تکی", "delivery_report_purchase"', self.source)
+        self.assertIn('"💎 تحویل VIP", "delivery_report_vip"', self.source)
         self.assertIn("product_id>0", self.source)
         self.assertIn("product_id<0", self.source)
 

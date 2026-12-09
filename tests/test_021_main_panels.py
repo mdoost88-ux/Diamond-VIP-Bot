@@ -101,9 +101,19 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertNotIn("activate_", listing)
         self.assertIn('if action.startswith(("deactivate_", "activate_")):', self.source)
 
+    def test_settings_menu_is_removed_and_backup_has_its_own_section(self):
+        admin = next(n for n in self.tree.body
+                     if isinstance(n, ast.FunctionDef) and n.name == "admin_keyboard")
+        admin_body = ast.get_source_segment(self.source, admin)
+        self.assertIn('callback_data="admin_sec_maintenance"', admin_body)
+        self.assertNotIn('admin_sec_settings', admin_body)
+        self.assertNotIn('"settings":', self.source)
+        self.assertNotIn('admin_settings_info', self.source)
+        self.assertIn('"maintenance": ("🛟 پشتیبان‌گیری و نگهداری"', self.source)
+        self.assertIn('("🛟 ایجاد نسخه پشتیبان", "admin_backup")', self.source)
+        self.assertIn('("♻️ بازیابی نسخه پشتیبان", "admin_restore_prompt")', self.source)
+
     def test_owner_backup_and_staged_restore_are_wired(self):
-        self.assertIn('("🛟 پشتیبان‌گیری", "admin_backup")', self.source)
-        self.assertIn('("♻️ بازیابی پشتیبان", "admin_restore_prompt")', self.source)
         self.assertIn('if action == "admin_backup":', self.source)
         self.assertIn('db.backup(backup_db)', self.source)
         self.assertIn('PRAGMA integrity_check', self.source)

@@ -66,6 +66,30 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn("has_purchase_access(uid, parent) or has_vip_access(uid, parent)", catalog_body)
         self.assertIn("view_episode_page_", self.source)
 
+    def test_episode_number_menu_has_no_intermediate_view_or_download_buttons(self):
+        catalog = next(n for n in self.tree.body
+                       if isinstance(n, ast.AsyncFunctionDef) and n.name == "show_catalog")
+        body = ast.get_source_segment(self.source, catalog)
+        start = body.index('elif category == "view_episode":')
+        end = body.index('elif category == "series":', start)
+        viewer = body[start:end]
+        self.assertIn("page_size = 40", viewer)
+        self.assertIn('callback_data=f"product_{int(row[\'id\'])}"', viewer)
+        self.assertNotIn('InlineKeyboardButton("مشاهده"', viewer)
+        self.assertNotIn('InlineKeyboardButton("دریافت"', viewer)
+        self.assertIn('callback_data="view_series"', viewer)
+        self.assertNotIn('\\\\nصفحه', viewer)
+
+        callbacks = next(n for n in self.tree.body
+                         if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
+        callback_body = ast.get_source_segment(self.source, callbacks)
+        episode_start = callback_body.index('if p["category"] == "episode":')
+        episode_end = callback_body.index('if action.startswith("buy_"):', episode_start)
+        delivery = callback_body[episode_start:episode_end]
+        self.assertIn("send_stored_media(", delivery)
+        self.assertIn("claim_episode_delivery(", delivery)
+        self.assertIn("finish_episode_delivery(", delivery)
+
     def test_series_management_does_not_offer_activate_or_deactivate(self):
         self.assertIn('("🗂 فهرست و مدیریت سریال‌ها", "manage_products")', self.source)
         start = self.source.index('if action == "manage_products":')

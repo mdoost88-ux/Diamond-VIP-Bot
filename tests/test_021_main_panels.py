@@ -761,5 +761,39 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('len(round_episodes) != int(round_row["expected_count"])', body)
 
 
+    def test_manager_navigation_footer_is_one_bottom_row_on_main_admin_and_archive_pages(self):
+        for name in ("persistent_main_keyboard", "persistent_admin_keyboard", "persistent_back_only_keyboard", "archive_reply_keyboard"):
+            node = next(n for n in self.tree.body
+                        if isinstance(n, ast.FunctionDef) and n.name == name)
+            body = ast.get_source_segment(self.source, node)
+            self.assertIn('KeyboardButton("🏠 منوی اصلی")', body)
+            self.assertIn('KeyboardButton("⚙️ پنل مدیریت")', body)
+            self.assertIn('KeyboardButton("🔙 بازگشت")', body)
+        main = next(n for n in self.tree.body if isinstance(n, ast.FunctionDef) and n.name == "persistent_main_keyboard")
+        main_body = ast.get_source_segment(self.source, main)
+        self.assertIn('footer.append(KeyboardButton("⚙️ پنل مدیریت"))', main_body)
+        admin = next(n for n in self.tree.body if isinstance(n, ast.FunctionDef) and n.name == "persistent_admin_keyboard")
+        admin_body = ast.get_source_segment(self.source, admin)
+        self.assertIn('KeyboardButton("🏠 منوی اصلی"),\n        KeyboardButton("⚙️ پنل مدیریت"),\n        KeyboardButton("🔙 بازگشت")', admin_body)
+
+    def test_panel_inline_menus_do_not_duplicate_bottom_navigation(self):
+        main = next(n for n in self.tree.body if isinstance(n, ast.FunctionDef) and n.name == "main_keyboard")
+        main_body = ast.get_source_segment(self.source, main)
+        self.assertNotIn('callback_data="home"', main_body)
+        self.assertNotIn('callback_data="admin"', main_body)
+        admin = next(n for n in self.tree.body if isinstance(n, ast.FunctionDef) and n.name == "admin_keyboard")
+        admin_body = ast.get_source_segment(self.source, admin)
+        self.assertNotIn('callback_data="home"', admin_body)
+
+    def test_opening_customer_panel_installs_persistent_bottom_navigation(self):
+        callbacks = next(n for n in self.tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
+        body = ast.get_source_segment(self.source, callbacks)
+        start = body.index('if action == "user_panel":')
+        end = body.index('if action == "admin":', start)
+        panel = body[start:end]
+        self.assertIn("persistent_main_keyboard(is_admin(uid))", panel)
+        self.assertIn("reply_text(", panel)
+
+
 if __name__ == "__main__":
     unittest.main()

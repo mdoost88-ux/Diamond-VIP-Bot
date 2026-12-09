@@ -293,6 +293,34 @@ CREATE TABLE IF NOT EXISTS content_delivery_messages (
     deleted_at TEXT,
     delete_error TEXT
 );
+CREATE TABLE IF NOT EXISTS delivery_rounds (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    series_id INTEGER NOT NULL,
+    access_type TEXT NOT NULL CHECK(access_type IN ('purchase','vip')),
+    status TEXT NOT NULL DEFAULT 'sending',
+    expected_count INTEGER NOT NULL,
+    sent_count INTEGER NOT NULL DEFAULT 0,
+    failed_count INTEGER NOT NULL DEFAULT 0,
+    last_customer_message_id INTEGER,
+    admin_report_message_id INTEGER,
+    created_at TEXT NOT NULL,
+    completed_at TEXT,
+    acknowledged_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_delivery_rounds_user_series
+    ON delivery_rounds(user_id,series_id,created_at);
+CREATE TABLE IF NOT EXISTS delivery_round_episodes (
+    round_id INTEGER NOT NULL,
+    episode_id INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    customer_message_id INTEGER,
+    error_text TEXT,
+    PRIMARY KEY(round_id,episode_id),
+    FOREIGN KEY(round_id) REFERENCES delivery_rounds(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_delivery_round_episodes_status
+    ON delivery_round_episodes(round_id,status);
 CREATE TABLE IF NOT EXISTS delivery_acknowledgements (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  user_id INTEGER NOT NULL,
@@ -1487,6 +1515,175 @@ async def send_stored_media(bot, user_id, product, caption=None, reply_markup=No
 
 
 
+def create_delivery_round(user_id, series_id, access_type, episode_ids):
+    """Persist one customer-visible delivery round before sending its first file."""
+    ids = [int(value) for value in episode_ids]
+    if not ids:
+        raise ValueError("delivery round requires at least one episode")
+    cur = db.execute(
+        """INSERT INTO delivery_rounds
+           (user_id,series_id,access_type,status,expected_count,created_at)
+           VALUES(?,?,?,'sending',?,?)""",
+        (int(user_id), int(series_id), str(access_type), len(ids), stamp())
+    )
+    round_id = int(cur.lastrowid)
+    db.executemany(
+        "INSERT INTO delivery_round_episodes(round_id,episode_id,status) VALUES(?,?,'pending')",
+        [(round_id, episode_id) for episode_id in ids]
+    )
+    db.commit()
+    return round_id
+
+
+def set_delivery_round_episode(round_id, episode_id, status, message_id=None, error=None):
+    db.execute(
+        """UPDATE delivery_round_episodes
+           SET status=?,customer_message_id=COALESCE(?,customer_message_id),error_text=?
+           WHERE round_id=? AND episode_id=?""",
+        (str(status), int(message_id) if message_id else None,
+         str(error)[:500] if error else None, int(round_id), int(episode_id))
+    )
+    counts = db.execute(
+        """SELECT COUNT(*) AS total,
+                  SUM(CASE WHEN status='sent' THEN 1 ELSE 0 END) AS sent,
+                  SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed
+           FROM delivery_round_episodes WHERE round_id=?""", (int(round_id),)
+    ).fetchone()
+    db.execute(
+        """UPDATE delivery_rounds SET sent_count=?,failed_count=?
+           WHERE id=?""",
+        (int(counts["sent"] or 0), int(counts["failed"] or 0), int(round_id))
+    )
+    db.commit()
+
+
+async def finalize_delivery_round(bot, round_id):
+    """Expose one acknowledgement on the final media message and create one editable admin report."""
+    round_row = db.execute("SELECT * FROM delivery_rounds WHERE id=?", (int(round_id),)).fetchone()
+    if not round_row or round_row["status"] == "acknowledged":
+        return False
+    episodes = db.execute(
+        """SELECT r.episode_id,r.status,r.customer_message_id,p.name,p.file_name
+           FROM delivery_round_episodes r JOIN products p ON p.id=r.episode_id
+           WHERE r.round_id=? ORDER BY p.episode_number,p.id""", (int(round_id),)
+    ).fetchall()
+    if (len(episodes) != int(round_row["expected_count"]) or
+            any(row["status"] != "sent" or not row["customer_message_id"] for row in episodes)):
+        db.execute("UPDATE delivery_rounds SET status='incomplete' WHERE id=?", (int(round_id),))
+        db.commit()
+        return False
+    last_message_id = int(episodes[-1]["customer_message_id"])
+    try:
+        await bot.edit_message_reply_markup(
+            chat_id=int(round_row["user_id"]), message_id=last_message_id,
+            reply_markup=TelegramInlineKeyboardMarkup([[
+                InlineKeyboardButton("✅ همه فایل‌ها را دریافت کردم",
+                                     callback_data=f"delivery_round_ack_{int(round_id)}")
+            ]])
+        )
+    except Exception:
+        log.exception("Could not attach final acknowledgement button round=%s", round_id)
+        db.execute("UPDATE delivery_rounds SET status='incomplete' WHERE id=?", (int(round_id),))
+        db.commit()
+        return False
+
+    db.execute(
+        """UPDATE delivery_rounds SET status='awaiting_ack',last_customer_message_id=?,
+           completed_at=? WHERE id=?""",
+        (last_message_id, stamp(), int(round_id))
+    )
+    db.commit()
+    try:
+        chat = await bot.get_chat(int(round_row["user_id"]))
+        first = str(getattr(chat, "first_name", "") or "").strip()
+        last = str(getattr(chat, "last_name", "") or "").strip()
+        display_name = " ".join(part for part in (first, last) if part) or "ثبت‌نشده"
+        username = getattr(chat, "username", None)
+        episode_names = "، ".join(
+            f"{index + 1}. {str(row['name'] or 'بدون نام')}"
+            for index, row in enumerate(episodes)
+        )
+        report = (
+            "📦 گزارش نوبت تحویل Diamond VIP\n"
+            f"نوع خرید: {'خرید تکی سریال' if round_row['access_type']=='purchase' else 'اشتراک VIP'}\n"
+            f"نام خریدار: {display_name}\n"
+            f"شناسه تلگرام: {int(round_row['user_id'])}\n"
+            f"آدرس تلگرام: @{username if username else 'ندارد'}\n"
+            f"شناسه نوبت: {int(round_id)}\n"
+            f"شناسه سریال: {int(round_row['series_id'])}\n"
+            f"کل قسمت‌ها: {len(episodes)} | ارسال موفق: {len(episodes)}\n"
+            "نام قسمت‌ها: " + episode_names + "\n"
+            "وضعیت دریافت خریدار: منتظر تأیید دریافت"
+        )
+        admin_message = await bot.send_message(chat_id=ADMIN_ID, text=report)
+        db.execute(
+            "UPDATE delivery_rounds SET admin_report_message_id=? WHERE id=?",
+            (int(admin_message.message_id), int(round_id))
+        )
+        db.commit()
+    except Exception:
+        log.exception("Could not create admin delivery report round=%s", round_id)
+    return True
+
+
+async def acknowledge_delivery_round(query, user_id, round_id):
+    """Validate the exact final media message, then edit customer and admin messages once."""
+    row = db.execute("SELECT * FROM delivery_rounds WHERE id=?", (int(round_id),)).fetchone()
+    if not row or int(row["user_id"]) != int(user_id):
+        await query.answer("این تأیید متعلق به حساب شما نیست.", show_alert=True)
+        return
+    if int(getattr(query.message, "message_id", 0) or 0) != int(row["last_customer_message_id"] or 0):
+        await query.answer("این دکمه به پیام نهایی این نوبت تعلق ندارد.", show_alert=True)
+        return
+    if row["status"] == "acknowledged":
+        await query.answer("دریافت این نوبت قبلاً تأیید شده است.")
+        return
+    if row["status"] != "awaiting_ack":
+        await query.answer("هنوز همه قسمت‌های این نوبت با موفقیت ارسال نشده‌اند.", show_alert=True)
+        return
+    incomplete = db.execute(
+        "SELECT COUNT(*) FROM delivery_round_episodes WHERE round_id=? AND status!='sent'",
+        (int(round_id),)
+    ).fetchone()[0]
+    if int(incomplete or 0):
+        await query.answer("ارسال همه قسمت‌ها کامل نشده است.", show_alert=True)
+        return
+    db.execute(
+        "UPDATE delivery_rounds SET status='acknowledged',acknowledged_at=? WHERE id=? AND status='awaiting_ack'",
+        (stamp(), int(round_id))
+    )
+    db.commit()
+    try:
+        old_caption = str(getattr(query.message, "caption", "") or "")
+        if "دریافت کامل شما تأیید شد" not in old_caption:
+            await query.message.edit_caption(
+                caption=(old_caption + "\n\n✅ دریافت کامل شما تأیید شد.").strip(),
+                reply_markup=None
+            )
+        else:
+            await query.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        try:
+            await query.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            log.exception("Could not edit customer final delivery message round=%s", round_id)
+    if row["admin_report_message_id"]:
+        try:
+            await query.get_bot().edit_message_text(
+                chat_id=ADMIN_ID, message_id=int(row["admin_report_message_id"]),
+                text=(
+                    "📦 گزارش نوبت تحویل Diamond VIP\n"
+                    f"شناسه نوبت: {int(round_id)}\n"
+                    f"شناسه تلگرام خریدار: {int(user_id)}\n"
+                    "وضعیت دریافت خریدار: ✅ دریافت کامل تأیید شد"
+                )
+            )
+        except Exception:
+            log.exception("Could not update admin delivery report round=%s", round_id)
+    await query.answer("تأیید دریافت کامل ثبت شد.")
+    return
+
+
 def log_delivery_message(user_id, product_id, message):
     if not message or not getattr(message, "message_id", None):
         return
@@ -2451,63 +2648,113 @@ async def deliver_purchased_product(bot, user_id, product, event_type="initial")
     )
 
 
-async def deliver_series_batch(update, context, series_id, start_index=0):
-    """Send a purchased/VIP series in small resumable batches, rechecking access each time."""
-    uid = update.effective_user.id
-    series = db.execute("SELECT * FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL", (series_id,)).fetchone()
+async def deliver_series_batch(update, context, series_id, start_index=0, round_id=None):
+    """Deliver a series as one durable round, even when the user must continue in batches."""
+    uid = int(update.effective_user.id)
+    query = update.callback_query
+    series = db.execute(
+        "SELECT * FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
+        (int(series_id),)
+    ).fetchone()
     if not series:
-        await update.callback_query.message.reply_text("این سریال دیگر در دسترس نیست.")
+        await query.answer("این سریال دیگر در دسترس نیست.", show_alert=True)
         return
     purchased = has_purchase_access(uid, series)
     vip = has_vip_access(uid, series)
     if not (purchased or vip):
-        await update.callback_query.message.reply_text("دسترسی معتبر برای دریافت این سریال ندارید.")
+        await query.answer("دسترسی معتبر برای دریافت این سریال ندارید.", show_alert=True)
         return
-    episodes = db.execute("SELECT * FROM products WHERE parent_id=? AND category='episode' AND active=1 AND deleted_at IS NULL AND file_id IS NOT NULL", (series_id,)).fetchall()
+    access_type = "purchase" if purchased else "vip"
+    episodes = db.execute(
+        """SELECT * FROM products WHERE parent_id=? AND category='episode'
+           AND active=1 AND deleted_at IS NULL AND file_id IS NOT NULL""",
+        (int(series_id),)
+    ).fetchall()
     episodes = sorted(episodes, key=_episode_sort_key)
     if not episodes:
-        await update.callback_query.message.reply_text("هنوز قسمتی برای دریافت وجود ندارد.")
+        await query.answer("هنوز قسمتی برای دریافت وجود ندارد.", show_alert=True)
         return
     start_index = max(0, int(start_index))
-    batch_size = 8
-    end_index = min(len(episodes), start_index + batch_size)
-    sent_count = 0
-    for episode in episodes[start_index:end_index]:
-        # Revalidate before every individual file; already-earned series access survives expiry.
-        if not has_purchase_access(uid, series) and not has_vip_access(uid, series):
-            await update.callback_query.message.reply_text("اعتبار دسترسی شما پایان یافته است؛ ارسال متوقف شد.")
+    if round_id is None:
+        round_id = create_delivery_round(uid, int(series_id), access_type,
+                                         [int(ep["id"]) for ep in episodes])
+    else:
+        round_row = db.execute(
+            "SELECT * FROM delivery_rounds WHERE id=? AND user_id=? AND series_id=?",
+            (int(round_id), uid, int(series_id))
+        ).fetchone()
+        if not round_row or round_row["access_type"] != access_type or round_row["status"] == "acknowledged":
+            await query.answer("نوبت تحویل معتبر نیست.", show_alert=True)
             return
+    round_id = int(round_id)
+    end_index = min(len(episodes), start_index + 8)
+    sent_count = 0
+    last_message_id = None
+    for index in range(start_index, end_index):
+        episode = episodes[index]
+        round_episode = db.execute(
+            "SELECT * FROM delivery_round_episodes WHERE round_id=? AND episode_id=?",
+            (round_id, int(episode["id"]))
+        ).fetchone()
+        if not round_episode:
+            await query.answer("فهرست قسمت‌های این نوبت تغییر کرده است؛ ارسال را از نو آغاز کنید.", show_alert=True)
+            return
+        if round_episode["status"] == "sent" and round_episode["customer_message_id"]:
+            last_message_id = int(round_episode["customer_message_id"])
+            continue
         try:
-            sent = await send_stored_media(context.bot, uid, episode,
-                f"{series['name']} - قسمت {_episode_display_number(episode):02d} - {episode['name']}",
-                reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton(
-                    "✅ دریافت کردم", callback_data=f"delivery_ack_{int(episode['id'])}"
-                )]]))
-            log_delivery_message(uid, episode['id'], sent)
-            access = "purchase" if has_purchase_access(uid, series) else "vip"
-            record_delivery_attempt(uid, episode, access, "series_batch_download", "sent", message=sent)
-            if access == "vip":
-                record_vip_series_start(uid, series_id, episode['id'])
-            log_content_delivery(uid, episode['id'], access, "series_batch_download")
+            sent = await send_stored_media(
+                context.bot, uid, episode,
+                f"{series['name']} - قسمت {_episode_display_number(episode):02d} - {episode['name']}"
+            )
+            log_delivery_message(uid, episode["id"], sent)
+            record_delivery_attempt(uid, episode, access_type, "series_batch_download", "sent", message=sent)
+            if access_type == "vip":
+                record_vip_series_start(uid, int(series_id), episode["id"])
+            log_content_delivery(uid, episode["id"], access_type, "series_batch_download")
+            set_delivery_round_episode(round_id, int(episode["id"]), "sent", sent.message_id)
+            last_message_id = int(sent.message_id)
             sent_count += 1
         except Exception as delivery_error:
-            access = "purchase" if has_purchase_access(uid, series) else "vip"
-            record_delivery_attempt(uid, episode, access, "series_batch_download", "failed", error=delivery_error)
-            log.exception("Series batch delivery failed user=%s episode=%s", uid, episode['id'])
-            await update.callback_query.message.reply_text(
-                f"ارسال در قسمت {_episode_display_number(episode)} متوقف شد. برای ادامه، دوباره دریافت همه را بزنید.")
+            set_delivery_round_episode(round_id, int(episode["id"]), "failed", error=delivery_error)
+            record_delivery_attempt(uid, episode, access_type, "series_batch_download", "failed", error=delivery_error)
+            log.exception("Series batch delivery failed user=%s episode=%s", uid, episode["id"])
+            db.execute("UPDATE delivery_rounds SET status='incomplete' WHERE id=?", (round_id,))
+            db.commit()
+            await query.edit_message_text(
+                f"⚠️ ارسال در قسمت {_episode_display_number(episode)} متوقف شد. "
+                "قسمت‌های ارسال‌نشده را می‌توانید از همین نوبت دوباره دریافت کنید.",
+                reply_markup=TelegramInlineKeyboardMarkup([[
+                    InlineKeyboardButton("🔄 تلاش دوباره برای ادامه",
+                                         callback_data=f"download_all_{int(series_id)}_{index}_{round_id}")
+                ]])
+            )
             return
         await asyncio.sleep(0.35)
     if end_index < len(episodes):
-        await update.callback_query.message.reply_text(
-            f"✅ {sent_count} قسمت ارسال شد. برای دریافت بخش بعدی، ادامه را بزنید.",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
-                f"▶️ ادامه دریافت ({end_index + 1} تا {len(episodes)})",
-                callback_data=f"download_all_{series_id}_{end_index}")]])
+        await query.edit_message_text(
+            f"✅ {sent_count} قسمت در این مرحله ارسال شد. برای ادامهٔ همین نوبت، دکمه را بزنید.\n"
+            f"پیشرفت: {end_index} از {len(episodes)}",
+            reply_markup=TelegramInlineKeyboardMarkup([[
+                InlineKeyboardButton(
+                    f"▶️ ادامه دریافت ({end_index + 1} تا {len(episodes)})",
+                    callback_data=f"download_all_{int(series_id)}_{end_index}_{round_id}"
+                )
+            ]])
+        )
+        return
+    finalized = await finalize_delivery_round(context.bot, round_id)
+    if finalized:
+        await query.edit_message_text(
+            f"✅ ارسال همه {len(episodes)} قسمت سریال «{series['name']}» کامل شد.\n"
+            "برای ثبت دریافت کامل، دکمهٔ زیر آخرین فایل را بزنید."
         )
     else:
-        await update.callback_query.message.reply_text(
-            f"✅ دریافت همه قسمت‌های منتشرشده سریال «{series['name']}» کامل شد. ({len(episodes)} قسمت)")
+        await query.edit_message_text(
+            "⚠️ ارسال این نوبت هنوز کامل یا قابل تأیید نیست. لطفاً وضعیت ارسال را بررسی کنید."
+        )
+
+
 
 
 def queue_vip_series_entry(user_id, series_id):
@@ -4981,32 +5228,20 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 pass
         return
 
+    if action.startswith("delivery_round_ack_"):
+        try:
+            round_id = int(action.rsplit("_", 1)[1])
+        except (ValueError, IndexError):
+            await q.answer("شناسه نوبت نامعتبر است.", show_alert=True)
+            return
+        await acknowledge_delivery_round(q, uid, round_id)
+        return
+
     if action.startswith("delivery_ack_"):
-        try:
-            episode_id = int(action.rsplit("_", 1)[1])
-            message_id = int(q.message.message_id)
-        except (ValueError, AttributeError, IndexError):
-            await q.message.reply_text("درخواست تأیید دریافت نامعتبر است.")
-            return
-        sent_row = db.execute(
-            "SELECT 1 FROM content_delivery_messages WHERE user_id=? AND product_id=? "
-            "AND message_id=? AND deleted_at IS NULL LIMIT 1",
-            (int(uid), episode_id, message_id)
-        ).fetchone()
-        if not sent_row:
-            await q.message.reply_text("این پیام تحویل برای حساب شما ثبت نشده است.")
-            return
-        record_delivery_acknowledgement(uid, episode_id, message_id)
-        try:
-            await q.message.edit_caption(
-                caption=(q.message.caption or "") + "\n\n✅ دریافت شما ثبت شد.",
-                reply_markup=None
-            )
-        except Exception:
-            try:
-                await raw_q.edit_message_reply_markup(reply_markup=None)
-            except Exception:
-                pass
+        await q.answer(
+            "این دکمه قدیمی است. برای تأیید دریافت کامل از دکمهٔ زیر آخرین فایل استفاده کنید.",
+            show_alert=True
+        )
         return
 
     if action.startswith("retry_unknown_episode_"):
@@ -5117,10 +5352,11 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             parts = action.split("_")
             series_id = int(parts[2])
             start_index = int(parts[3]) if len(parts) > 3 else 0
+            round_id = int(parts[4]) if len(parts) > 4 else None
         except (ValueError, IndexError):
-            await q.message.reply_text("درخواست دریافت نامعتبر است.")
+            await q.answer("درخواست دریافت نامعتبر است.", show_alert=True)
             return
-        await deliver_series_batch(update, context, series_id, start_index)
+        await deliver_series_batch(update, context, series_id, start_index, round_id)
         return
 
     if action.startswith("resend_purchase_"):

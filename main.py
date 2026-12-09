@@ -4517,6 +4517,14 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "archive_series", "manage_products", "manage_inactive", "manage_delete",
                 "series_upload_review", "series_status_review",
             )
+        elif current_page.startswith("delete_"):
+            back_anchor_prefixes = ("manage_delete",)
+        elif current_page.startswith(("activate_", "deactivate_")):
+            back_anchor_prefixes = ("manage_products", "manage_inactive")
+        elif current_page.startswith("retry_delivery_attempt_"):
+            back_anchor_prefixes = ("failed_deliveries",)
+        elif current_page.startswith("receipt_delete_"):
+            back_anchor_prefixes = ("receipt_archive",)
         elif current_page.startswith(("vip_edit_", "vip_setprice_", "vip_plan_toggle_")):
             back_anchor_prefixes = ("prices",)
         elif current_page.startswith("vip_toggle_"):

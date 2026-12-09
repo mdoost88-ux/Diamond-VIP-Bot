@@ -4486,12 +4486,22 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "series_status_review", "teaser_series", "episode_renumber_menu", "add_series_new",
         "archive_search_results",
         "catalog_report", "reports", "delivery_report_purchase", "delivery_report_vip", "customers", "customer_lookup", "orders", "receipt_archive", "dashboard",
-        "prices", "product_prices", "failed_deliveries", "add_series",
+        "prices", "product_prices", "failed_deliveries", "add_series", "admin_restore_prompt",
         "add_episode", "manualsub", "finish_price_selection",
         "receipt_filter_customer", "receipt_filter_dates", "receipt_filter_amount", "receipt_filter_status",
     }
     is_back = action == "back"
     if is_back:
+        current_before_back = context.user_data.get("current_page")
+        if current_before_back == "admin_restore_prompt":
+            context.user_data.pop("awaiting_db_restore_upload", None)
+            staged_restore = context.user_data.pop("pending_db_restore_path", None)
+            if staged_restore:
+                try:
+                    if os.path.isfile(staged_restore):
+                        os.remove(staged_restore)
+                except OSError:
+                    log.warning("Could not remove cancelled database restore staging file")
         history_stack = context.user_data.setdefault("nav_history", [])
         if history_stack:
             action = history_stack.pop()
@@ -4823,7 +4833,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "پس از بررسی سلامت فایل، پیش از جایگزینی پایگاه داده تأیید نهایی از شما گرفته می‌شود. "
             "این کار اطلاعات فعلی را با اطلاعات نسخه پشتیبان جایگزین می‌کند.",
             reply_markup=TelegramInlineKeyboardMarkup([
-                [InlineKeyboardButton("لغو", callback_data="admin")],
+                [InlineKeyboardButton("🔙 بازگشت", callback_data="back")],
             ])
         )
         return

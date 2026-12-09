@@ -162,15 +162,14 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('KeyboardButton("📊 گزارش‌ها")', body)
         self.assertNotIn("تنظیمات", body)
 
-    def test_add_episode_selector_keeps_back_admin_and_home_at_bottom(self):
+    def test_add_episode_selector_uses_shared_bottom_navigation(self):
         start = self.source.index('if action == "add_episode":')
         end = self.source.index('if action.startswith("choose_series_"):', start)
         body = self.source[start:end]
-        for label, callback in (("🔙 بازگشت", "back"),
-                                ("⚙️ پنل مدیریت", "admin"),
-                                ("🏠 منوی اصلی", "home")):
-            self.assertIn(f'InlineKeyboardButton("{label}", callback_data="{callback}")', body)
-        self.assertIn('navigation=False', body)
+        for label in ("🔙 بازگشت", "⚙️ پنل مدیریت", "🏠 منوی اصلی"):
+            self.assertNotIn(f'InlineKeyboardButton("{label}"', body)
+        self.assertIn("InlineKeyboardMarkup(buttons)", body)
+        self.assertNotIn("navigation=False", body)
 
     def test_admin_pages_keep_back_admin_and_home_controls_at_bottom(self):
         persistent = next(n for n in self.tree.body
@@ -794,6 +793,22 @@ class MainPanelNavigationTests(unittest.TestCase):
         panel = body[start:end]
         self.assertIn("persistent_main_keyboard(is_admin(uid))", panel)
         self.assertIn("reply_text(", panel)
+
+
+    def test_shared_markup_footer_is_a_single_row_and_admin_only_for_owner(self):
+        node = next(n for n in self.tree.body
+                    if isinstance(n, ast.FunctionDef) and n.name == "InlineKeyboardMarkup")
+        body = ast.get_source_segment(self.source, node)
+        self.assertIn('footer = [KeyboardButton("🏠 منوی اصلی")]', body)
+        self.assertIn('_BOTTOM_NAV_ADMIN.get()', body)
+        self.assertIn('footer.append(KeyboardButton("⚙️ پنل مدیریت"))', body)
+        self.assertIn('footer.append(KeyboardButton("🔙 بازگشت"))', body)
+        self.assertIn('keyboard_rows.append(footer)', body)
+        self.assertIn('shared_labels = {"🔙 بازگشت", "🏠 منوی اصلی", "⚙️ پنل مدیریت", "🔙 پنل مدیریت"}', self.source)
+
+    def test_bottom_navigation_context_is_set_for_callbacks_and_text_keyboard(self):
+        self.assertIn('_BOTTOM_NAV_ADMIN.set(is_admin(update.effective_user.id))', self.source)
+        self.assertIn('_BOTTOM_NAV_ADMIN = ContextVar("diamond_bottom_nav_admin", default=False)', self.source)
 
 
 if __name__ == "__main__":

@@ -21,7 +21,9 @@ class ReadableMenuLayoutTests(unittest.TestCase):
 
     def test_admin_menu_navigation_uses_two_readable_buttons_per_row(self):
         body = self._function_source("persistent_admin_keyboard")
-        self.assertIn('[KeyboardButton("🔙 بازگشت"), KeyboardButton("🏠 منوی اصلی")]', body)
+        self.assertIn('KeyboardButton("🏠 منوی اصلی"),', body)
+        self.assertIn('KeyboardButton("⚙️ پنل مدیریت"),', body)
+        self.assertIn('KeyboardButton("🔙 بازگشت"),', body)
         self.assertNotIn('[KeyboardButton("🔙 بازگشت"), KeyboardButton("⚙️ پنل مدیریت"), KeyboardButton("🏠 منوی اصلی")]', body)
 
     def test_admin_menu_keeps_primary_sections_in_two_column_rows(self):

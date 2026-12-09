@@ -4512,8 +4512,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             current_page = str(context.user_data.get("current_page") or "")
             admin_parent_routes = (
                 ("admin_sec_series", ("add_episode", "add_series", "add_series_new", "choose_series_", "episode_", "manage_products", "manage_inactive", "manage_delete", "archive_", "series_", "series_upload_review", "series_status_review", "teaser_")),
-                ("admin_sec_finance", ("prices", "product_prices", "vip_edit_", "vip_setprice_", "vip_plan_toggle_", "seriesprice_", "bulkprice_", "pickprice_", "receipt_", "purge_")),
-                ("admin_sec_customers", ("customer_", "customers", "orders", "manage_subscriptions", "manualsub", "vip_migration_review")),
+                ("admin_sec_finance", ("prices", "product_prices", "vip_edit_", "vip_setprice_", "vip_plan_toggle_", "seriesprice_", "bulkprice_", "pickprice_", "receipt_")),
+                ("admin_sec_customers", ("customer_", "customers", "orders", "manage_subscriptions", "manualsub", "vip_migration_review", "purge_")),
                 ("admin_sec_delivery", ("failed_deliveries", "retry_")),
                 ("admin_sec_reports", ("reports", "dashboard", "catalog_report", "delivery_report_")),
                 ("admin_sec_maintenance", ("admin_backup", "admin_restore")),

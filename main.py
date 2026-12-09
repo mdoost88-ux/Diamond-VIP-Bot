@@ -4149,7 +4149,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "episode_renumber_series_", "episode_renumber_pick_", "teaser_build_", "choose_series_",
         "episode_page_", "orders_page_", "receipt_page_",
         "seriesprice_", "pickprice_", "bulkprice_",
-        "episode_batch_count_", "episode_batch_resume_", "customer_history_",
+        "episode_batch_count_", "episode_batch_resume_", "customer_history_", "admin_section_page_",
     )
     nav_actions = {
         "home", "series", "movies", "vip", "my_subscription",
@@ -4326,10 +4326,19 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                                   reply_markup=admin_keyboard())
         return
 
-    if action.startswith("admin_sec_"):
+    if action.startswith("admin_sec_") or action.startswith("admin_section_page_"):
         if not is_admin(uid):
             return
-        section = action[len("admin_sec_"):]
+        if action.startswith("admin_section_page_"):
+            parts = action.split("_")
+            section = parts[3]
+            try:
+                section_page = max(0, int(parts[4]))
+            except (IndexError, ValueError):
+                section_page = 0
+        else:
+            section = action[len("admin_sec_"):]
+            section_page = 0
         if section == "buyers":
             section = "customers"  # compatibility with old keyboards
         sections = {
@@ -4375,13 +4384,25 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.answer("بخش نامعتبر است.", show_alert=True)
             return
         title, entries = sections[section]
-        rows = [[InlineKeyboardButton(label, callback_data=dest)] for label, dest in entries if admin_can_callback(uid, dest)]
-        if section == "settings":
-            rows.append([InlineKeyboardButton("ℹ️ وضعیت تنظیمات", callback_data="admin_settings_info")])
+        allowed_entries = [(label, dest) for label, dest in entries if admin_can_callback(uid, dest)]
+        page_size = 2
+        total_pages = max(1, (len(allowed_entries) + page_size - 1) // page_size)
+        section_page = min(section_page, total_pages - 1)
+        visible_entries = allowed_entries[section_page * page_size:(section_page + 1) * page_size]
+        rows = [[InlineKeyboardButton(label, callback_data=dest)] for label, dest in visible_entries]
+        page_nav = []
+        if section_page > 0:
+            page_nav.append(InlineKeyboardButton("⬅️ صفحه قبل", callback_data=f"admin_section_page_{section}_{section_page-1}"))
+        if section_page + 1 < total_pages:
+            page_nav.append(InlineKeyboardButton("صفحه بعد ➡️", callback_data=f"admin_section_page_{section}_{section_page+1}"))
+        if page_nav:
+            rows.append(page_nav)
         rows.append([InlineKeyboardButton("🔙 بازگشت به پنل مدیریت", callback_data="admin")])
         rows.append([InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")])
-        await q.edit_message_text(f"💎 Diamond VIP\n{title}\n\nبخش موردنظر را انتخاب کنید:",
-                                  reply_markup=InlineKeyboardMarkup(rows))
+        await q.edit_message_text(
+            f"💎 Diamond VIP\\n{title}\\nصفحه {section_page+1} از {total_pages}\\n\\nحداکثر دو گزینه عملیاتی در هر صفحه:",
+            reply_markup=InlineKeyboardMarkup(rows)
+        )
         return
 
     if action.startswith(("admin_role_", "admin_roles_info")):

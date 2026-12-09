@@ -26,7 +26,7 @@ class MainPanelNavigationTests(unittest.TestCase):
     def test_user_panel_is_a_separate_callback_destination(self):
         self.assertIn('"👤 پنل اصلی کاربران": "user_panel"', self.source)
         self.assertIn('if action == "user_panel":', self.source)
-        self.assertIn("reply_markup=main_keyboard(False)", self.source)
+        self.assertIn("reply_markup=main_keyboard(is_admin(uid))", self.source)
 
     def test_customer_panel_keeps_single_purchase_and_vip_separate(self):
         node = next(n for n in self.tree.body
@@ -38,7 +38,8 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('callback_data="history"', body)
         self.assertIn("خرید تکی سریال", body)
         self.assertIn("خرید اشتراک VIP", body)
-        self.assertNotIn("پنل مدیریت", body)
+        customer_branch = body.split("else:", 1)[1]
+        self.assertNotIn("پنل مدیریت", customer_branch)
 
     def test_persistent_customer_navigation_matches_customer_panel(self):
         node = next(n for n in self.tree.body
@@ -251,8 +252,9 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('callback_data="admin_sec_series"', body)
         self.assertIn('callback_data="admin_sec_delivery"', body)
         self.assertIn('callback_data="admin_sec_reports"', body)
+        self.assertIn('callback_data="admin_sec_buyer_requests"', body)
         self.assertNotIn('callback_data="admin_sec_settings"', body)
-        self.assertEqual(body.count("InlineKeyboardButton("), 7)
+        self.assertEqual(body.count("InlineKeyboardButton("), 8)
         self.assertNotIn('admin_sec_settings', body)
         self.assertNotIn("مدیریت مشتریان", body)
         self.assertNotIn("گزارش‌های مدیریتی", body)

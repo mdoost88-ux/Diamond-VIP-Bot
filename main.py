@@ -11,12 +11,25 @@ import unicodedata
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 
-from telegram import (Update, Bot, InputFile, InlineKeyboardButton, InlineKeyboardMarkup as TelegramInlineKeyboardMarkup,
+from telegram import (Update, Bot, InputFile, InlineKeyboardButton, InlineKeyboardMarkup as _TelegramInlineKeyboardMarkup,
                       ReplyKeyboardMarkup, KeyboardButton)
 from telegram.ext import (
     Application, CommandHandler, CallbackQueryHandler,
     MessageHandler, ContextTypes, filters
 )
+
+# Strip generic navigation shortcuts from message-attached inline keyboards.
+# These controls are provided only by the persistent bottom reply keyboard.
+_SHARED_BOTTOM_NAV_LABELS = {"🔙 بازگشت", "🏠 منوی اصلی", "⚙️ پنل مدیریت", "🔙 پنل مدیریت"}
+
+def TelegramInlineKeyboardMarkup(rows, *args, **kwargs):
+    cleaned_rows = []
+    for row in rows:
+        cleaned = [button for button in row
+                   if str(getattr(button, "text", button)).strip() not in _SHARED_BOTTOM_NAV_LABELS]
+        if cleaned:
+            cleaned_rows.append(cleaned)
+    return _TelegramInlineKeyboardMarkup(cleaned_rows, *args, **kwargs)
 
 # All navigation/action keyboards are rendered as persistent reply keyboards at the bottom.
 # URL-only buttons (e.g. a private content access link) remain inline because Telegram

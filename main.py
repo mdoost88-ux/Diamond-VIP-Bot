@@ -1393,7 +1393,7 @@ async def show_catalog(query, category, parent_id=None, page=0):
                 ])
             )
             return
-        page_size = 40
+        page_size = 48
         all_rows = db.execute(
             "SELECT * FROM products WHERE category='episode' AND parent_id=? "
             "AND active=1 AND deleted_at IS NULL AND file_id IS NOT NULL",
@@ -1450,7 +1450,7 @@ async def show_catalog(query, category, parent_id=None, page=0):
             return
         # A compact 4-column grid avoids Telegram's per-row button limit and
         # paginates large catalogs without dropping episode numbers.
-        page_size = 32
+        page_size = 48
         total_row = db.execute(
             "SELECT COUNT(*) AS n FROM products WHERE category='episode' AND parent_id=? "
             "AND active=1 AND deleted_at IS NULL AND file_id IS NOT NULL",
@@ -2612,7 +2612,7 @@ async def show_vip_series_choices(bot, user_id, message=None, notice=None, user_
     if user_data is not None:
         user_data.pop("_vip_series_staging", None)
 
-    page_size = 8
+    page_size = 12
     total_pages = max(1, (len(rows) + page_size - 1) // page_size)
     page = max(0, min(int(page or 0), total_pages - 1))
     start = page * page_size
@@ -2632,13 +2632,14 @@ async def show_vip_series_choices(bot, user_id, message=None, notice=None, user_
         callback = f"vip_toggle_{sid}"
         buttons.append([InlineKeyboardButton(f"{mark} {row['name'][:38]}{suffix}", callback_data=callback)])
 
-    nav = []
-    if page > 0:
-        nav.append(InlineKeyboardButton("⬅️ صفحه قبل", callback_data=f"vip_page_{page-1}"))
-    nav.append(InlineKeyboardButton(f"صفحه {page+1}/{total_pages}", callback_data="vip_catalog"))
-    if page + 1 < total_pages:
-        nav.append(InlineKeyboardButton("صفحه بعد ➡️", callback_data=f"vip_page_{page+1}"))
-    buttons.append(nav)
+    if total_pages > 1:
+        nav = []
+        if page > 0:
+            nav.append(InlineKeyboardButton("⬅️ صفحه قبل", callback_data=f"vip_page_{page-1}"))
+        if page + 1 < total_pages:
+            nav.append(InlineKeyboardButton("صفحه بعد ➡️", callback_data=f"vip_page_{page+1}"))
+        if nav:
+            buttons.append(nav)
     buttons.append([InlineKeyboardButton("🔄 به‌روزرسانی فهرست", callback_data=f"vip_page_{page}")])
 
     text = (
@@ -5308,7 +5309,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context.user_data["current_page"] = f"admin_sec_{section}"
         title, entries = sections[section]
         allowed_entries = [(label, dest) for label, dest in entries if admin_can_callback(uid, dest)]
-        page_size = 4
+        page_size = 8
         total_pages = max(1, (len(allowed_entries) + page_size - 1) // page_size)
         section_page = min(section_page, total_pages - 1)
         visible_entries = allowed_entries[section_page * page_size:(section_page + 1) * page_size]
@@ -6441,7 +6442,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except ValueError:
             page = 0
         page = max(0, page)
-        page_size = 20
+        page_size = 30
         total = db.execute("SELECT COUNT(*) FROM products WHERE category='series' AND deleted_at IS NULL").fetchone()[0]
         rows = db.execute(
             "SELECT id,name,price,active,file_id FROM products WHERE category='series' AND deleted_at IS NULL ORDER BY id DESC LIMIT ? OFFSET ?",

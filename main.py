@@ -4234,24 +4234,78 @@ async def _finish_episode_batch_job(context: ContextTypes.DEFAULT_TYPE, user_id=
             await context.bot.send_message(chat_id, text_value, reply_markup=markup)
 
 
+def _load_episode_batch_collecting(session_id=None):
+    """Restore a collecting upload queue from SQLite, independent of user_data."""
+    try:
+        if session_id is None:
+            session = db.execute(
+                "SELECT s.*,p.name AS parent_name FROM episode_batch_sessions s "
+                "JOIN products p ON p.id=s.parent_id "
+                "WHERE s.status='collecting' AND p.category='series' "
+                "AND p.active=1 AND p.deleted_at IS NULL ORDER BY s.updated_at DESC,s.id DESC LIMIT 1"
+            ).fetchone()
+        else:
+            session = db.execute(
+                "SELECT s.*,p.name AS parent_name FROM episode_batch_sessions s "
+                "JOIN products p ON p.id=s.parent_id "
+                "WHERE s.id=? AND s.status='collecting' AND p.category='series' "
+                "AND p.active=1 AND p.deleted_at IS NULL",
+                (int(session_id),)
+            ).fetchone()
+        if not session:
+            return None
+        sid = int(session["id"])
+        saved = db.execute(
+            "SELECT file_id,file_type,source_chat_id,source_message_id,file_unique_id,file_name "
+            "FROM episode_batch_items WHERE session_id=? ORDER BY source_message_id,id",
+            (sid,)
+        ).fetchall()
+        items = []
+        for item in saved:
+            file_name = item["file_name"] or ""
+            items.append({
+                "file_id": item["file_id"], "file_type": item["file_type"],
+                "file_unique_id": item["file_unique_id"], "file_name": file_name,
+                "episode_number": _episode_filename_number(file_name),
+                "source_chat_id": item["source_chat_id"],
+                "message_id": item["source_message_id"]
+            })
+        return {
+            "session_id": sid, "parent_id": int(session["parent_id"]),
+            "parent_name": session["parent_name"],
+            "expected_count": int(session["expected_count"]), "items": items
+        }
+    except Exception:
+        log.exception("Could not restore episode batch session from database")
+        return None
+
+
 def _episode_batch_queue_view(collecting, confirming=False):
-    received = len(collecting.get("items", []))
+    received_items = collecting.get("items", [])
+    received = len(received_items)
     expected = int(collecting.get("expected_count", received or 1))
     waiting = max(0, expected - received)
+    session_id = collecting.get("session_id")
+    refresh_action = (f"episode_batch_queue_status_{int(session_id)}"
+                      if session_id else "episode_batch_queue_status")
     lines = ["📥 وضعیت صف دریافت قسمت‌ها", f"دریافت‌شده: {received} از {expected}",
              f"در انتظار دریافت: {waiting}"]
     if received:
-        lines.append("فایل‌های دریافت‌شده: " + "، ".join(str(i + 1) for i in range(received)))
-    if waiting:
-        lines.append("فایل‌های هنوز دریافت‌نشده: " + "، ".join(str(i + 1) for i in range(received, expected)))
+        names = [str(item.get("file_name") or f"فایل {i + 1}")
+                 for i, item in enumerate(received_items[:15])]
+        lines.append("فایل‌های دریافت‌شده: " + "، ".join(names))
+        if received > 15:
+            lines.append(f"و {received - 15} فایل دیگر")
+    else:
+        lines.append("هنوز فایلی دریافت نشده است.")
     if confirming:
         keyboard = [[InlineKeyboardButton("✅ بله، لغو فایل‌های در انتظار", callback_data="episode_batch_cancel_waiting_yes")],
-                    [InlineKeyboardButton("↩️ ادامه دریافت", callback_data="episode_batch_queue_status")]]
+                    [InlineKeyboardButton("↩️ ادامه دریافت", callback_data=refresh_action)]]
     else:
         keyboard = []
         if received:
             keyboard.append([InlineKeyboardButton("🏁 پایان دریافت و پیش‌نمایش فایل‌های رسیده", callback_data="episode_batch_finish_received")])
-        keyboard.append([InlineKeyboardButton("🔄 به‌روزرسانی وضعیت صف", callback_data="episode_batch_queue_status")])
+        keyboard.append([InlineKeyboardButton(f"🔎 بررسی فایل‌های آپلودشده ({received} از {expected})", callback_data=refresh_action)])
         if waiting:
             keyboard.append([InlineKeyboardButton("🛑 لغو فایل‌های دریافت‌نشده", callback_data="episode_batch_cancel_waiting")])
         keyboard.append([InlineKeyboardButton("❌ لغو کل گروه", callback_data="episode_batch_cancel_all_confirm")])
@@ -4525,12 +4579,27 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 status_text + "\n\n▶️ دریافت را از جایگاه بعدی ادامه دهید.", status_markup)
         return
 
-    if action == "episode_batch_queue_status":
+    if action == "episode_batch_queue_status" or action.startswith("episode_batch_queue_status_"):
         if not is_admin(uid): return
-        collecting = context.user_data.get("episode_batch_collect")
+        requested_session_id = None
+        if action.startswith("episode_batch_queue_status_"):
+            try:
+                requested_session_id = int(action.rsplit("_", 1)[1])
+            except (TypeError, ValueError):
+                await q.answer("شناسه صف معتبر نیست.", show_alert=True)
+                return
+        collecting = _load_episode_batch_collecting(requested_session_id)
         if not collecting:
-            await q.message.reply_text("صف دریافت فعالی وجود ندارد.")
+            context.user_data.pop("episode_batch_collect", None)
+            await _edit_episode_batch_status(
+                context.bot, {"status_message_id": q.message.message_id,
+                              "status_chat_id": q.message.chat_id},
+                q.message.chat_id, "صف دریافت فعالی پیدا نشد یا این صف قبلاً پایان یافته است.", None)
             return
+        collecting["status_message_id"] = q.message.message_id
+        collecting["status_chat_id"] = q.message.chat_id
+        context.user_data["episode_batch_collect"] = collecting
+        context.user_data["admin_state"] = "episode_batch_collect"
         status_text, status_markup = _episode_batch_queue_view(collecting)
         await _edit_episode_batch_status(context.bot, collecting, q.message.chat_id, status_text, status_markup)
         return

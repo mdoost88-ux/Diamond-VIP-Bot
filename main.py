@@ -7010,8 +7010,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             else:
                 await context.bot.send_video(chat_id=uid, video=product["file_id"],
                     caption=f"پیش‌نمایش مدیریتی: {product['name']}", protect_content=False)
-            await q.message.reply_text("▶️ فایل برای مشاهده مدیر ارسال شد.",
-                                       reply_markup=archive_reply_keyboard([[f"📺 #{pid} | بازگشت به مشخصات محتوا"]]))
+            # Keep the media message only; do not send a duplicate admin confirmation.
         except Exception as exc:
             log.exception("Admin archive preview failed product=%s", pid)
             await q.message.reply_text(f"ارسال فایل برای مدیر ناموفق بود: {str(exc)[:250]}")

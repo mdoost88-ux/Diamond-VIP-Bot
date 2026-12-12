@@ -4239,15 +4239,24 @@ async def _finish_episode_batch_job(context: ContextTypes.DEFAULT_TYPE, user_id=
     user_data["episode_batch_state"] = state
     user_data["admin_state"] = None
     text_value, markup = _episode_batch_preview(state)
+    # Preview must replace the original upload-status message. Never send a
+    # fallback message: that created duplicate screens and hid edit failures.
+    if not status_message_id:
+        log.error("Episode batch preview has no original status message; session_id=%s",
+                  collecting.get("session_id"))
+        return
     try:
-        if status_message_id:
-            await context.bot.edit_message_text(chat_id=status_chat_id, message_id=status_message_id,
-                                                text=text_value, reply_markup=markup)
-        else:
-            await context.bot.send_message(chat_id, text_value, reply_markup=markup)
+        await context.bot.edit_message_text(
+            chat_id=status_chat_id, message_id=status_message_id,
+            text=text_value, reply_markup=markup
+        )
     except Exception as exc:
         if "message is not modified" not in str(exc).lower():
-            await context.bot.send_message(chat_id, text_value, reply_markup=markup)
+            log.exception(
+                "Could not replace episode batch status with preview "
+                "(chat_id=%s, message_id=%s, session_id=%s)",
+                status_chat_id, status_message_id, collecting.get("session_id")
+            )
 
 
 def _load_episode_batch_collecting(session_id=None):
@@ -4964,17 +4973,22 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     "فایل‌های باقی‌مانده را هر زمان آماده شد ارسال کنید.\n\n" + queue_text,
                     reply_markup=queue_markup,
                 )
-            except Exception:
-                await q.message.reply_text(final_text + "\n\n" + queue_text, reply_markup=queue_markup)
+            except Exception as exc:
+                log.exception(
+                    "Could not update the existing partial-upload status message "
+                    "(chat_id=%s, message_id=%s, session_id=%s)",
+                    raw_q.message.chat_id, raw_q.message.message_id, session_id
+                )
         else:
             try:
                 await raw_q.message.edit_text(final_text)
             except Exception as exc:
-                log.warning("Could not update bulk episode final summary in place: %s", exc)
-                try:
-                    await q.message.reply_text(final_text)
-                except Exception:
-                    log.exception("Could not send bulk episode final summary")
+                if "message is not modified" not in str(exc).lower():
+                    log.exception(
+                        "Could not update the existing bulk episode final summary "
+                        "(chat_id=%s, message_id=%s)",
+                        raw_q.message.chat_id, raw_q.message.message_id
+                    )
         return
 
     # Navigation history stores only page-level actions, never payment/admin mutations.

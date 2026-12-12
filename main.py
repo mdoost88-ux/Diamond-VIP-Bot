@@ -1314,7 +1314,7 @@ async def dispatch_bottom_action(update, context, action):
     """Reuse the bot's established callback handler for bottom-keyboard actions."""
     from types import SimpleNamespace
     fake_query = SimpleNamespace(
-        answer=lambda: asyncio.sleep(0),
+        answer=lambda *args, **kwargs: asyncio.sleep(0),
         from_user=update.effective_user,
         data=action,
         message=update.message,

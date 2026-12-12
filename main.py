@@ -4408,6 +4408,44 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.answer("سطح دسترسی شما اجازه انجام این عملیات را نمی‌دهد.", show_alert=True)
         return
 
+    # Handle upload-queue refresh before generic navigation/menu processing.
+    # This callback must only edit the message containing the clicked button;
+    # it must never emit a new status or navigation message.
+    if action == "episode_batch_queue_status" or action.startswith("episode_batch_queue_status_"):
+        if not is_admin(uid):
+            await q.answer("فقط مدیر مجاز است.", show_alert=True)
+            return
+        requested_session_id = None
+        if action.startswith("episode_batch_queue_status_"):
+            try:
+                requested_session_id = int(action.rsplit("_", 1)[1])
+            except (TypeError, ValueError):
+                await q.answer("شناسه صف معتبر نیست.", show_alert=True)
+                return
+        collecting = _load_episode_batch_collecting(requested_session_id)
+        if not collecting:
+            context.user_data.pop("episode_batch_collect", None)
+            await _edit_episode_batch_status(
+                context.bot,
+                {"status_message_id": q.message.message_id,
+                 "status_chat_id": q.message.chat_id},
+                q.message.chat_id,
+                "صف دریافت فعالی پیدا نشد یا این صف قبلاً پایان یافته است.",
+                None,
+            )
+            return
+        # The callback originates from the status message itself. Reuse its
+        # exact chat/message identifiers on every refresh click.
+        collecting["status_message_id"] = q.message.message_id
+        collecting["status_chat_id"] = q.message.chat_id
+        context.user_data["episode_batch_collect"] = collecting
+        context.user_data["admin_state"] = "episode_batch_collect"
+        status_text, status_markup = _episode_batch_queue_view(collecting)
+        await _edit_episode_batch_status(
+            context.bot, collecting, q.message.chat_id, status_text, status_markup
+        )
+        return
+
     # DVB-004: process receipt deletion confirmation before navigation and other
     # callback routing. This destructive action must never be swallowed by a
     # generic page handler.
@@ -4606,31 +4644,6 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             status_text, status_markup = _episode_batch_queue_view(collecting)
             await _edit_episode_batch_status(context.bot, collecting, q.message.chat_id,
                 status_text + "\n\n▶️ دریافت را از جایگاه بعدی ادامه دهید.", status_markup)
-        return
-
-    if action == "episode_batch_queue_status" or action.startswith("episode_batch_queue_status_"):
-        if not is_admin(uid): return
-        requested_session_id = None
-        if action.startswith("episode_batch_queue_status_"):
-            try:
-                requested_session_id = int(action.rsplit("_", 1)[1])
-            except (TypeError, ValueError):
-                await q.answer("شناسه صف معتبر نیست.", show_alert=True)
-                return
-        collecting = _load_episode_batch_collecting(requested_session_id)
-        if not collecting:
-            context.user_data.pop("episode_batch_collect", None)
-            await _edit_episode_batch_status(
-                context.bot, {"status_message_id": q.message.message_id,
-                              "status_chat_id": q.message.chat_id},
-                q.message.chat_id, "صف دریافت فعالی پیدا نشد یا این صف قبلاً پایان یافته است.", None)
-            return
-        collecting["status_message_id"] = q.message.message_id
-        collecting["status_chat_id"] = q.message.chat_id
-        context.user_data["episode_batch_collect"] = collecting
-        context.user_data["admin_state"] = "episode_batch_collect"
-        status_text, status_markup = _episode_batch_queue_view(collecting)
-        await _edit_episode_batch_status(context.bot, collecting, q.message.chat_id, status_text, status_markup)
         return
 
     if action == "episode_batch_cancel_waiting":

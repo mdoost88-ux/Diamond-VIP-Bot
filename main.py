@@ -1373,6 +1373,7 @@ async def show_catalog(query, category, parent_id=None, page=0):
             for row in rows
         ]
         buttons = [series_buttons[i:i + 2] for i in range(0, len(series_buttons), 2)]
+        buttons.insert(0, [InlineKeyboardButton("🔎 جستجوی سریال", callback_data="view_series_search")])
         if not rows:
             title = "👁 مشاهده سریال‌ها\n\nفعلاً سریالی در آرشیو ثبت نشده است."
         buttons.append([InlineKeyboardButton("↩️ بازگشت به پنل کاربران", callback_data="user_panel")])
@@ -5820,6 +5821,21 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await show_catalog(q, "view_series")
         return
 
+    if action == "view_series_search":
+        if not is_admin(uid):
+            await q.answer("جستجوی این فهرست فقط از پنل مدیریت در دسترس است.", show_alert=True)
+            return
+        context.user_data["admin_state"] = "view_series_search"
+        context.user_data["view_series_search_chat_id"] = int(q.message.chat_id)
+        context.user_data["view_series_search_message_id"] = int(q.message.message_id)
+        await q.edit_message_text(
+            "🔎 نام کامل یا بخشی از نام سریال را برای جستجو بفرستید:",
+            reply_markup=TelegramInlineKeyboardMarkup([
+                [InlineKeyboardButton("↩️ بازگشت به فهرست سریال‌ها", callback_data="view_series")]
+            ])
+        )
+        return
+
     if action.startswith("viewseries_"):
         try:
             series_id = int(action.split("_", 1)[1])
@@ -9238,6 +9254,51 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data.pop("admin_state", None)
         context.user_data["current_page"] = "archive_search_results"
         await dispatch_bottom_action(update, context, "archive_search_results")
+        return
+
+    if state == "view_series_search":
+        if len(text_value) < 2:
+            await update.message.reply_text("برای جستجو حداقل دو نویسه بفرستید.")
+            return
+        search_term = unicodedata.normalize("NFKC", text_value).casefold()
+        search_term = search_term.replace("ي", "ی").replace("ى", "ی").replace("ك", "ک")
+        search_term = re.sub(r"[\\u064b-\\u065f\\u0670\\u200c\\u200d\\u200e\\u200f\\ufeff]", "", search_term)
+        search_term = " ".join(search_term.split())
+        rows = db.execute(
+            "SELECT id,name FROM products WHERE category='series' AND active=1 "
+            "AND (deleted_at IS NULL OR deleted_at='') ORDER BY name COLLATE NOCASE"
+        ).fetchall()
+        matches = []
+        for row in rows:
+            name_key = unicodedata.normalize("NFKC", str(row["name"] or "")).casefold()
+            name_key = name_key.replace("ي", "ی").replace("ى", "ی").replace("ك", "ک")
+            name_key = re.sub(r"[\\u064b-\\u065f\\u0670\\u200c\\u200d\\u200e\\u200f\\ufeff]", "", name_key)
+            if search_term in " ".join(name_key.split()):
+                matches.append(row)
+        buttons = [
+            [InlineKeyboardButton(str(row["name"]), callback_data=f"viewseries_{int(row['id'])}")]
+            for row in matches[:60]
+        ]
+        buttons.append([InlineKeyboardButton("🔎 جستجوی دوباره", callback_data="view_series_search")])
+        buttons.append([InlineKeyboardButton("↩️ بازگشت به فهرست سریال‌ها", callback_data="view_series")])
+        result_text = (
+            f"🔎 نتایج جستجو برای «{text_value}» — {len(matches)} سریال پیدا شد:"
+            if matches else f"برای «{text_value}» سریالی پیدا نشد."
+        )
+        chat_id = context.user_data.pop("view_series_search_chat_id", None)
+        message_id = context.user_data.pop("view_series_search_message_id", None)
+        context.user_data.pop("admin_state", None)
+        if chat_id and message_id:
+            try:
+                await context.bot.edit_message_text(
+                    chat_id=int(chat_id), message_id=int(message_id),
+                    text=result_text, reply_markup=TelegramInlineKeyboardMarkup(buttons)
+                )
+            except Exception:
+                log.exception("Could not update view-series search message")
+                await update.message.reply_text(result_text, reply_markup=TelegramInlineKeyboardMarkup(buttons))
+        else:
+            await update.message.reply_text(result_text, reply_markup=TelegramInlineKeyboardMarkup(buttons))
         return
 
     if state in ("archive_edit_name", "archive_edit_price"):

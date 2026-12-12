@@ -1373,7 +1373,8 @@ async def show_catalog(query, category, parent_id=None, page=0):
             for row in rows
         ]
         buttons = [series_buttons[i:i + 2] for i in range(0, len(series_buttons), 2)]
-        buttons.insert(0, [InlineKeyboardButton("🔎 جستجوی سریال", callback_data="view_series_search")])
+        if is_admin(query.from_user.id):
+            buttons.insert(0, [InlineKeyboardButton("🔎 جستجوی سریال", callback_data="view_series_search")])
         if not rows:
             title = "👁 مشاهده سریال‌ها\n\nفعلاً سریالی در آرشیو ثبت نشده است."
         buttons.append([InlineKeyboardButton("↩️ بازگشت به پنل کاربران", callback_data="user_panel")])

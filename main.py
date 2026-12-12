@@ -4389,7 +4389,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # Inline pages (catalogs, pagination, reports, confirmations) are edited
         # in place. Reply keyboards are sent as a new message because Telegram
         # does not allow them on editMessageText.
-        if markup is None or isinstance(markup, TelegramInlineKeyboardMarkup):
+        if markup is None or isinstance(markup, _TelegramInlineKeyboardMarkup):
             try:
                 return await raw_q.edit_message_text(text=clean_user_message_text(text), *args, **kwargs)
             except Exception as exc:

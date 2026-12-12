@@ -4327,21 +4327,29 @@ def _episode_batch_queue_view(collecting, confirming=False):
 
 
 async def _edit_episode_batch_status(bot, collecting, chat_id, text_value, markup=None):
+    # Keep every upload-status refresh on the original status message.
+    # Never create a replacement message here: doing so causes duplicate
+    # status messages whenever Telegram rejects a no-op edit or an old message.
     message_id = collecting.get("status_message_id")
     target_chat_id = collecting.get("status_chat_id", chat_id)
-    if message_id:
-        try:
-            return await bot.edit_message_text(
-                chat_id=target_chat_id, message_id=message_id, text=text_value, reply_markup=markup
-            )
-        except Exception as exc:
-            # Telegram rejects no-op edits and edits to deleted/old messages.
-            if "message is not modified" not in str(exc).lower():
-                log.warning("Could not edit episode batch status message: %s", exc)
-    sent = await bot.send_message(chat_id=chat_id, text=clean_user_message_text(text_value), reply_markup=markup)
-    collecting["status_message_id"] = sent.message_id
-    collecting["status_chat_id"] = sent.chat_id
-    return sent
+    if not message_id:
+        log.error("Episode batch status message ID is missing; refusing to send a duplicate status message.")
+        return None
+    try:
+        return await bot.edit_message_text(
+            chat_id=target_chat_id, message_id=message_id,
+            text=clean_user_message_text(text_value), reply_markup=markup
+        )
+    except Exception as exc:
+        if "message is not modified" in str(exc).lower():
+            # The existing message already shows the current status.
+            return None
+        log.warning(
+            "Could not update the existing episode batch status message "
+            "(chat_id=%s, message_id=%s): %s",
+            target_chat_id, message_id, exc
+        )
+        return None
 
 
 def _reschedule_episode_batch(context, user_id, chat_id):

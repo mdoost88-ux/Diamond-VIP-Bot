@@ -4302,14 +4302,19 @@ def _episode_batch_queue_view(collecting, confirming=False):
     session_id = collecting.get("session_id")
     refresh_action = (f"episode_batch_queue_status_{int(session_id)}"
                       if session_id else "episode_batch_queue_status")
-    lines = ["📥 وضعیت صف دریافت قسمت‌ها", f"دریافت‌شده: {received} از {expected}",
-             f"در انتظار دریافت: {waiting}"]
+    lines = ["📥 وضعیت صف دریافت قسمت‌ها",
+              f"✅ دریافت‌شده: {received} از {expected}",
+              f"⏳ باقی‌مانده برای آپلود: {waiting} فایل"]
     if received:
-        names = [str(item.get("file_name") or f"فایل {i + 1}")
-                 for i, item in enumerate(received_items[:15])]
-        lines.append("فایل‌های دریافت‌شده: " + "، ".join(names))
+        lines.append("")
+        lines.append("📥 فهرست فایل‌های دریافت‌شده:")
+        for i, item in enumerate(received_items[:15], 1):
+            name = str(item.get("file_name") or f"فایل {i}").replace("\n", " ").strip()
+            if len(name) > 110:
+                name = name[:107] + "…"
+            lines.append(f"✅ {i}. {name}")
         if received > 15:
-            lines.append(f"و {received - 15} فایل دیگر")
+            lines.append(f"✅ و {received - 15} فایل دیگر با موفقیت دریافت شده‌اند.")
     else:
         lines.append("هنوز فایلی دریافت نشده است.")
     if confirming:
@@ -9900,13 +9905,16 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
             db.execute("UPDATE episode_batch_sessions SET updated_at=? WHERE id=? AND status='collecting'", (stamp(), session_id))
             db.commit()
         expected = int(collecting.get("expected_count", 1))
-        if len(items) >= expected:
+        received = len(items)
+        if received >= expected:
             collecting["items"] = sorted(items, key=lambda x: int(x["message_id"]))[:expected]
-            context.user_data["episode_batch_collect"] = collecting
+        context.user_data["episode_batch_collect"] = collecting
+        # Refresh the original status message after every successfully persisted
+        # file, including the final slot, so the tick and remaining count stay exact.
+        status_text, status_markup = _episode_batch_queue_view(collecting)
+        await _edit_episode_batch_status(context.bot, collecting, msg.chat_id, status_text, status_markup)
+        if received >= expected:
             await _finish_episode_batch_job(context, update.effective_user.id, msg.chat_id)
-        else:
-            status_text, status_markup = _episode_batch_queue_view(collecting)
-            await _edit_episode_batch_status(context.bot, collecting, msg.chat_id, status_text, status_markup)
         return
     if context.user_data.get("admin_state") == "archive_replace_file":
         episode_id = context.user_data.get("archive_product_id")

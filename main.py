@@ -9311,7 +9311,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         search_term = unicodedata.normalize("NFKC", text_value).casefold()
         search_term = search_term.replace("ي", "ی").replace("ى", "ی").replace("ك", "ک")
-        search_term = re.sub(r"[\\u064b-\\u065f\\u0670\\u200c\\u200d\\u200e\\u200f\\ufeff]", "", search_term)
+        search_term = re.sub(r"[\u064b-\u065f\u0670\u200c\u200d\u200e\u200f\ufeff]", "", search_term)
         search_term = " ".join(search_term.split())
         rows = db.execute(
             "SELECT id,name FROM products WHERE category='series' AND active=1 "
@@ -9321,7 +9321,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         for row in rows:
             name_key = unicodedata.normalize("NFKC", str(row["name"] or "")).casefold()
             name_key = name_key.replace("ي", "ی").replace("ى", "ی").replace("ك", "ک")
-            name_key = re.sub(r"[\\u064b-\\u065f\\u0670\\u200c\\u200d\\u200e\\u200f\\ufeff]", "", name_key)
+            name_key = re.sub(r"[\u064b-\u065f\u0670\u200c\u200d\u200e\u200f\ufeff]", "", name_key)
             if search_term in " ".join(name_key.split()):
                 matches.append(row)
         buttons = [

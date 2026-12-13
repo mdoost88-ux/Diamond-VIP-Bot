@@ -4241,21 +4241,42 @@ async def _finish_episode_batch_job(context: ContextTypes.DEFAULT_TYPE, user_id=
     text_value, markup = _episode_batch_preview(state)
     # Preview must replace the original upload-status message. Never send a
     # fallback message: that created duplicate screens and hid edit failures.
-    if not status_message_id:
+    # Prefer editing the original status message, but never lose the preview
+    # (and its confirmation button) if that message ID is unavailable or Telegram
+    # refuses the edit. The batch state is already prepared above, so a new
+    # preview message can safely continue through the same confirmation callback.
+    preview_sent = False
+    if status_message_id:
+        try:
+            await context.bot.edit_message_text(
+                chat_id=status_chat_id, message_id=status_message_id,
+                text=text_value, reply_markup=markup
+            )
+            preview_sent = True
+        except Exception as exc:
+            if "message is not modified" in str(exc).lower():
+                preview_sent = True
+            else:
+                log.exception(
+                    "Could not replace episode batch status with preview "
+                    "(chat_id=%s, message_id=%s, session_id=%s)",
+                    status_chat_id, status_message_id, collecting.get("session_id")
+                )
+    else:
         log.error("Episode batch preview has no original status message; session_id=%s",
                   collecting.get("session_id"))
-        return
-    try:
-        await context.bot.edit_message_text(
-            chat_id=status_chat_id, message_id=status_message_id,
-            text=text_value, reply_markup=markup
-        )
-    except Exception as exc:
-        if "message is not modified" not in str(exc).lower():
+    if not preview_sent:
+        try:
+            await context.bot.send_message(
+                chat_id=status_chat_id or chat_id,
+                text=text_value,
+                reply_markup=markup
+            )
+        except Exception:
             log.exception(
-                "Could not replace episode batch status with preview "
-                "(chat_id=%s, message_id=%s, session_id=%s)",
-                status_chat_id, status_message_id, collecting.get("session_id")
+                "Could not send fallback episode batch preview "
+                "(chat_id=%s, session_id=%s)",
+                status_chat_id or chat_id, collecting.get("session_id")
             )
 
 

@@ -9105,197 +9105,266 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if state == "customer_lookup":
         context.user_data.pop("admin_state", None)
-        query = text_value.strip()
-        if not query:
-            await update.message.reply_text("شناسه، نام کاربری یا شماره سفارش خالی است. دوباره جست‌وجو را باز کنید.")
-            return
-        user_row = None
-        order_focus = None
-        if query.lower().startswith("order:"):
-            raw_order = query.split(":", 1)[1].strip().lstrip("#")
-            if not raw_order.isdigit():
-                await update.message.reply_text("شماره سفارش نامعتبر است؛ نمونه درست: order:12")
+        try:
+            query = text_value.strip()
+            if not query:
+                await update.message.reply_text("شناسه، نام کاربری یا شماره سفارش خالی است. دوباره جست‌وجو را باز کنید.")
                 return
-            order_focus = int(raw_order)
-            order_row = db.execute("SELECT user_id FROM orders WHERE id=?", (order_focus,)).fetchone()
-            if order_row:
-                user_row = db.execute("SELECT id,username,created,first_name,last_name FROM users WHERE id=?", (order_row["user_id"],)).fetchone()
-        else:
-            normalized = query.lstrip("@").strip()
-            if normalized.isdigit():
-                user_row = db.execute("SELECT id,username,created,first_name,last_name FROM users WHERE id=?", (int(normalized),)).fetchone()
+            user_row = None
+            order_focus = None
+            if query.lower().startswith("order:"):
+                raw_order = query.split(":", 1)[1].strip().lstrip("#")
+                if not raw_order.isdigit():
+                    await update.message.reply_text("شماره سفارش نامعتبر است؛ نمونه درست: order:12")
+                    return
+                order_focus = int(raw_order)
+                order_row = db.execute("SELECT user_id FROM orders WHERE id=?", (order_focus,)).fetchone()
+                if not order_row:
+                    order_row = db.execute(
+                        "SELECT user_id FROM payment_receipts WHERE order_id=?", (order_focus,)
+                    ).fetchone()
+                if order_row:
+                    user_row = db.execute("SELECT id,username,created,first_name,last_name FROM users WHERE id=?", (order_row["user_id"],)).fetchone()
             else:
-                user_row = db.execute("SELECT id,username,created,first_name,last_name FROM users WHERE LOWER(username)=LOWER(?)", (normalized,)).fetchone()
-                if not user_row:
-                    name_matches = db.execute(
-                        "SELECT id,username,created,first_name,last_name FROM users "
-                        "WHERE LOWER(TRIM(COALESCE(first_name,'') || ' ' || COALESCE(last_name,'')))=LOWER(?) "
-                        "ORDER BY id LIMIT 10", (normalized,)
-                    ).fetchall()
-                    if len(name_matches) > 1:
-                        candidates = "\n".join(
-                            f"{' '.join(x for x in (r['first_name'], r['last_name']) if x)} | "
-                            f"@{r['username'] or 'بدون نام کاربری'} | شناسه {r['id']}"
-                            for r in name_matches
-                        )
-                        await update.message.reply_text(
-                            "چند مشتری با این نام پیدا شدند؛ برای جلوگیری از انتخاب اشتباه، با شناسه جست‌وجو کنید:\n" + candidates
-                        )
-                        return
-                    user_row = name_matches[0] if name_matches else None
-        if not user_row:
-            await update.message.reply_text("مشتری یا سفارش موردنظر پیدا نشد.", reply_markup=persistent_admin_keyboard("admin"))
-            return
-        target_uid = int(user_row["id"])
-        sub = db.execute("SELECT start_date,end_date,status FROM subscriptions WHERE user_id=?", (target_uid,)).fetchone()
-        now_dt = now()
-        if not sub:
-            sub_text = "اشتراک VIP: ثبت نشده"
-        else:
-            end_dt = parse_date(sub["end_date"])
-            active_period = current_vip_period(target_uid, now_dt)
-            display_start = parse_date(active_period["start_date"]) if active_period else parse_date(sub["start_date"])
-            display_end = parse_date(active_period["end_date"]) if active_period else end_dt
-            if sub["status"] == "suspended":
-                status_text = "تعلیق‌شده"
-            elif subscription_is_valid(target_uid, now_dt):
-                status_text = "فعال"
+                normalized = query.lstrip("@").strip()
+                if normalized.isdigit():
+                    user_row = db.execute("SELECT id,username,created,first_name,last_name FROM users WHERE id=?", (int(normalized),)).fetchone()
+                    # Keep user-ID lookup priority; fall back to order ID, then archived receipt order_id.
+                    if not user_row:
+                        order_row = db.execute("SELECT user_id FROM orders WHERE id=?", (int(normalized),)).fetchone()
+                        if not order_row:
+                            order_row = db.execute(
+                                "SELECT user_id FROM payment_receipts WHERE order_id=?", (int(normalized),)
+                            ).fetchone()
+                        if order_row:
+                            user_row = db.execute(
+                                "SELECT id,username,created,first_name,last_name FROM users WHERE id=?",
+                                (order_row["user_id"],)
+                            ).fetchone()
+                            if user_row:
+                                order_focus = int(normalized)
+                else:
+                    user_row = db.execute("SELECT id,username,created,first_name,last_name FROM users WHERE LOWER(username)=LOWER(?)", (normalized,)).fetchone()
+                    if not user_row:
+                        name_matches = db.execute(
+                            "SELECT id,username,created,first_name,last_name FROM users "
+                            "WHERE LOWER(TRIM(COALESCE(first_name,'') || ' ' || COALESCE(last_name,'')))=LOWER(?) "
+                            "ORDER BY id LIMIT 10", (normalized,)
+                        ).fetchall()
+                        if len(name_matches) > 1:
+                            candidates = "\n".join(
+                                f"{' '.join(x for x in (r['first_name'], r['last_name']) if x)} | "
+                                f"@{r['username'] or 'بدون نام کاربری'} | شناسه {r['id']}"
+                                for r in name_matches
+                            )
+                            await update.message.reply_text(
+                                "چند مشتری با این نام پیدا شدند؛ برای جلوگیری از انتخاب اشتباه، با شناسه جست‌وجو کنید:\n" + candidates
+                            )
+                            return
+                        user_row = name_matches[0] if name_matches else None
+            if not user_row:
+                await update.message.reply_text("مشتری یا سفارش موردنظر پیدا نشد.", reply_markup=persistent_admin_keyboard("admin"))
+                return
+            target_uid = int(user_row["id"])
+            sub = db.execute("SELECT start_date,end_date,status FROM subscriptions WHERE user_id=?", (target_uid,)).fetchone()
+            now_dt = now()
+            if not sub:
+                ledger_period = db.execute(
+                    "SELECT start_date,end_date FROM vip_subscription_periods WHERE user_id=? "
+                    "ORDER BY start_date DESC LIMIT 1", (target_uid,)
+                ).fetchone()
+                if ledger_period:
+                    sub_text = (
+                        "اشتراک VIP: ناسازگاری اطلاعات؛ دوره در دفتر VIP ثبت شده اما رکورد اصلی subscriptions وجود ندارد | "
+                        f"شروع دوره: {format_jalali_date(parse_date(ledger_period['start_date']))} | "
+                        f"پایان دوره: {format_jalali_date(parse_date(ledger_period['end_date']))}"
+                    )
+                else:
+                    sub_text = "اشتراک VIP: ثبت نشده"
             else:
-                status_text = "منقضی/وقفه"
-            sub_text = (f"اشتراک VIP: {status_text} | شروع: {format_jalali_date(display_start)} | پایان: {format_jalali_date(display_end)}")
-        orders = db.execute("""SELECT o.id,o.product_id,o.amount,o.status,o.created,o.receipt_file_id,o.receipt_type,p.name AS product_name
-            FROM orders o LEFT JOIN products p ON p.id=o.product_id
-            WHERE o.user_id=? ORDER BY o.id DESC LIMIT 50""", (target_uid,)).fetchall()
-        lines = [
-            "👤 پرونده مشتری",
-            f"شناسه کاربر: {target_uid}",
-            f"نام و نام خانوادگی: {' '.join(x for x in (user_row['first_name'], user_row['last_name']) if x) or 'ثبت نشده'}",
-            f"نام کاربری: @{user_row['username']}" if user_row["username"] else "نام کاربری: ثبت نشده",
-            f"تاریخ ثبت: {format_jalali_datetime(user_row['created'])}",
-            sub_text,
-            "",
-            f"🧾 سفارش‌ها (حداکثر ۵۰ مورد): {len(orders)}",
-        ]
-        if not orders:
-            lines.append("هیچ سفارشی ثبت نشده است.")
-        for o in orders:
-            if int(o["product_id"]) < 0:
-                item_name = f"اشتراک VIP - {abs(int(o['product_id']))} ماه"
-            else:
-                item_name = o["product_name"] or f"محصول حذف‌شده/ناموجود (شناسه {o['product_id']})"
-            status_map = {"approved":"تأییدشده", "pending":"در انتظار بررسی", "rejected":"ردشده"}
-            status_label = status_map.get(o["status"], o["status"])
-            receipt_label = ("رسید: " + str(o["receipt_type"] or "ثبت‌شده")) if o["receipt_file_id"] else "بدون فایل رسید"
-            lines.append(f"سفارش {o['id']} | {item_name} | {money(o['amount'])} | {status_label} | {receipt_label} | {format_jalali_datetime(o['created'])}")
-        financial = db.execute(
-            "SELECT COALESCE(SUM(CASE WHEN status='approved' THEN amount ELSE 0 END),0) AS approved_total, "
-            "COALESCE(SUM(CASE WHEN status='pending' THEN amount ELSE 0 END),0) AS pending_total, "
-            "COUNT(*) AS order_count FROM orders WHERE user_id=?", (target_uid,)
-        ).fetchone()
-        lines.append("")
-        lines.append(
-            f"💰 جمع پرداخت‌های تأییدشده: {money(financial['approved_total'])} | "
-            f"مبالغ در انتظار: {money(financial['pending_total'])} | تعداد سفارش: {financial['order_count']}"
-        )
-        approved_products = db.execute("""SELECT DISTINCT p.id,p.name FROM orders o JOIN products p ON p.id=o.product_id
-            WHERE o.user_id=? AND o.status='approved' AND o.product_id>0 ORDER BY p.name""", (target_uid,)).fetchall()
-        lines.append("")
-        lines.append("🔐 خریدهای تکی تأییدشده:")
-        if approved_products:
-            lines.extend([f"• {p['name']} (شناسه محصول {p['id']})" for p in approved_products])
-            lines.append("این خریدها مستقل از وضعیت اشتراک VIP هستند.")
-        else:
-            lines.append("موردی ثبت نشده است.")
-        periods = db.execute(
-            "SELECT id,start_date,end_date,quota_total,source FROM vip_subscription_periods "
-            "WHERE user_id=? ORDER BY start_date DESC LIMIT 24", (target_uid,)
-        ).fetchall()
-        lines.append("")
-        lines.append("💎 دوره‌های اشتراک VIP:")
-        if periods:
-            for period in periods:
-                period_used = int(db.execute(
-                    "SELECT COUNT(*) FROM vip_period_selections WHERE period_id=?",
-                    (int(period["id"]),)
-                ).fetchone()[0])
-                period_total = int(period["quota_total"])
-                lines.append(
-                    f"دوره #{period['id']} | {format_jalali_date(parse_date(period['start_date']))} تا "
-                    f"{format_jalali_date(parse_date(period['end_date']))} | "
-                    f"سهمیه {period_total} | مصرف‌شده {period_used} | باقی‌مانده {max(0, period_total-period_used)} | {period['source']}"
-                )
-        else:
-            lines.append("دوره ثبت‌شده‌ای وجود ندارد.")
-        selections = db.execute(
-            "SELECT v.series_id,v.period_id,v.selected_at,p.name FROM vip_period_selections v "
-            "LEFT JOIN products p ON p.id=v.series_id WHERE v.user_id=? "
-            "ORDER BY v.selected_at DESC LIMIT 50", (target_uid,)
-        ).fetchall()
-        lines.append("")
-        lines.append("🎬 انتخاب‌های سریال VIP:")
-        if selections:
-            for item in selections:
-                lines.append(
-                    f"دوره #{item['period_id']} | {item['name'] or ('سریال #' + str(item['series_id']))} | "
-                    f"{format_jalali_datetime(item['selected_at'])}"
-                )
-        else:
-            lines.append("انتخابی ثبت نشده است.")
-        deliveries = db.execute(
-            "SELECT d.product_id,d.access_type,d.event_type,d.status,d.error_text,d.attempted_at,p.name "
-            "FROM delivery_attempts d LEFT JOIN products p ON p.id=d.product_id "
-            "WHERE d.user_id=? ORDER BY d.attempted_at DESC LIMIT 40", (target_uid,)
-        ).fetchall()
-        lines.append("")
-        lines.append("📨 تاریخچه تحویل قسمت‌ها (۴۰ مورد اخیر):")
-        if deliveries:
-            for item in deliveries:
-                lines.append(
-                    f"{item['name'] or ('محتوا #' + str(item['product_id']))} | {item['access_type']} | "
-                    f"{item['event_type']} | {item['status']} | {format_jalali_datetime(item['attempted_at'])}"
-                )
-        else:
-            lines.append("سابقه ثبت‌شده‌ای وجود ندارد.")
-        ack_rows = db.execute(
-            "SELECT a.product_id,a.acknowledged_at,p.name FROM delivery_acknowledgements a "
-            "LEFT JOIN products p ON p.id=a.product_id WHERE a.user_id=? "
-            "ORDER BY a.acknowledged_at DESC LIMIT 20", (target_uid,)
-        ).fetchall()
-        lines.append("")
-        lines.append("✅ تأییدهای دریافت ثبت‌شده توسط مشتری (۲۰ مورد اخیر):")
-        if ack_rows:
-            for ack in ack_rows:
-                lines.append(
-                    f"{ack['name'] or ('قسمت #' + str(ack['product_id']))} | "
-                    f"{format_jalali_datetime(ack['acknowledged_at'])}"
-                )
-        else:
-            lines.append("تأیید دریافت ثبت نشده است.")
-        admin_events = db.execute(
-            "SELECT action,details,created FROM admin_logs WHERE details LIKE ? ORDER BY id DESC LIMIT 20",
-            (f"%user={target_uid}%",)
-        ).fetchall()
-        lines.append("")
-        lines.append("🛡 رویدادهای مدیریتی مرتبط (۲۰ مورد اخیر):")
-        if admin_events:
-            for event in admin_events:
-                lines.append(
-                    f"{event['action']} | {str(event['details'] or '')[:120]} | {format_jalali_datetime(event['created'])}"
-                )
-        else:
-            lines.append("رویداد مدیریتی صریحاً مرتبطی در لاگ‌ها پیدا نشد.")
-        report = "\n".join(lines)
-        for start in range(0, len(report), 3500):
-            is_last_chunk = start + 3500 >= len(report)
-            markup = (TelegramInlineKeyboardMarkup([[
-                InlineKeyboardButton("📚 مشاهده تاریخچه کامل و صفحه‌بندی‌شده", callback_data=f"customer_history_{target_uid}_0")
-            ]]) if is_last_chunk else None)
-            await update.message.reply_text(
-                clean_user_message_text(report[start:start+3500]),
-                reply_markup=markup
+                end_dt = parse_date(sub["end_date"])
+                active_period = current_vip_period(target_uid, now_dt)
+                display_start = parse_date(active_period["start_date"]) if active_period else parse_date(sub["start_date"])
+                display_end = parse_date(active_period["end_date"]) if active_period else end_dt
+                if sub["status"] == "suspended":
+                    status_text = "تعلیق‌شده"
+                elif subscription_is_valid(target_uid, now_dt):
+                    status_text = "فعال"
+                else:
+                    status_text = "منقضی/وقفه"
+                sub_text = (f"اشتراک VIP: {status_text} | شروع: {format_jalali_date(display_start)} | پایان: {format_jalali_date(display_end)}")
+            orders = db.execute("""SELECT o.id,o.product_id,o.amount,o.status,o.created,o.receipt_file_id,o.receipt_type,p.name AS product_name
+                FROM orders o LEFT JOIN products p ON p.id=o.product_id
+                WHERE o.user_id=? ORDER BY o.id DESC LIMIT 50""", (target_uid,)).fetchall()
+            orphan_receipts = db.execute(
+                """SELECT r.order_id,r.amount,r.status,r.receipt_type,r.created,r.product_id,p.name AS product_name
+                   FROM payment_receipts r LEFT JOIN products p ON p.id=r.product_id
+                   WHERE r.user_id=? AND NOT EXISTS (
+                       SELECT 1 FROM orders o WHERE o.id=r.order_id
+                   ) ORDER BY r.order_id DESC LIMIT 50""",
+                (target_uid,)
+            ).fetchall()
+            lines = [
+                "👤 پرونده مشتری",
+                f"شناسه کاربر: {target_uid}",
+                f"نام و نام خانوادگی: {' '.join(x for x in (user_row['first_name'], user_row['last_name']) if x) or 'ثبت نشده'}",
+                f"نام کاربری: @{user_row['username']}" if user_row["username"] else "نام کاربری: ثبت نشده",
+                f"تاریخ ثبت: {format_jalali_datetime(user_row['created'])}",
+                sub_text,
+                "",
+                f"🧾 سفارش‌ها (حداکثر ۵۰ مورد): {len(orders)}",
+            ]
+            if not orders:
+                lines.append("هیچ سفارشی ثبت نشده است.")
+            for o in orders:
+                if int(o["product_id"]) < 0:
+                    item_name = f"اشتراک VIP - {abs(int(o['product_id']))} ماه"
+                else:
+                    item_name = o["product_name"] or f"محصول حذف‌شده/ناموجود (شناسه {o['product_id']})"
+                status_map = {"approved":"تأییدشده", "pending":"در انتظار بررسی", "rejected":"ردشده"}
+                status_label = status_map.get(o["status"], o["status"])
+                receipt_label = ("رسید: " + str(o["receipt_type"] or "ثبت‌شده")) if o["receipt_file_id"] else "بدون فایل رسید"
+                lines.append(f"سفارش {o['id']} | {item_name} | {money(o['amount'])} | {status_label} | {receipt_label} | {format_jalali_datetime(o['created'])}")
+            if orphan_receipts:
+                lines.append("")
+                lines.append("🗂 رسیدهای آرشیوی بدون سفارش عملیاتی (جدا از جمع مالی):")
+                for receipt in orphan_receipts:
+                    receipt_name = receipt["product_name"] or (
+                        f"محصول/سریال نامشخص (شناسه {receipt['product_id']})"
+                        if receipt["product_id"] is not None else "محصول ثبت‌نشده در رسید قدیمی"
+                    )
+                    receipt_status = {"approved":"تأییدشده","pending":"در انتظار بررسی","rejected":"ردشده"}.get(
+                        receipt["status"], receipt["status"]
+                    )
+                    lines.append(
+                        f"سفارش آرشیوی #{receipt['order_id']} | {receipt_name} | "
+                        f"{money(receipt['amount'])} | {receipt_status} | "
+                        f"{receipt['receipt_type'] or 'نوع رسید نامشخص'} | "
+                        f"{format_jalali_datetime(receipt['created'])}"
+                    )
+            financial = db.execute(
+                "SELECT COALESCE(SUM(CASE WHEN status='approved' THEN amount ELSE 0 END),0) AS approved_total, "
+                "COALESCE(SUM(CASE WHEN status='pending' THEN amount ELSE 0 END),0) AS pending_total, "
+                "COUNT(*) AS order_count FROM orders WHERE user_id=?", (target_uid,)
+            ).fetchone()
+            lines.append("")
+            lines.append(
+                f"💰 جمع پرداخت‌های تأییدشده: {money(financial['approved_total'])} | "
+                f"مبالغ در انتظار: {money(financial['pending_total'])} | تعداد سفارش: {financial['order_count']}"
             )
-        return
+            approved_products = db.execute("""SELECT DISTINCT p.id,p.name FROM orders o JOIN products p ON p.id=o.product_id
+                WHERE o.user_id=? AND o.status='approved' AND o.product_id>0 AND p.category='series'
+                ORDER BY p.name""", (target_uid,)).fetchall()
+            lines.append("")
+            lines.append("🔐 خریدهای تکی تأییدشده:")
+            if approved_products:
+                lines.extend([f"• {p['name']} (شناسه محصول {p['id']})" for p in approved_products])
+                lines.append("این خریدها مستقل از وضعیت اشتراک VIP هستند.")
+            else:
+                lines.append("موردی ثبت نشده است.")
+            periods = db.execute(
+                "SELECT id,start_date,end_date,quota_total,source FROM vip_subscription_periods "
+                "WHERE user_id=? ORDER BY start_date DESC LIMIT 24", (target_uid,)
+            ).fetchall()
+            lines.append("")
+            lines.append("💎 دوره‌های اشتراک VIP:")
+            if periods:
+                for period in periods:
+                    period_used = int(db.execute(
+                        "SELECT COUNT(*) FROM vip_period_selections WHERE period_id=?",
+                        (int(period["id"]),)
+                    ).fetchone()[0])
+                    period_total = int(period["quota_total"])
+                    lines.append(
+                        f"دوره #{period['id']} | {format_jalali_date(parse_date(period['start_date']))} تا "
+                        f"{format_jalali_date(parse_date(period['end_date']))} | "
+                        f"سهمیه {period_total} | مصرف‌شده {period_used} | باقی‌مانده {max(0, period_total-period_used)} | {period['source']}"
+                    )
+            else:
+                lines.append("دوره ثبت‌شده‌ای وجود ندارد.")
+            selections = db.execute(
+                """SELECT selected.series_id,selected.period_id,selected.selected_at,p.name
+                   FROM (
+                       SELECT series_id,period_id,selected_at FROM vip_period_selections WHERE user_id=?
+                       UNION
+                       SELECT series_id,period_id,selected_at FROM vip_series_selections WHERE user_id=?
+                   ) AS selected
+                   LEFT JOIN products p ON p.id=selected.series_id
+                   ORDER BY selected.selected_at DESC LIMIT 50""",
+                (target_uid, target_uid)
+            ).fetchall()
+            lines.append("")
+            lines.append("🎬 انتخاب‌های سریال VIP:")
+            if selections:
+                for item in selections:
+                    lines.append(
+                        f"دوره #{item['period_id']} | {item['name'] or ('سریال #' + str(item['series_id']))} | "
+                        f"{format_jalali_datetime(item['selected_at'])}"
+                    )
+            else:
+                lines.append("انتخابی ثبت نشده است.")
+            deliveries = db.execute(
+                "SELECT d.product_id,d.access_type,d.event_type,d.status,d.error_text,d.attempted_at,p.name "
+                "FROM delivery_attempts d LEFT JOIN products p ON p.id=d.product_id "
+                "WHERE d.user_id=? ORDER BY d.attempted_at DESC LIMIT 40", (target_uid,)
+            ).fetchall()
+            lines.append("")
+            lines.append("📨 تاریخچه تحویل قسمت‌ها (۴۰ مورد اخیر):")
+            if deliveries:
+                for item in deliveries:
+                    lines.append(
+                        f"{item['name'] or ('محتوا #' + str(item['product_id']))} | {item['access_type']} | "
+                        f"{item['event_type']} | {item['status']} | {format_jalali_datetime(item['attempted_at'])}"
+                    )
+            else:
+                lines.append("سابقه ثبت‌شده‌ای وجود ندارد.")
+            ack_rows = db.execute(
+                "SELECT a.product_id,a.acknowledged_at,p.name FROM delivery_acknowledgements a "
+                "LEFT JOIN products p ON p.id=a.product_id WHERE a.user_id=? "
+                "ORDER BY a.acknowledged_at DESC LIMIT 20", (target_uid,)
+            ).fetchall()
+            lines.append("")
+            lines.append("✅ تأییدهای دریافت ثبت‌شده توسط مشتری (۲۰ مورد اخیر):")
+            if ack_rows:
+                for ack in ack_rows:
+                    lines.append(
+                        f"{ack['name'] or ('قسمت #' + str(ack['product_id']))} | "
+                        f"{format_jalali_datetime(ack['acknowledged_at'])}"
+                    )
+            else:
+                lines.append("تأیید دریافت ثبت نشده است.")
+            admin_events = db.execute(
+                "SELECT action,details,created FROM admin_logs WHERE details LIKE ? ORDER BY id DESC LIMIT 20",
+                (f"%user={target_uid}%",)
+            ).fetchall()
+            lines.append("")
+            lines.append("🛡 رویدادهای مدیریتی مرتبط (۲۰ مورد اخیر):")
+            if admin_events:
+                for event in admin_events:
+                    lines.append(
+                        f"{event['action']} | {str(event['details'] or '')[:120]} | {format_jalali_datetime(event['created'])}"
+                    )
+            else:
+                lines.append("رویداد مدیریتی صریحاً مرتبطی در لاگ‌ها پیدا نشد.")
+            report = "\n".join(lines)
+            for start in range(0, len(report), 3500):
+                is_last_chunk = start + 3500 >= len(report)
+                markup = (TelegramInlineKeyboardMarkup([[
+                    InlineKeyboardButton("📚 مشاهده تاریخچه کامل و صفحه‌بندی‌شده", callback_data=f"customer_history_{target_uid}_0")
+                ]]) if is_last_chunk else None)
+                await update.message.reply_text(
+                    clean_user_message_text(report[start:start+3500]),
+                    reply_markup=markup
+                )
+            return
 
+        except Exception:
+            logging.exception("customer_lookup report failed for user %s", update.effective_user.id if update.effective_user else "unknown")
+            await update.message.reply_text(
+                "در ساخت گزارش پرونده مشتری خطایی رخ داد. لطفاً دوباره از بخش «جستجوی پرونده مشتری» تلاش کنید.",
+                reply_markup=persistent_admin_keyboard("admin")
+            )
+            return
     if state == "archive_search":
         if len(text_value) < 2:
             await update.message.reply_text("برای جست‌وجو حداقل دو نویسه بفرستید."); return

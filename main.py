@@ -247,6 +247,16 @@ CREATE TABLE IF NOT EXISTS subscription_reminders (
     sent_at TEXT NOT NULL,
     PRIMARY KEY(user_id, end_date, days_before)
 );
+CREATE TABLE IF NOT EXISTS vip_selection_reminders (
+    period_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    reminder_no INTEGER NOT NULL,
+    sent_at TEXT NOT NULL,
+    remaining_quota INTEGER NOT NULL,
+    PRIMARY KEY(period_id, reminder_no)
+);
+CREATE INDEX IF NOT EXISTS idx_vip_selection_reminders_user
+    ON vip_selection_reminders(user_id, period_id);
 CREATE TABLE IF NOT EXISTS content_delivery_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL,
@@ -490,6 +500,10 @@ db.execute("""UPDATE series_completion SET actual_episode_count=(
 ) WHERE actual_episode_count=0""")
 ensure_column("episode_batch_items", "file_unique_id", "TEXT")
 ensure_column("episode_batch_items", "file_name", "TEXT")
+# Keep the live Telegram status message linked to its durable upload session.
+# This prevents status updates from becoming detached after user_data is rebuilt.
+ensure_column("episode_batch_sessions", "status_chat_id", "INTEGER")
+ensure_column("episode_batch_sessions", "status_message_id", "INTEGER")
 # One-time, non-destructive backfill: preserve the current ID-based episode order.
 for _ep in db.execute(
     "SELECT id,parent_id FROM products WHERE category='episode' AND episode_number IS NULL ORDER BY parent_id,id"
@@ -4406,7 +4420,9 @@ def _load_episode_batch_collecting(session_id=None):
         return {
             "session_id": sid, "parent_id": int(session["parent_id"]),
             "parent_name": session["parent_name"],
-            "expected_count": int(session["expected_count"]), "items": items
+            "expected_count": int(session["expected_count"]), "items": items,
+            "status_chat_id": session["status_chat_id"],
+            "status_message_id": session["status_message_id"]
         }
     except Exception:
         log.exception("Could not restore episode batch session from database")
@@ -4450,81 +4466,73 @@ def _episode_batch_queue_view(collecting, confirming=False):
     return "\n".join(lines), TelegramInlineKeyboardMarkup(keyboard)
 
 
+def _save_episode_batch_status_reference(collecting):
+    """Persist the Telegram message used for the live upload progress report."""
+    session_id = collecting.get("session_id")
+    chat_id = collecting.get("status_chat_id")
+    message_id = collecting.get("status_message_id")
+    if not session_id or not chat_id or not message_id:
+        return
+    try:
+        db.execute(
+            "UPDATE episode_batch_sessions SET status_chat_id=?,status_message_id=?,updated_at=? "
+            "WHERE id=? AND status='collecting'",
+            (int(chat_id), int(message_id), stamp(), int(session_id))
+        )
+        db.commit()
+    except Exception:
+        log.exception("Could not persist episode batch status message reference (session_id=%s)", session_id)
+
+
 async def _edit_episode_batch_status(bot, collecting, chat_id, text_value, markup=None):
-    """Update the single live upload-status message, with flood-limit recovery.
-
-    Telegram may temporarily reject rapid edits while an album is arriving.
-    Retry those edits after Telegram's requested delay. If the stored message
-    can no longer be edited, create one replacement and retain its identifiers
-    so later uploads continue editing that replacement rather than spamming
-    the chat with one status message per file.
-
-    Returns True when the current status is visible, False only when both the
-    edit/retry and replacement-send paths fail. A not-modified response counts
-    as success because Telegram already displays the requested status.
-    """
+    # Prefer editing the current status message. If Telegram rejects the edit
+    # (for example, because the original message is no longer editable), create
+    # one replacement and remember its ID so subsequent uploads edit that same
+    # replacement instead of generating a new message for every file.
     message_id = collecting.get("status_message_id")
     target_chat_id = collecting.get("status_chat_id") or chat_id
     safe_text = clean_user_message_text(text_value)
-
     if message_id:
-        for attempt in range(2):
-            try:
-                await bot.edit_message_text(
-                    chat_id=target_chat_id, message_id=message_id,
-                    text=safe_text, reply_markup=markup
-                )
-                collecting["status_update_failed"] = False
-                return True
-            except Exception as exc:
-                error_text = str(exc).lower()
-                if "message is not modified" in error_text:
-                    collecting["status_update_failed"] = False
-                    return True
-
-                # python-telegram-bot RetryAfter exposes retry_after. Do not
-                # immediately send a replacement for a temporary flood limit.
-                retry_after = getattr(exc, "retry_after", None)
-                if retry_after is not None and attempt == 0:
-                    try:
-                        delay = max(0.1, float(retry_after))
-                    except (TypeError, ValueError):
-                        delay = 1.0
-                    log.warning(
-                        "Telegram rate-limited episode batch status edit; retrying after %.2fs "
-                        "(chat_id=%s, message_id=%s)",
-                        delay, target_chat_id, message_id
-                    )
-                    await asyncio.sleep(delay + 0.15)
-                    continue
-
-                log.warning(
-                    "Could not update the existing episode batch status message "
-                    "(chat_id=%s, message_id=%s): %s; creating one replacement",
-                    target_chat_id, message_id, exc
-                )
-                break
+        try:
+            result = await bot.edit_message_text(
+                chat_id=target_chat_id, message_id=message_id,
+                text=safe_text, reply_markup=markup
+            )
+            collecting["status_chat_id"] = target_chat_id
+            collecting["status_message_id"] = message_id
+            _save_episode_batch_status_reference(collecting)
+            return result
+        except Exception as exc:
+            if "message is not modified" in str(exc).lower():
+                # The existing message already shows the current status.
+                collecting["status_chat_id"] = target_chat_id
+                collecting["status_message_id"] = message_id
+                _save_episode_batch_status_reference(collecting)
+                return None
+            log.warning(
+                "Could not update the existing episode batch status message "
+                "(chat_id=%s, message_id=%s): %s; creating one replacement",
+                target_chat_id, message_id, exc
+            )
     else:
         log.warning(
             "Episode batch status message ID is missing (chat_id=%s); creating a replacement",
             target_chat_id
         )
-
     try:
         replacement = await bot.send_message(
             chat_id=target_chat_id, text=safe_text, reply_markup=markup
         )
         collecting["status_message_id"] = replacement.message_id
         collecting["status_chat_id"] = replacement.chat_id
-        collecting["status_update_failed"] = False
-        return True
+        _save_episode_batch_status_reference(collecting)
+        return replacement
     except Exception:
-        collecting["status_update_failed"] = True
         log.exception(
             "Could not create replacement episode batch status message (chat_id=%s)",
             target_chat_id
         )
-        return False
+        return None
 
 
 def _reschedule_episode_batch(context, user_id, chat_id):
@@ -4777,10 +4785,11 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         collecting = context.user_data["episode_batch_collect"]
         status_text, status_markup = _episode_batch_queue_view(collecting)
         status_message = await q.message.reply_text(
-            f"تعداد فایل‌های مورد انتظار: {expected}\nاکنون فایل‌ها را از گالری ارسال کنید. وضعیت دریافت در همین پیام به‌روزرسانی می‌شود.",
+            status_text + "\n\nاکنون فایل‌ها را ارسال کنید؛ این گزارش پس از هر دریافت به‌روزرسانی می‌شود.",
             reply_markup=status_markup)
         collecting["status_message_id"] = status_message.message_id
         collecting["status_chat_id"] = status_message.chat_id
+        _save_episode_batch_status_reference(collecting)
         return
 
     if action.startswith("episode_batch_resume_"):
@@ -4803,6 +4812,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # Reuse the selected session message as the live queue status message.
         collecting["status_message_id"] = q.message.message_id
         collecting["status_chat_id"] = q.message.chat_id
+        _save_episode_batch_status_reference(collecting)
         if len(collecting["items"]) >= int(collecting.get("expected_count", 1)):
             await _edit_episode_batch_status(context.bot, collecting, q.message.chat_id,
                 "✅ همه فایل‌های مورد انتظار قبلاً دریافت شده‌اند؛ پیش‌نمایش ثبت آماده می‌شود.",
@@ -6515,6 +6525,11 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 f"{format_jalali_date(parse_date(period['end_date']))} | پرداخت: {payment}"
             )
             lines.append(f"سهمیه: {quota} | انتخاب‌شده: {used} | باقی‌مانده: {max(0, quota-used)}")
+            reminder_count = int(db.execute(
+                "SELECT COUNT(*) FROM vip_selection_reminders WHERE period_id=? AND user_id=?",
+                (int(period["id"]), uid)
+            ).fetchone()[0])
+            lines.append(f"یادآوری استفاده از سهمیه: {reminder_count} از ۲ پیام ارسال‌شده")
             selections = db.execute(
                 "SELECT x.series_id,x.selected_at,p.name FROM vip_period_selections x "
                 "LEFT JOIN products p ON p.id=x.series_id "
@@ -9245,18 +9260,24 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if state == "customer_lookup":
-        context.user_data.pop("admin_state", None)
+        # Keep the lookup state active across invalid, ambiguous and successful
+        # searches. Previously it was cleared before parsing, so a second query
+        # (for example after an ambiguous name) fell through to the generic
+        # admin text handler and appeared to freeze the customer submenu.
+        context.user_data["admin_state"] = "customer_lookup"
         try:
-            query = text_value.strip()
+            query = text_value.strip().translate(
+                str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+            )
             if not query:
-                await update.message.reply_text("شناسه، نام کاربری یا شماره سفارش خالی است. دوباره جست‌وجو را باز کنید.")
+                await update.message.reply_text("شناسه، نام کاربری یا شماره سفارش خالی است. همین‌جا عبارت جست‌وجوی دیگری بفرستید.", reply_markup=persistent_admin_keyboard("admin"))
                 return
             user_row = None
             order_focus = None
             if query.lower().startswith("order:"):
                 raw_order = query.split(":", 1)[1].strip().lstrip("#")
                 if not raw_order.isdigit():
-                    await update.message.reply_text("شماره سفارش نامعتبر است؛ نمونه درست: order:12")
+                    await update.message.reply_text("شماره سفارش نامعتبر است؛ نمونه درست: order:12. دوباره جست‌وجو کنید.", reply_markup=persistent_admin_keyboard("admin"))
                     return
                 order_focus = int(raw_order)
                 order_row = db.execute("SELECT user_id FROM orders WHERE id=?", (order_focus,)).fetchone()
@@ -9306,7 +9327,8 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                                 for r in name_matches
                             )
                             await update.message.reply_text(
-                                "چند مشتری با این نام پیدا شدند؛ برای جلوگیری از انتخاب اشتباه، با شناسه جست‌وجو کنید:\n" + candidates
+                                "چند مشتری با این نام پیدا شدند؛ برای جلوگیری از انتخاب اشتباه، شناسه عددی یکی از آن‌ها را همین‌جا وارد کنید:\n" + candidates,
+                                reply_markup=persistent_admin_keyboard("admin")
                             )
                             return
                         user_row = name_matches[0] if name_matches else None
@@ -9317,11 +9339,12 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                             elif partial_rows:
                                 await update.message.reply_text(
                                     "چند مشتری با این عبارت پیدا شدند؛ برای انتخاب دقیق، شناسه عددی را بفرستید:\n"
-                                    + _format_customer_candidates(partial_rows, partial_total)
+                                    + _format_customer_candidates(partial_rows, partial_total),
+                                    reply_markup=persistent_admin_keyboard("admin")
                                 )
                                 return
             if not user_row:
-                await update.message.reply_text("مشتری یا سفارش موردنظر پیدا نشد.", reply_markup=persistent_admin_keyboard("admin"))
+                await update.message.reply_text("مشتری یا سفارش موردنظر پیدا نشد. شناسه، نام کاربری یا order:شماره را دوباره وارد کنید.", reply_markup=persistent_admin_keyboard("admin"))
                 return
             target_uid = int(user_row["id"])
             sub = db.execute("SELECT start_date,end_date,status FROM subscriptions WHERE user_id=?", (target_uid,)).fetchone()
@@ -9373,7 +9396,9 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 pass
             orders = db.execute("""SELECT o.id,o.product_id,o.amount,o.status,o.created,o.receipt_file_id,o.receipt_type,p.name AS product_name
                 FROM orders o LEFT JOIN products p ON p.id=o.product_id
-                WHERE o.user_id=? ORDER BY o.id DESC LIMIT 50""", (target_uid,)).fetchall()
+                WHERE o.user_id=?
+                ORDER BY CASE WHEN o.id=? THEN 0 ELSE 1 END, o.id DESC LIMIT 50""",
+                (target_uid, order_focus)).fetchall()
             orphan_receipts = db.execute(
                 """SELECT r.order_id,r.amount,r.status,r.receipt_type,r.created,r.product_id,p.name AS product_name
                    FROM payment_receipts r LEFT JOIN products p ON p.id=r.product_id
@@ -9388,6 +9413,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 f"نام و نام خانوادگی: {' '.join(x for x in (user_row['first_name'], user_row['last_name']) if x) or 'ثبت نشده'}",
                 f"نام کاربری: @{user_row['username']}" if user_row["username"] else "نام کاربری: ثبت نشده",
                 f"تاریخ ثبت: {format_jalali_datetime(user_row['created'])}",
+                *( [f"🔎 سفارش مورد جست‌وجو: #{order_focus}"] if order_focus is not None else [] ),
                 sub_text,
                 "",
                 f"🧾 سفارش‌ها (حداکثر ۵۰ مورد): {len(orders)}",
@@ -9558,9 +9584,11 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             report = "\n".join(lines)
             for start in range(0, len(report), 3500):
                 is_last_chunk = start + 3500 >= len(report)
-                markup = (TelegramInlineKeyboardMarkup([[
-                    InlineKeyboardButton("📚 مشاهده تاریخچه کامل و صفحه‌بندی‌شده", callback_data=f"customer_history_{target_uid}_0")
-                ]]) if is_last_chunk else None)
+                markup = (TelegramInlineKeyboardMarkup([
+                    [InlineKeyboardButton("📚 مشاهده تاریخچه کامل و صفحه‌بندی‌شده", callback_data=f"customer_history_{target_uid}_0")],
+                    [InlineKeyboardButton("🔎 جست‌وجوی مشتری دیگر", callback_data="customer_lookup")],
+                    [InlineKeyboardButton("⚙️ بازگشت به پنل مدیریت", callback_data="admin")],
+                ]) if is_last_chunk else None)
                 await update.message.reply_text(
                     clean_user_message_text(report[start:start+3500]),
                     reply_markup=markup
@@ -9568,6 +9596,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
 
         except Exception:
+            context.user_data["admin_state"] = "customer_lookup"
             logging.exception("customer_lookup report failed for user %s", update.effective_user.id if update.effective_user else "unknown")
             await update.message.reply_text(
                 "در ساخت گزارش پرونده مشتری خطایی رخ داد. لطفاً دوباره از بخش «جستجوی پرونده مشتری» تلاش کنید.",
@@ -10238,6 +10267,16 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 pass
             await msg.reply_text("فایل پشتیبان قابل تأیید نیست؛ پایگاه داده فعلی تغییری نکرد.")
         return
+    active_batch = context.user_data.get("episode_batch_collect")
+    if active_batch and active_batch.get("session_id"):
+        active_session = db.execute(
+            "SELECT id FROM episode_batch_sessions WHERE id=? AND status='collecting'",
+            (int(active_batch["session_id"]),)
+        ).fetchone()
+        if active_session:
+            # The durable collecting session is authoritative for media uploads;
+            # an unrelated menu interaction must not silently detach the progress report.
+            context.user_data["admin_state"] = "episode_batch_collect"
     if not admin_can_text_state(update.effective_user.id, context.user_data.get("admin_state")):
         await update.message.reply_text("سطح دسترسی شما اجازه بارگذاری این فایل را نمی‌دهد.")
         return
@@ -10297,19 +10336,11 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if received >= expected:
             collecting["items"] = sorted(items, key=lambda x: int(x["message_id"]))[:expected]
         context.user_data["episode_batch_collect"] = collecting
+        _save_episode_batch_status_reference(collecting)
         # Refresh the original status message after every successfully persisted
         # file, including the final slot, so the tick and remaining count stay exact.
         status_text, status_markup = _episode_batch_queue_view(collecting)
-        status_updated = await _edit_episode_batch_status(
-            context.bot, collecting, msg.chat_id, status_text, status_markup
-        )
-        if not status_updated:
-            # The files are already safely stored in the batch table. Tell the
-            # administrator explicitly that only the progress display failed.
-            await msg.reply_text(
-                "⚠️ فایل دریافت و در صف ذخیره شد، اما پیام شمارندهٔ آپلود به‌روزرسانی نشد. "
-                "از دکمهٔ «بررسی فایل‌های آپلودشده» برای دیدن تعداد واقعی استفاده کنید."
-            )
+        await _edit_episode_batch_status(context.bot, collecting, msg.chat_id, status_text, status_markup)
         if received >= expected:
             await _finish_episode_batch_job(context, update.effective_user.id, msg.chat_id)
         return
@@ -10486,6 +10517,93 @@ async def send_subscription_reminders(context: ContextTypes.DEFAULT_TYPE):
         try:
             await context.bot.send_message(ADMIN_ID,
                 f"یادآوری انقضا ارسال شد: کاربر {row['user_id']} | {label} تا پایان اشتراک")
+        except Exception:
+            pass
+
+
+async def send_vip_selection_reminders(context: ContextTypes.DEFAULT_TYPE):
+    """Send at most two selection reminders during each active VIP period.
+
+    The reminders are due around one-third and two-thirds of the period. They
+    are sent only while the period is active and the user still has unused
+    selection quota. A unique period/reminder key prevents duplicate sends.
+    """
+    current = now()
+    periods = db.execute(
+        "SELECT * FROM vip_subscription_periods "
+        "WHERE start_date<=? AND end_date>? ORDER BY end_date ASC,id ASC",
+        (stamp(current), stamp(current)),
+    ).fetchall()
+    for period in periods:
+        user_id = int(period["user_id"])
+        period_id = int(period["id"])
+        if (vip_migration_access_blocked(user_id)
+                or not subscription_is_valid(user_id, current)
+                or is_subscription_suspended(user_id)):
+            continue
+        quota_total = max(0, int(period["quota_total"] or 0))
+        used = int(db.execute(
+            "SELECT COUNT(*) FROM vip_period_selections WHERE period_id=? AND user_id=?",
+            (period_id, user_id),
+        ).fetchone()[0])
+        remaining = max(0, quota_total - used)
+        if remaining <= 0:
+            continue
+        start_dt = parse_date(period["start_date"])
+        end_dt = parse_date(period["end_date"])
+        duration = (end_dt - start_dt).total_seconds()
+        elapsed = (current - start_dt).total_seconds()
+        if duration <= 0:
+            continue
+        progress = max(0.0, min(1.0, elapsed / duration))
+        # Two gentle reminders: approximately one-third and two-thirds into the period.
+        due_no = 2 if progress >= (2.0 / 3.0) else (1 if progress >= (1.0 / 3.0) else 0)
+        if due_no == 0:
+            continue
+        # Send only the earliest missing reminder. If the bot was offline, the
+        # second reminder is held until at least seven days after the first.
+        sent_rows = db.execute(
+            "SELECT reminder_no,sent_at FROM vip_selection_reminders WHERE period_id=? ORDER BY reminder_no",
+            (period_id,),
+        ).fetchall()
+        sent_numbers = {int(r["reminder_no"]) for r in sent_rows}
+        next_no = 1 if 1 not in sent_numbers else (2 if 2 not in sent_numbers else 0)
+        if next_no == 0 or next_no > due_no:
+            continue
+        if next_no == 2:
+            first = next((r for r in sent_rows if int(r["reminder_no"]) == 1), None)
+            if first and (current - parse_date(first["sent_at"])).total_seconds() < 7 * 86400:
+                continue
+        try:
+            await context.bot.send_message(
+                chat_id=user_id,
+                text=(
+                    "🌟 مشترک گرامی Diamond VIP\n\n"
+                    f"اشتراک VIP شما همچنان فعال است و {remaining} سهمیه انتخاب سریال برایتان باقی مانده است.\n\n"
+                    "برای استفاده از سهمیه‌های خود وارد ربات شوید و از مسیر زیر اقدام کنید:\n"
+                    "👤 منوی کاربران ← انتخاب سریال‌های VIP\n\n"
+                    "مهلت انتخاب سهمیه‌ها تا پایان دوره اشتراک شماست. 💎"
+                ),
+                reply_markup=TelegramInlineKeyboardMarkup([[
+                    InlineKeyboardButton("🔢 انتخاب سهمیه‌های VIP", callback_data="vip_catalog")
+                ]]),
+                protect_content=True,
+            )
+        except Exception as exc:
+            log.warning("Could not send VIP selection reminder user=%s period=%s: %s", user_id, period_id, exc)
+            continue
+        db.execute(
+            "INSERT OR IGNORE INTO vip_selection_reminders(period_id,user_id,reminder_no,sent_at,remaining_quota) "
+            "VALUES(?,?,?,?,?)",
+            (period_id, user_id, next_no, stamp(current), remaining),
+        )
+        db.commit()
+        try:
+            await context.bot.send_message(
+                ADMIN_ID,
+                f"یادآوری سهمیه VIP ارسال شد | کاربر: {user_id} | دوره: {period_id} "
+                f"| یادآوری: {next_no}/2 | سهمیه باقی‌مانده: {remaining}",
+            )
         except Exception:
             pass
 
@@ -10757,6 +10875,7 @@ def build_application():
         app.job_queue.run_repeating(expire_subscriptions, interval=900, first=30)
         app.job_queue.run_repeating(expire_unpaid_pending_orders, interval=300, first=45)
         app.job_queue.run_repeating(send_subscription_reminders, interval=3600, first=90)
+        app.job_queue.run_repeating(send_vip_selection_reminders, interval=3600, first=150)
         app.job_queue.run_repeating(retry_vip_deliveries, interval=300, first=120)
     else:
         log.warning("JobQueue unavailable; expiry, reminders and delivery retries are disabled.")

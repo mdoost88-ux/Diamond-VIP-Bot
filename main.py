@@ -936,6 +936,29 @@ def money(value):
     return f"{int(value):,} تومان"
 
 
+import html as _html_lib
+
+_CARD_RULE = "─" * 14
+
+
+def _esc(value):
+    """Escape dynamic text (names, usernames) before placing it in a Telegram HTML message."""
+    return _html_lib.escape(str(value if value is not None else ""), quote=False)
+
+
+def card_message(title, rows=(), note=None):
+    """Consistent customer-facing card: bold title, thin rule, label/value rows, optional note.
+
+    Presentation only. Every dynamic value is HTML-escaped; send with parse_mode="HTML".
+    """
+    parts = [f"<b>{_esc(title)}</b>", _CARD_RULE]
+    for label, value in rows:
+        parts.append(f"{_esc(label)}: <b>{_esc(value)}</b>")
+    if note:
+        parts += ["", f"<i>{_esc(note)}</i>"]
+    return "\n".join(parts)
+
+
 def main_keyboard(admin=False):
     """Render the customer menu unchanged; the owner gets catalogue-only access here."""
     if admin:
@@ -1354,7 +1377,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data["nav_history"] = []
     context.user_data["nav_keyboard"] = "home"
     await update.message.reply_text(
-        "💎 به مرکز Diamond خوش آمدید.\nیکی از بخش‌ها را انتخاب کنید:",
+        card_message("💎 به مرکز Diamond خوش آمدید", note="یکی از بخش‌ها را انتخاب کنید"),
+        parse_mode="HTML",
         reply_markup=persistent_home_keyboard(is_admin(user.id))
     )
     if context.args and context.args[0].startswith("dl_"):
@@ -3348,6 +3372,61 @@ async def resend_vip_content(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await update.callback_query.message.reply_text("ارسال لینک مجدد فعلاً ناموفق بود؛ کمی بعد دوباره تلاش کنید.")
 
 
+def _norm_search_text(value):
+    """Normalize Persian/Arabic variants and digits so customer search is forgiving."""
+    text = unicodedata.normalize("NFKC", str(value or ""))
+    text = text.replace("\u064a", "\u06cc").replace("\u0643", "\u06a9").replace("\u200c", " ")
+    text = text.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+    return " ".join(text.lower().split())
+
+
+def customer_search_users(query, limit=10):
+    """Read-only partial search over username and first/last name. Returns (rows, total)."""
+    needle = _norm_search_text(str(query or "").lstrip("@"))
+    if len(needle) < 2:
+        return [], 0
+    matches = []
+    for row in db.execute("SELECT id,username,created,first_name,last_name FROM users ORDER BY id").fetchall():
+        first, last = row["first_name"] or "", row["last_name"] or ""
+        haystacks = (
+            _norm_search_text(row["username"]),
+            _norm_search_text(f"{first} {last}"),
+            _norm_search_text(f"{last} {first}"),
+        )
+        if any(needle in h for h in haystacks if h):
+            matches.append(row)
+    return matches[:limit], len(matches)
+
+
+def customer_user_row_from_ledgers(user_id):
+    """Build a read-only customer row for someone who has records but no users-table row."""
+    uid = int(user_id)
+    stamps = []
+    for sql in (
+        "SELECT MIN(created) FROM orders WHERE user_id=?",
+        "SELECT MIN(created) FROM payment_receipts WHERE user_id=?",
+        "SELECT MIN(created_at) FROM vip_subscription_periods WHERE user_id=?",
+        "SELECT MIN(start_date) FROM subscriptions WHERE user_id=?",
+    ):
+        value = db.execute(sql, (uid,)).fetchone()[0]
+        if value:
+            stamps.append(value)
+    if not stamps:
+        return None
+    return {"id": uid, "username": None, "created": min(stamps), "first_name": None, "last_name": None}
+
+
+def _format_customer_candidates(rows, total):
+    lines = []
+    for r in rows:
+        name = " ".join(x for x in (r["first_name"], r["last_name"]) if x) or "بدون نام"
+        lines.append(f"{name} | @{r['username'] or 'بدون نام کاربری'} | شناسه {r['id']}")
+    text = "\n".join(lines)
+    if total > len(rows):
+        text += f"\n… و {total - len(rows)} مورد دیگر؛ عبارت جست‌وجو را دقیق‌تر کنید."
+    return text
+
+
 async def render_customer_history(message, user_id, offset=0):
     """Render a complete, paginated timeline from the canonical customer ledgers."""
     uid = int(user_id)
@@ -3377,6 +3456,14 @@ async def render_customer_history(message, user_id, offset=0):
                    NULL
             FROM vip_period_selections x LEFT JOIN products p ON p.id=x.series_id WHERE x.user_id=?
             UNION ALL
+            SELECT x.selected_at,'انتخاب VIP قدیمی',x.id,'قطعی',
+                   COALESCE(p.name,'سریال حذف‌شده') || ' | دوره #' || x.period_id,
+                   NULL
+            FROM vip_series_selections x LEFT JOIN products p ON p.id=x.series_id
+            WHERE x.user_id=? AND NOT EXISTS (
+                SELECT 1 FROM vip_period_selections y
+                WHERE y.user_id=x.user_id AND y.series_id=x.series_id AND y.period_id=x.period_id)
+            UNION ALL
             SELECT d.attempted_at,'تلاش تحویل',d.id,d.status,
                    COALESCE(p.name,'قسمت حذف‌شده') || ' | ' || d.access_type || ' | ' ||
                    d.event_type || ' | ' || COALESCE(d.error_text,''),
@@ -3404,7 +3491,7 @@ async def render_customer_history(message, user_id, offset=0):
             FROM admin_logs l WHERE l.details LIKE ?
         ) AS customer_events
     """
-    params = (uid, uid, uid, uid, uid, uid, uid, uid, f"%user={uid}%")
+    params = (uid, uid, uid, uid, uid, uid, uid, uid, uid, f"%user={uid}%")
     total = int(db.execute("SELECT COUNT(*) FROM (" + event_sql + ")", params).fetchone()[0])
     rows = db.execute(
         event_sql + " ORDER BY event_at DESC,item_id DESC LIMIT ? OFFSET ?",
@@ -6237,16 +6324,16 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             duration_text = f"{max(0, (end_date.date() - start_date.date()).days)} روز"
         status_text = ("تعلیق‌شده ⛔" if sub["status"] == "suspended"
                        else ("فعال ✅" if active else "منقضی شده ⛔"))
-        details = (
-            "📅 وضعیت اشتراک VIP شما\n\n"
-            f"وضعیت: {status_text}\n"
-            f"تاریخ شروع: {format_jalali_date(display_start)}\n"
-            f"تاریخ انقضا: {format_jalali_date(display_end)}\n"
-            f"مدت اشتراک: {duration_text}\n"
-            f"روزهای باقی‌مانده: {remaining_days if active else 0}"
-        )
+        details = card_message("📅 وضعیت اشتراک VIP شما", [
+            ("وضعیت", status_text),
+            ("تاریخ شروع", format_jalali_date(display_start)),
+            ("تاریخ انقضا", format_jalali_date(display_end)),
+            ("مدت اشتراک", duration_text),
+            ("روزهای باقی‌مانده", remaining_days if active else 0),
+        ])
         await q.message.reply_text(
             details,
+            parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup(
                 ([[InlineKeyboardButton("📚 انتخاب سریال‌های VIP", callback_data="vip_catalog")]] if active and vip_catalog_requires_selection() else []) +
                 [[InlineKeyboardButton("📚 محتوای دریافت‌شده در VIP", callback_data="vip_history")]] +
@@ -6293,9 +6380,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         total_pages = max(1, (total_orders + page_size - 1) // page_size)
         current_page = history_offset // page_size + 1
         lines = [
-            "🧾 گزارش خرید تکی سریال‌ها",
-            f"صفحه {current_page} از {total_pages} | مجموع سفارش‌ها: {total_orders}",
-            "هر قسمت فقط یک‌بار ارسال موفق می‌شود؛ دریافت مجدد فقط قسمت‌های باقی‌مانده را بررسی می‌کند.",
+            "<b>گزارش خرید تکی سریال‌ها</b>",
+            _CARD_RULE,
+            f"صفحه {current_page} از {total_pages} | مجموع سفارش‌ها: <b>{total_orders}</b>",
+            "<i>هر قسمت فقط یک‌بار ارسال موفق می‌شود؛ دریافت مجدد فقط قسمت‌های باقی‌مانده را بررسی می‌کند.</i>",
             ""
         ]
         buttons = []
@@ -6305,7 +6393,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             series_id = int(order["product_id"])
             series_name = order["series_name"] or f"سریال حذف‌شده #{series_id}"
             payment = {"pending": "در انتظار پرداخت/بررسی", "approved": "پرداخت تأییدشده", "rejected": "ردشده"}.get(order["status"], order["status"])
-            lines.append(f"سفارش #{order['id']} | {series_name} | {money(order['amount'])} | وضعیت پرداخت: {payment}")
+            lines.append(f"<b>سفارش #{order['id']}</b> | {_esc(series_name)}")
+            lines.append(f"{money(order['amount'])} | وضعیت پرداخت: <b>{_esc(payment)}</b>")
             if order["status"] == "approved":
                 summary = get_series_delivery_summary(uid, series_id)
                 lines.append(
@@ -6334,6 +6423,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         buttons.extend(home_menu_button_rows(is_admin(uid)))
         await q.edit_message_text(
             clean_user_message_text("\n".join(lines)),
+            parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup(buttons, navigation=True)
         )
         return
@@ -9125,6 +9215,8 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     ).fetchone()
                 if order_row:
                     user_row = db.execute("SELECT id,username,created,first_name,last_name FROM users WHERE id=?", (order_row["user_id"],)).fetchone()
+                    if not user_row:
+                        user_row = customer_user_row_from_ledgers(order_row["user_id"])
             else:
                 normalized = query.lstrip("@").strip()
                 if normalized.isdigit():
@@ -9137,12 +9229,17 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                                 "SELECT user_id FROM payment_receipts WHERE order_id=?", (int(normalized),)
                             ).fetchone()
                         if order_row:
+                            resolved_uid = int(order_row["user_id"])
                             user_row = db.execute(
                                 "SELECT id,username,created,first_name,last_name FROM users WHERE id=?",
-                                (order_row["user_id"],)
+                                (resolved_uid,)
                             ).fetchone()
+                            if not user_row:
+                                user_row = customer_user_row_from_ledgers(resolved_uid)
                             if user_row:
                                 order_focus = int(normalized)
+                    if not user_row:
+                        user_row = customer_user_row_from_ledgers(int(normalized))
                 else:
                     user_row = db.execute("SELECT id,username,created,first_name,last_name FROM users WHERE LOWER(username)=LOWER(?)", (normalized,)).fetchone()
                     if not user_row:
@@ -9162,6 +9259,16 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                             )
                             return
                         user_row = name_matches[0] if name_matches else None
+                        if not user_row:
+                            partial_rows, partial_total = customer_search_users(normalized)
+                            if len(partial_rows) == 1 and partial_total == 1:
+                                user_row = partial_rows[0]
+                            elif partial_rows:
+                                await update.message.reply_text(
+                                    "چند مشتری با این عبارت پیدا شدند؛ برای انتخاب دقیق، شناسه عددی را بفرستید:\n"
+                                    + _format_customer_candidates(partial_rows, partial_total)
+                                )
+                                return
             if not user_row:
                 await update.message.reply_text("مشتری یا سفارش موردنظر پیدا نشد.", reply_markup=persistent_admin_keyboard("admin"))
                 return
@@ -9193,6 +9300,26 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 else:
                     status_text = "منقضی/وقفه"
                 sub_text = (f"اشتراک VIP: {status_text} | شروع: {format_jalali_date(display_start)} | پایان: {format_jalali_date(display_end)}")
+            display_period = None
+            for _p in db.execute(
+                "SELECT * FROM vip_subscription_periods WHERE user_id=? ORDER BY start_date DESC,id DESC", (target_uid,)
+            ).fetchall():
+                if parse_date(_p["start_date"]) <= now_dt < parse_date(_p["end_date"]):
+                    display_period = _p
+                    break
+            if display_period:
+                _used = int(db.execute("SELECT COUNT(*) FROM vip_period_selections WHERE period_id=?",
+                                       (int(display_period["id"]),)).fetchone()[0])
+                _total = int(display_period["quota_total"])
+                sub_text += (f"\nدوره فعلی: #{display_period['id']} | سهمیه {_total} | "
+                             f"مصرف‌شده {_used} | باقی‌مانده {max(0, _total - _used)}")
+            else:
+                sub_text += "\nدوره فعلی: دوره فعالی در این لحظه وجود ندارد"
+            try:
+                if vip_migration_access_blocked(target_uid):
+                    sub_text += "\n⚠️ دسترسی VIP این مشتری تا تعیین‌تکلیف «بررسی اشتراک‌های قدیمی» مسدود است."
+            except Exception:
+                pass
             orders = db.execute("""SELECT o.id,o.product_id,o.amount,o.status,o.created,o.receipt_file_id,o.receipt_type,p.name AS product_name
                 FROM orders o LEFT JOIN products p ON p.id=o.product_id
                 WHERE o.user_id=? ORDER BY o.id DESC LIMIT 50""", (target_uid,)).fetchall()
@@ -9252,13 +9379,33 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 f"💰 جمع پرداخت‌های تأییدشده: {money(financial['approved_total'])} | "
                 f"مبالغ در انتظار: {money(financial['pending_total'])} | تعداد سفارش: {financial['order_count']}"
             )
-            approved_products = db.execute("""SELECT DISTINCT p.id,p.name FROM orders o JOIN products p ON p.id=o.product_id
-                WHERE o.user_id=? AND o.status='approved' AND o.product_id>0 AND p.category='series'
-                ORDER BY p.name""", (target_uid,)).fetchall()
+            approved_products = db.execute("""SELECT o.id AS order_id,o.product_id,o.amount,o.created,
+                       p.name,p.category,p.active,p.deleted_at,p.parent_id,pp.name AS parent_name
+                FROM orders o LEFT JOIN products p ON p.id=o.product_id
+                LEFT JOIN products pp ON pp.id=p.parent_id
+                WHERE o.user_id=? AND o.status='approved' AND o.product_id>0
+                  AND p.category='series'
+                ORDER BY o.created DESC,o.id DESC""", (target_uid,)).fetchall()
             lines.append("")
-            lines.append("🔐 خریدهای تکی تأییدشده:")
+            lines.append(f"🔐 خریدهای تکی تأییدشده: {len(approved_products)}")
             if approved_products:
-                lines.extend([f"• {p['name']} (شناسه محصول {p['id']})" for p in approved_products])
+                for p in approved_products[:30]:
+                    if p["name"] is None:
+                        title = f"محصول ناموجود (شناسه {p['product_id']})"
+                    elif p["category"] == "episode":
+                        title = f"قسمت «{p['name']}» از سریال {p['parent_name'] or p['parent_id']} (دسترسی تکی بر پایه شناسه سریال است)"
+                    else:
+                        title = p["name"]
+                    flags = []
+                    if p["name"] is not None and (p["deleted_at"] or not p["active"]):
+                        flags.append("غیرفعال/حذف‌شده از کاتالوگ")
+                    flag_text = f" | ⚠️ {'، '.join(flags)}" if flags else ""
+                    lines.append(
+                        f"• {title} | سفارش #{p['order_id']} | {money(p['amount'])} | "
+                        f"{format_jalali_datetime(p['created'])}{flag_text}"
+                    )
+                if len(approved_products) > 30:
+                    lines.append(f"… و {len(approved_products) - 30} خرید دیگر (در تاریخچه کامل موجود است)")
                 lines.append("این خریدها مستقل از وضعیت اشتراک VIP هستند.")
             else:
                 lines.append("موردی ثبت نشده است.")
@@ -9283,24 +9430,35 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             else:
                 lines.append("دوره ثبت‌شده‌ای وجود ندارد.")
             selections = db.execute(
-                """SELECT selected.series_id,selected.period_id,selected.selected_at,p.name
+                """SELECT s.series_id,s.period_id,s.selected_at,s.legacy,p.name
                    FROM (
-                       SELECT series_id,period_id,selected_at FROM vip_period_selections WHERE user_id=?
-                       UNION
-                       SELECT series_id,period_id,selected_at FROM vip_series_selections WHERE user_id=?
-                   ) AS selected
-                   LEFT JOIN products p ON p.id=selected.series_id
-                   ORDER BY selected.selected_at DESC LIMIT 50""",
+                       SELECT series_id,period_id,selected_at,0 AS legacy
+                       FROM vip_period_selections WHERE user_id=?
+                       UNION ALL
+                       SELECT x.series_id,x.period_id,x.selected_at,1 AS legacy
+                       FROM vip_series_selections x
+                       WHERE x.user_id=? AND NOT EXISTS (
+                           SELECT 1 FROM vip_period_selections y
+                           WHERE y.user_id=x.user_id AND y.series_id=x.series_id AND y.period_id=x.period_id)
+                   ) AS s
+                   LEFT JOIN products p ON p.id=s.series_id
+                   ORDER BY s.selected_at DESC""",
                 (target_uid, target_uid)
             ).fetchall()
+            legacy_count = sum(1 for item in selections if item["legacy"])
             lines.append("")
-            lines.append("🎬 انتخاب‌های سریال VIP:")
+            lines.append(f"🎬 انتخاب‌های سریال VIP: {len(selections)}")
             if selections:
-                for item in selections:
+                for item in selections[:60]:
+                    label = "قدیمی/خارج از سهمیه دوره‌ها" if item["legacy"] else f"دوره #{item['period_id']}"
                     lines.append(
-                        f"دوره #{item['period_id']} | {item['name'] or ('سریال #' + str(item['series_id']))} | "
+                        f"{label} | {item['name'] or ('سریال #' + str(item['series_id']))} | "
                         f"{format_jalali_datetime(item['selected_at'])}"
                     )
+                if len(selections) > 60:
+                    lines.append(f"… و {len(selections) - 60} انتخاب دیگر (در تاریخچه کامل موجود است)")
+                if legacy_count:
+                    lines.append(f"توجه: {legacy_count} انتخاب قدیمی ثبت شده که در سهمیه «مصرف‌شده» دوره‌های بالا حساب نمی‌شود.")
             else:
                 lines.append("انتخابی ثبت نشده است.")
             deliveries = db.execute(

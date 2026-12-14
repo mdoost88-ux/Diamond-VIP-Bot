@@ -4451,29 +4451,80 @@ def _episode_batch_queue_view(collecting, confirming=False):
 
 
 async def _edit_episode_batch_status(bot, collecting, chat_id, text_value, markup=None):
-    # Keep every upload-status refresh on the original status message.
-    # Never create a replacement message here: doing so causes duplicate
-    # status messages whenever Telegram rejects a no-op edit or an old message.
+    """Update the single live upload-status message, with flood-limit recovery.
+
+    Telegram may temporarily reject rapid edits while an album is arriving.
+    Retry those edits after Telegram's requested delay. If the stored message
+    can no longer be edited, create one replacement and retain its identifiers
+    so later uploads continue editing that replacement rather than spamming
+    the chat with one status message per file.
+
+    Returns True when the current status is visible, False only when both the
+    edit/retry and replacement-send paths fail. A not-modified response counts
+    as success because Telegram already displays the requested status.
+    """
     message_id = collecting.get("status_message_id")
-    target_chat_id = collecting.get("status_chat_id", chat_id)
-    if not message_id:
-        log.error("Episode batch status message ID is missing; refusing to send a duplicate status message.")
-        return None
-    try:
-        return await bot.edit_message_text(
-            chat_id=target_chat_id, message_id=message_id,
-            text=clean_user_message_text(text_value), reply_markup=markup
-        )
-    except Exception as exc:
-        if "message is not modified" in str(exc).lower():
-            # The existing message already shows the current status.
-            return None
+    target_chat_id = collecting.get("status_chat_id") or chat_id
+    safe_text = clean_user_message_text(text_value)
+
+    if message_id:
+        for attempt in range(2):
+            try:
+                await bot.edit_message_text(
+                    chat_id=target_chat_id, message_id=message_id,
+                    text=safe_text, reply_markup=markup
+                )
+                collecting["status_update_failed"] = False
+                return True
+            except Exception as exc:
+                error_text = str(exc).lower()
+                if "message is not modified" in error_text:
+                    collecting["status_update_failed"] = False
+                    return True
+
+                # python-telegram-bot RetryAfter exposes retry_after. Do not
+                # immediately send a replacement for a temporary flood limit.
+                retry_after = getattr(exc, "retry_after", None)
+                if retry_after is not None and attempt == 0:
+                    try:
+                        delay = max(0.1, float(retry_after))
+                    except (TypeError, ValueError):
+                        delay = 1.0
+                    log.warning(
+                        "Telegram rate-limited episode batch status edit; retrying after %.2fs "
+                        "(chat_id=%s, message_id=%s)",
+                        delay, target_chat_id, message_id
+                    )
+                    await asyncio.sleep(delay + 0.15)
+                    continue
+
+                log.warning(
+                    "Could not update the existing episode batch status message "
+                    "(chat_id=%s, message_id=%s): %s; creating one replacement",
+                    target_chat_id, message_id, exc
+                )
+                break
+    else:
         log.warning(
-            "Could not update the existing episode batch status message "
-            "(chat_id=%s, message_id=%s): %s",
-            target_chat_id, message_id, exc
+            "Episode batch status message ID is missing (chat_id=%s); creating a replacement",
+            target_chat_id
         )
-        return None
+
+    try:
+        replacement = await bot.send_message(
+            chat_id=target_chat_id, text=safe_text, reply_markup=markup
+        )
+        collecting["status_message_id"] = replacement.message_id
+        collecting["status_chat_id"] = replacement.chat_id
+        collecting["status_update_failed"] = False
+        return True
+    except Exception:
+        collecting["status_update_failed"] = True
+        log.exception(
+            "Could not create replacement episode batch status message (chat_id=%s)",
+            target_chat_id
+        )
+        return False
 
 
 def _reschedule_episode_batch(context, user_id, chat_id):
@@ -10249,7 +10300,16 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # Refresh the original status message after every successfully persisted
         # file, including the final slot, so the tick and remaining count stay exact.
         status_text, status_markup = _episode_batch_queue_view(collecting)
-        await _edit_episode_batch_status(context.bot, collecting, msg.chat_id, status_text, status_markup)
+        status_updated = await _edit_episode_batch_status(
+            context.bot, collecting, msg.chat_id, status_text, status_markup
+        )
+        if not status_updated:
+            # The files are already safely stored in the batch table. Tell the
+            # administrator explicitly that only the progress display failed.
+            await msg.reply_text(
+                "⚠️ فایل دریافت و در صف ذخیره شد، اما پیام شمارندهٔ آپلود به‌روزرسانی نشد. "
+                "از دکمهٔ «بررسی فایل‌های آپلودشده» برای دیدن تعداد واقعی استفاده کنید."
+            )
         if received >= expected:
             await _finish_episode_batch_job(context, update.effective_user.id, msg.chat_id)
         return

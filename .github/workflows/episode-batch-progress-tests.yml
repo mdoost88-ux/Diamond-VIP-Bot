@@ -1,0 +1,24 @@
+name: Episode batch progress regression tests
+
+on:
+  push:
+    branches:
+      - fix/episode-batch-progress-20261216
+    paths:
+      - "main.py"
+      - "tests/**"
+      - ".github/workflows/episode-batch-progress-tests.yml"
+  workflow_dispatch:
+
+jobs:
+  episode-batch-progress:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Run episode batch progress tests
+        run: python -m unittest discover -s tests -p "test_episode_batch_progress.py" -v

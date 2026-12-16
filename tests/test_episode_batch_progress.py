@@ -615,5 +615,89 @@ class FinishReceivedCallbackTests(unittest.TestCase):
         )
 
 
+
+
+class FakeVideoMessage:
+    def __init__(self):
+        self.video = SimpleNamespace(
+            file_id="video-file-id",
+            file_unique_id="video-unique-id",
+            file_name="episode_03.mp4",
+        )
+        self.document = None
+
+
+class MediaIdentityTests(unittest.TestCase):
+    def test_media_identity_accepts_video_messages(self):
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        helper = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "_media_identity"
+        )
+        namespace = {}
+        exec(compile(ast.Module(body=[helper], type_ignores=[]), str(SOURCE), "exec"), namespace)
+        result = namespace["_media_identity"](FakeVideoMessage())
+        self.assertEqual(result, ("video-file-id", "video", "video-unique-id", "episode_03.mp4"))
+
+    def test_media_identity_accepts_document_messages(self):
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        helper = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "_media_identity"
+        )
+        namespace = {}
+        exec(compile(ast.Module(body=[helper], type_ignores=[]), str(SOURCE), "exec"), namespace)
+        message = FakeIncomingMessage(503, "document-file-id", "document-unique-id", "episode_04.mp4")
+        result = namespace["_media_identity"](message)
+        self.assertEqual(result, ("document-file-id", "document", "document-unique-id", "episode_04.mp4"))
+
+    def test_media_handler_filter_includes_video_and_all_documents(self):
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        registrations = [
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "add_handler"
+        ]
+        matching = []
+        for call in registrations:
+            if len(call.args) < 1:
+                continue
+            try:
+                expression = ast.unparse(call.args[0])
+            except Exception:
+                continue
+            if "admin_media" in expression:
+                matching.append(expression)
+        self.assertTrue(
+            any("filters.VIDEO" in value and "filters.Document.ALL" in value for value in matching),
+            f"Expected video and document media handler filter; found {matching}",
+        )
+
+    def test_handler_entry_diagnostic_precedes_admin_rejection(self):
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        handler = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "admin_media"
+        )
+        log_line = next(
+            node.lineno for node in ast.walk(handler)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "info"
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+            and "EPISODE_MEDIA_HANDLER_ENTRY" in str(node.args[0].value)
+        )
+        admin_guard_line = next(
+            node.lineno for node in handler.body
+            if isinstance(node, ast.If)
+            and isinstance(node.test, ast.UnaryOp)
+            and isinstance(node.test.operand, ast.Call)
+            and isinstance(node.test.operand.func, ast.Name)
+            and node.test.operand.func.id == "is_admin"
+        )
+        self.assertLess(log_line, admin_guard_line)
+
 if __name__ == "__main__":
     unittest.main()

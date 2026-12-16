@@ -10254,9 +10254,25 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    msg = update.effective_message
+    log.info(
+        "EPISODE_MEDIA_HANDLER_ENTRY authorized_admin=%s chat_id=%s message_id=%s "
+        "has_video=%s has_document=%s admin_state=%s has_batch_cache=%s",
+        is_admin(update.effective_user.id),
+        getattr(getattr(update, "effective_chat", None), "id", None),
+        getattr(msg, "message_id", None),
+        bool(getattr(msg, "video", None)),
+        bool(getattr(msg, "document", None)),
+        context.user_data.get("admin_state"),
+        bool(context.user_data.get("episode_batch_collect")),
+    )
     if not is_admin(update.effective_user.id):
+        log.warning(
+            "EPISODE_MEDIA_HANDLER_REJECTED_NON_ADMIN chat_id=%s message_id=%s",
+            getattr(getattr(update, "effective_chat", None), "id", None),
+            getattr(msg, "message_id", None),
+        )
         return
-    msg = update.message
     if context.user_data.get("awaiting_db_restore_upload"):
         if not msg.document:
             await msg.reply_text("برای بازیابی فقط فایل پشتیبان SQLite را به‌صورت سند ارسال کنید.")
@@ -10313,6 +10329,15 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
             active_session = {"id": restored_batch["session_id"]}
     if active_session:
         context.user_data["admin_state"] = "episode_batch_collect"
+    log.info(
+        "EPISODE_MEDIA_HANDLER_ROUTE message_id=%s admin_state=%s active_session=%s "
+        "video=%s document=%s",
+        getattr(msg, "message_id", None),
+        context.user_data.get("admin_state"),
+        (active_batch or {}).get("session_id") if active_session else None,
+        bool(msg.video),
+        bool(msg.document),
+    )
     if not admin_can_text_state(update.effective_user.id, context.user_data.get("admin_state")):
         await update.message.reply_text("سطح دسترسی شما اجازه بارگذاری این فایل را نمی‌دهد.")
         return

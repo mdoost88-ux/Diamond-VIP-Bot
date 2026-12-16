@@ -118,7 +118,7 @@ class VipMultiSeriesCatalogTests(unittest.TestCase):
             and item.name == "show_vip_series_choices"
         )
         body = ast.get_source_segment(source, node)
-        self.assertIn("page_size = 8", body)
+        self.assertIn("page_size = 12", body)
         self.assertIn('callback_data=f"vip_page_{page-1}"', body)
         self.assertIn('callback_data=f"vip_page_{page+1}"', body)
         self.assertIn("await message.edit_text(text, reply_markup=markup)", body)

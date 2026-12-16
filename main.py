@@ -17,6 +17,7 @@ from telegram.ext import (
     Application, CommandHandler, CallbackQueryHandler,
     MessageHandler, ContextTypes, filters
 )
+from telegram.error import RetryAfter
 
 # Strip generic navigation shortcuts from message-attached inline keyboards.
 # These controls are provided only by the persistent bottom reply keyboard.
@@ -4485,40 +4486,56 @@ def _save_episode_batch_status_reference(collecting):
 
 
 async def _edit_episode_batch_status(bot, collecting, chat_id, text_value, markup=None):
-    # Prefer editing the current status message. If Telegram rejects the edit
-    # (for example, because the original message is no longer editable), create
-    # one replacement and remember its ID so subsequent uploads edit that same
-    # replacement instead of generating a new message for every file.
+    """Update the same upload-progress message, retrying Telegram rate limits."""
     message_id = collecting.get("status_message_id")
     target_chat_id = collecting.get("status_chat_id") or chat_id
     safe_text = clean_user_message_text(text_value)
+
     if message_id:
-        try:
-            result = await bot.edit_message_text(
-                chat_id=target_chat_id, message_id=message_id,
-                text=safe_text, reply_markup=markup
-            )
-            collecting["status_chat_id"] = target_chat_id
-            collecting["status_message_id"] = message_id
-            _save_episode_batch_status_reference(collecting)
-            return result
-        except Exception as exc:
-            if "message is not modified" in str(exc).lower():
-                # The existing message already shows the current status.
+        # Telegram may briefly rate-limit edits when several files arrive in
+        # quick succession (albums are delivered as separate updates). In that
+        # case wait for the server-provided interval and retry the SAME message.
+        for attempt in range(4):
+            try:
+                result = await bot.edit_message_text(
+                    chat_id=target_chat_id, message_id=message_id,
+                    text=safe_text, reply_markup=markup
+                )
                 collecting["status_chat_id"] = target_chat_id
                 collecting["status_message_id"] = message_id
                 _save_episode_batch_status_reference(collecting)
-                return None
-            log.warning(
-                "Could not update the existing episode batch status message "
-                "(chat_id=%s, message_id=%s): %s; creating one replacement",
-                target_chat_id, message_id, exc
-            )
+                return result
+            except RetryAfter as exc:
+                delay = getattr(exc, "retry_after", 1)
+                if hasattr(delay, "total_seconds"):
+                    delay = delay.total_seconds()
+                await asyncio.sleep(max(1, float(delay)) + 0.25)
+            except Exception as exc:
+                if "message is not modified" in str(exc).lower():
+                    collecting["status_chat_id"] = target_chat_id
+                    collecting["status_message_id"] = message_id
+                    _save_episode_batch_status_reference(collecting)
+                    return None
+                # Network/time-out failures can be transient. Retry a couple of
+                # times before falling back to a replacement message.
+                transient = any(token in str(exc).lower() for token in
+                                ("timed out", "timeout", "network", "temporarily unavailable"))
+                if transient and attempt < 3:
+                    await asyncio.sleep(1.0 + attempt)
+                    continue
+                log.warning(
+                    "Could not update episode batch status (chat_id=%s, message_id=%s): %s",
+                    target_chat_id, message_id, exc
+                )
+                break
+
     else:
         log.warning(
             "Episode batch status message ID is missing (chat_id=%s); creating a replacement",
             target_chat_id
         )
+
+    # Only create a replacement if the original cannot be edited after retries.
     try:
         replacement = await bot.send_message(
             chat_id=target_chat_id, text=safe_text, reply_markup=markup

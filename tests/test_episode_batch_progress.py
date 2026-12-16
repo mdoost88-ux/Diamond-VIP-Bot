@@ -511,5 +511,109 @@ class AdminMediaUploadIntegrationTests(unittest.TestCase):
         self.assertEqual(self.namespace.get("finish_calls", []), [])
 
 
+def load_finish_received_callback():
+    """Compile the real finish-received callback branch with isolated fakes."""
+    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+    callbacks = next(
+        node for node in tree.body
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "callbacks"
+    )
+    branch = next(
+        (
+            node for node in ast.walk(callbacks)
+            if isinstance(node, ast.If)
+            and isinstance(node.test, ast.Compare)
+            and isinstance(node.test.left, ast.Name)
+            and node.test.left.id == "action"
+            and any(
+                isinstance(value, ast.Constant)
+                and value.value == "episode_batch_finish_received"
+                for value in node.test.comparators
+            )
+        ),
+        None,
+    )
+    if branch is None:
+        raise AssertionError("Could not locate episode_batch_finish_received callback")
+
+    namespace = {"is_admin": lambda uid: True}
+
+    async def finish_job(*args):
+        namespace.setdefault("finish_calls", []).append(args)
+
+    namespace["_finish_episode_batch_job"] = finish_job
+    wrapper = ast.AsyncFunctionDef(
+        name="run_finish_received_callback",
+        args=ast.arguments(
+            posonlyargs=[],
+            args=[ast.arg(arg="action"), ast.arg(arg="uid"),
+                  ast.arg(arg="q"), ast.arg(arg="context")],
+            vararg=None,
+            kwonlyargs=[],
+            kw_defaults=[],
+            kwarg=None,
+            defaults=[],
+        ),
+        body=[branch],
+        decorator_list=[],
+        returns=None,
+        type_comment=None,
+    )
+    module = ast.fix_missing_locations(ast.Module(body=[wrapper], type_ignores=[]))
+    exec(compile(module, str(SOURCE), "exec"), namespace)
+    return namespace["run_finish_received_callback"], namespace
+
+
+class FinishReceivedCallbackTests(unittest.TestCase):
+    def setUp(self):
+        self.run_callback, self.namespace = load_finish_received_callback()
+        self.context = SimpleNamespace(user_data={})
+        self.message = FakeIncomingMessage(700, "unused", "unused", "unused")
+        self.query = SimpleNamespace(message=self.message)
+
+    def test_finish_received_publishes_received_files(self):
+        collecting = {
+            "session_id": 11,
+            "expected_count": 3,
+            "items": [{"file_id": "f1"}, {"file_id": "f2"}],
+        }
+        self.context.user_data["episode_batch_collect"] = collecting
+
+        asyncio.run(self.run_callback(
+            "episode_batch_finish_received", 1, self.query, self.context
+        ))
+
+        self.assertIs(
+            self.context.user_data["episode_batch_collect"], collecting
+        )
+        self.assertTrue(collecting["publish_received"])
+        self.assertEqual(len(self.namespace.get("finish_calls", [])), 1)
+        self.assertEqual(
+            self.namespace["finish_calls"][0],
+            (self.context, 1, self.message.chat_id),
+        )
+        self.assertEqual(self.message.replies, [])
+
+    def test_finish_received_with_empty_queue_does_not_finish(self):
+        self.context.user_data["episode_batch_collect"] = {
+            "session_id": 11,
+            "expected_count": 3,
+            "items": [],
+        }
+
+        asyncio.run(self.run_callback(
+            "episode_batch_finish_received", 1, self.query, self.context
+        ))
+
+        self.assertEqual(
+            self.message.replies, ["هنوز هیچ فایلی دریافت نشده است."]
+        )
+        self.assertEqual(self.namespace.get("finish_calls", []), [])
+        self.assertNotIn(
+            "publish_received",
+            self.context.user_data["episode_batch_collect"],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -4486,81 +4486,81 @@ def _save_episode_batch_status_reference(collecting):
 
 
 async def _edit_episode_batch_status(bot, collecting, chat_id, text_value, markup=None):
-    """Update the same upload-progress message, retrying Telegram rate limits."""
+    """Edit only the existing upload-progress message; never create duplicates."""
     message_id = collecting.get("status_message_id")
     target_chat_id = collecting.get("status_chat_id") or chat_id
     safe_text = clean_user_message_text(text_value)
 
-    if message_id:
-        # Telegram may briefly rate-limit edits when several files arrive in
-        # quick succession (albums are delivered as separate updates). In that
-        # case wait for the server-provided interval and retry the SAME message.
-        for attempt in range(4):
-            try:
-                result = await bot.edit_message_text(
-                    chat_id=target_chat_id, message_id=message_id,
-                    text=safe_text, reply_markup=markup
-                )
+    if not message_id:
+        log.error(
+            "EPISODE_BATCH_STATUS_MISSING session_id=%s chat_id=%s",
+            collecting.get("session_id"), target_chat_id
+        )
+        return None
+
+    last_error = None
+    for attempt in range(4):
+        try:
+            result = await bot.edit_message_text(
+                chat_id=target_chat_id,
+                message_id=message_id,
+                text=safe_text,
+                reply_markup=markup
+            )
+            collecting["status_chat_id"] = target_chat_id
+            collecting["status_message_id"] = message_id
+            _save_episode_batch_status_reference(collecting)
+            log.info(
+                "EPISODE_BATCH_STATUS_EDITED session_id=%s received=%s expected=%s message_id=%s",
+                collecting.get("session_id"), len(collecting.get("items", [])),
+                collecting.get("expected_count"), message_id
+            )
+            return result
+        except Exception as exc:
+            if "message is not modified" in str(exc).lower():
                 collecting["status_chat_id"] = target_chat_id
                 collecting["status_message_id"] = message_id
                 _save_episode_batch_status_reference(collecting)
                 log.info(
-                    "EPISODE_BATCH_STATUS_EDITED session_id=%s received=%s expected=%s message_id=%s",
+                    "EPISODE_BATCH_STATUS_UNCHANGED session_id=%s received=%s expected=%s message_id=%s",
                     collecting.get("session_id"), len(collecting.get("items", [])),
                     collecting.get("expected_count"), message_id
                 )
-                return result
-            except RetryAfter as exc:
-                delay = getattr(exc, "retry_after", 1)
+                return None
+
+            last_error = exc
+            retry_after = getattr(exc, "retry_after", None)
+            if retry_after is not None and attempt < 3:
+                delay = retry_after
                 if hasattr(delay, "total_seconds"):
                     delay = delay.total_seconds()
-                await asyncio.sleep(max(1, float(delay)) + 0.25)
-            except Exception as exc:
-                if "message is not modified" in str(exc).lower():
-                    collecting["status_chat_id"] = target_chat_id
-                    collecting["status_message_id"] = message_id
-                    _save_episode_batch_status_reference(collecting)
-                    log.info(
-                        "EPISODE_BATCH_STATUS_UNCHANGED session_id=%s received=%s expected=%s message_id=%s",
-                        collecting.get("session_id"), len(collecting.get("items", [])),
-                        collecting.get("expected_count"), message_id
-                    )
-                    return None
-                # Network/time-out failures can be transient. Retry a couple of
-                # times before falling back to a replacement message.
-                transient = any(token in str(exc).lower() for token in
-                                ("timed out", "timeout", "network", "temporarily unavailable"))
-                if transient and attempt < 3:
-                    await asyncio.sleep(1.0 + attempt)
-                    continue
+                try:
+                    delay = max(1.0, float(delay))
+                except (TypeError, ValueError):
+                    delay = 1.0
                 log.warning(
-                    "Could not update episode batch status (chat_id=%s, message_id=%s): %s",
-                    target_chat_id, message_id, exc
+                    "EPISODE_BATCH_STATUS_RATE_LIMIT session_id=%s chat_id=%s message_id=%s "
+                    "retry_in=%.2f attempt=%s",
+                    collecting.get("session_id"), target_chat_id, message_id, delay, attempt + 1
                 )
-                break
+                await asyncio.sleep(delay + 0.25)
+                continue
 
-    else:
-        log.warning(
-            "Episode batch status message ID is missing (chat_id=%s); creating a replacement",
-            target_chat_id
-        )
+            transient = any(token in str(exc).lower() for token in
+                            ("timed out", "timeout", "network", "temporarily unavailable"))
+            if transient and attempt < 3:
+                await asyncio.sleep(1.0 + attempt)
+                continue
+            break
 
-    # Only create a replacement if the original cannot be edited after retries.
-    try:
-        replacement = await bot.send_message(
-            chat_id=target_chat_id, text=safe_text, reply_markup=markup
-        )
-        collecting["status_message_id"] = replacement.message_id
-        collecting["status_chat_id"] = replacement.chat_id
-        _save_episode_batch_status_reference(collecting)
-        return replacement
-    except Exception:
-        log.exception(
-            "Could not create replacement episode batch status message (chat_id=%s)",
-            target_chat_id
-        )
-        return None
-
+    log.warning(
+        "EPISODE_BATCH_STATUS_EDIT_FAILED session_id=%s chat_id=%s message_id=%s "
+        "error_type=%s error=%s; no replacement message was sent",
+        collecting.get("session_id"), target_chat_id, message_id,
+        type(last_error).__name__ if last_error else "UnknownError",
+        last_error
+    )
+    return None
 
 def _reschedule_episode_batch(context, user_id, chat_id):
     # No short timeout: Telegram delivers album members as separate updates and

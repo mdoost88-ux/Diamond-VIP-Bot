@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - fix/episode-batch-progress-20261216
+      - fix/episode-upload-diagnostics-20261216
     paths:
       - "main.py"
       - "tests/**"

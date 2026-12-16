@@ -310,5 +310,206 @@ class EpisodeBatchProgressTests(unittest.TestCase):
         )
 
 
+
+
+class FakeIncomingMessage:
+    def __init__(self, message_id, file_id, file_unique_id, file_name):
+        self.message_id = message_id
+        self.chat_id = 100
+        self.document = SimpleNamespace(
+            file_id=file_id,
+            file_unique_id=file_unique_id,
+            file_name=file_name,
+        )
+        self.video = None
+        self.replies = []
+
+    async def reply_text(self, text, **kwargs):
+        self.replies.append(text)
+        return SimpleNamespace(chat_id=self.chat_id, message_id=900 + len(self.replies))
+
+
+def load_admin_media_upload_branch(db):
+    """Compile the real admin_media episode_batch_collect branch with isolated fakes."""
+    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+    admin_media = next(
+        node for node in tree.body
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "admin_media"
+    )
+    branch = next(
+        (
+            node for node in ast.walk(admin_media)
+            if isinstance(node, ast.If)
+            and isinstance(node.test, ast.Compare)
+            and isinstance(node.test.left, ast.Call)
+            and isinstance(node.test.left.func, ast.Attribute)
+            and node.test.left.func.attr == "get"
+            and any(
+                isinstance(value, ast.Constant)
+                and value.value == "episode_batch_collect"
+                for value in node.test.comparators
+            )
+            and any(
+                isinstance(child, ast.Call)
+                and isinstance(child.func, ast.Name)
+                and child.func.id == "_media_identity"
+                for child in ast.walk(node)
+            )
+        ),
+        None,
+    )
+    if branch is None:
+        raise AssertionError("Could not locate the real admin_media upload branch")
+
+    namespace = load_helpers(db)
+    loader = next(
+        node for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "_load_episode_batch_collecting"
+    )
+    exec(compile(ast.Module(body=[loader], type_ignores=[]), str(SOURCE), "exec"), namespace)
+
+    async def finish_job(*args, **kwargs):
+        namespace.setdefault("finish_calls", []).append((args, kwargs))
+
+    namespace.update({
+        "db": db,
+        "_media_identity": lambda msg: (
+            msg.document.file_id,
+            "document",
+            msg.document.file_unique_id,
+            msg.document.file_name,
+        ),
+        "_episode_filename_number": lambda name: (
+            int(__import__("re").search(r"(\\d+)", name).group(1))
+            if __import__("re").search(r"(\\d+)", name) else 0
+        ),
+        "_find_episode_duplicate": lambda *args, **kwargs: None,
+        "_normalize_episode_filename": lambda value: str(value or "").strip().lower(),
+        "admin_can_text_state": lambda user_id, state: state == "episode_batch_collect",
+        "_finish_episode_batch_job": finish_job,
+    })
+    args = ast.arguments(
+        posonlyargs=[],
+        args=[ast.arg(arg="context"), ast.arg(arg="update"), ast.arg(arg="msg")],
+        vararg=None,
+        kwonlyargs=[],
+        kw_defaults=[],
+        kwarg=None,
+        defaults=[],
+    )
+    wrapper = ast.AsyncFunctionDef(
+        name="run_upload_branch",
+        args=args,
+        body=[branch],
+        decorator_list=[],
+        returns=None,
+        type_comment=None,
+    )
+    module = ast.fix_missing_locations(ast.Module(body=[wrapper], type_ignores=[]))
+    exec(compile(module, str(SOURCE), "exec"), namespace)
+    return namespace["run_upload_branch"], namespace
+
+
+class AdminMediaUploadIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript("""
+            CREATE TABLE products (
+                id INTEGER PRIMARY KEY,
+                name TEXT,
+                category TEXT,
+                active INTEGER,
+                deleted_at TEXT
+            );
+            CREATE TABLE episode_batch_sessions (
+                id INTEGER PRIMARY KEY,
+                status TEXT,
+                status_chat_id INTEGER,
+                status_message_id INTEGER,
+                updated_at TEXT,
+                parent_id INTEGER,
+                expected_count INTEGER
+            );
+            CREATE TABLE episode_batch_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id INTEGER,
+                file_id TEXT,
+                file_type TEXT,
+                source_chat_id INTEGER,
+                source_message_id INTEGER,
+                file_unique_id TEXT,
+                file_name TEXT,
+                UNIQUE(session_id, source_message_id)
+            );
+            INSERT INTO products VALUES (7, 'آزمایش سریال', 'series', 1, NULL);
+            INSERT INTO episode_batch_sessions
+                (id,status,status_chat_id,status_message_id,updated_at,parent_id,expected_count)
+                VALUES (11,'collecting',100,200,'2026-12-16T12:00:00+00:00',7,3);
+        """)
+        self.bot = FakeBot()
+        self.context = SimpleNamespace(
+            user_data={
+                "admin_state": "episode_batch_collect",
+                "episode_batch_collect": {
+                    "session_id": 11,
+                    "parent_id": 7,
+                    "parent_name": "آزمایش سریال",
+                    "expected_count": 3,
+                    "items": [],
+                    "status_chat_id": 100,
+                    "status_message_id": 200,
+                },
+            },
+            bot=self.bot,
+        )
+        self.update = SimpleNamespace(effective_user=SimpleNamespace(id=1))
+        self.run_upload, self.namespace = load_admin_media_upload_branch(self.db)
+
+    def tearDown(self):
+        self.db.close()
+
+    def test_real_admin_media_branch_edits_same_status_message_after_each_file(self):
+        first = FakeIncomingMessage(501, "file-1", "unique-1", "episode_01.mp4")
+        second = FakeIncomingMessage(502, "file-2", "unique-2", "episode_02.mp4")
+
+        asyncio.run(self.run_upload(self.context, self.update, first))
+        self.assertEqual(
+            self.db.execute(
+                "SELECT COUNT(*) FROM episode_batch_items WHERE session_id=11"
+            ).fetchone()[0],
+            1,
+        )
+        self.assertEqual(len(self.bot.edits), 1)
+        self.assertEqual(self.bot.edits[-1]["message_id"], 200)
+        self.assertIn("دریافت‌شده: 1 از 3", self.bot.edits[-1]["text"])
+        self.assertIn("باقی‌مانده برای آپلود: 2 فایل", self.bot.edits[-1]["text"])
+
+        asyncio.run(self.run_upload(self.context, self.update, second))
+        self.assertEqual(
+            self.db.execute(
+                "SELECT COUNT(*) FROM episode_batch_items WHERE session_id=11"
+            ).fetchone()[0],
+            2,
+        )
+        self.assertEqual(len(self.bot.edits), 2)
+        self.assertEqual(
+            [call["message_id"] for call in self.bot.edits],
+            [200, 200],
+        )
+        self.assertIn("دریافت‌شده: 2 از 3", self.bot.edits[-1]["text"])
+        self.assertIn("باقی‌مانده برای آپلود: 1 فایل", self.bot.edits[-1]["text"])
+
+        callbacks = [
+            button.callback_data
+            for row in self.bot.edits[-1]["reply_markup"].inline_keyboard
+            for button in row
+        ]
+        self.assertIn("episode_batch_finish_received", callbacks)
+        self.assertEqual(self.bot.sends, [])
+        self.assertEqual(self.namespace.get("finish_calls", []), [])
+
+
 if __name__ == "__main__":
     unittest.main()

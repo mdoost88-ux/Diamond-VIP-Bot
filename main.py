@@ -9257,6 +9257,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             reply_markup=status_markup)
         collecting["status_message_id"] = status_message.message_id
         collecting["status_chat_id"] = status_message.chat_id
+        _save_episode_batch_status_reference(collecting)
         return
 
     if state == "customer_lookup":
@@ -10268,15 +10269,23 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await msg.reply_text("فایل پشتیبان قابل تأیید نیست؛ پایگاه داده فعلی تغییری نکرد.")
         return
     active_batch = context.user_data.get("episode_batch_collect")
+    active_session = None
     if active_batch and active_batch.get("session_id"):
         active_session = db.execute(
             "SELECT id FROM episode_batch_sessions WHERE id=? AND status='collecting'",
             (int(active_batch["session_id"]),)
         ).fetchone()
-        if active_session:
-            # The durable collecting session is authoritative for media uploads;
-            # an unrelated menu interaction must not silently detach the progress report.
-            context.user_data["admin_state"] = "episode_batch_collect"
+    # user_data is only a cache: it can be cleared by a restart, persistence
+    # reset, or another handler. Recover the owner's latest collecting upload
+    # directly from SQLite so incoming files cannot silently fall through.
+    if not active_session:
+        restored_batch = _load_episode_batch_collecting()
+        if restored_batch:
+            active_batch = restored_batch
+            context.user_data["episode_batch_collect"] = restored_batch
+            active_session = {"id": restored_batch["session_id"]}
+    if active_session:
+        context.user_data["admin_state"] = "episode_batch_collect"
     if not admin_can_text_state(update.effective_user.id, context.user_data.get("admin_state")):
         await update.message.reply_text("سطح دسترسی شما اجازه بارگذاری این فایل را نمی‌دهد.")
         return
@@ -10331,6 +10340,13 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
                        (session_id, file_id, file_type, msg.chat_id, msg.message_id, file_unique_id, file_name))
             db.execute("UPDATE episode_batch_sessions SET updated_at=? WHERE id=? AND status='collecting'", (stamp(), session_id))
             db.commit()
+            # Re-read the committed rows. The progress counter and file list are
+            # therefore based on durable records, not a possibly stale list in
+            # the in-memory user_data cache.
+            committed_batch = _load_episode_batch_collecting(int(session_id))
+            if committed_batch:
+                collecting = committed_batch
+                items = collecting.get("items", [])
         expected = int(collecting.get("expected_count", 1))
         received = len(items)
         if received >= expected:

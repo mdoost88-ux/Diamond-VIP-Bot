@@ -4227,7 +4227,7 @@ def _episode_batch_preview(state):
     if pending_items:
         keyboard.append([InlineKeyboardButton("🔢 باز کردن آرشیو برای تعیین شماره فایل‌های محفوظ‌شده", callback_data=f"archive_open_{int(state['parent_id'])}")])
     keyboard.append([InlineKeyboardButton("❌ لغو گروه", callback_data="episode_batch_cancel")])
-    return "\n".join(lines), InlineKeyboardMarkup(keyboard)
+    return "\n".join(lines), TelegramInlineKeyboardMarkup(keyboard)
 
 
 async def _finish_episode_batch_job(context: ContextTypes.DEFAULT_TYPE, user_id=None, chat_id=None):
@@ -4504,6 +4504,11 @@ async def _edit_episode_batch_status(bot, collecting, chat_id, text_value, marku
                 collecting["status_chat_id"] = target_chat_id
                 collecting["status_message_id"] = message_id
                 _save_episode_batch_status_reference(collecting)
+                log.info(
+                    "EPISODE_BATCH_STATUS_EDITED session_id=%s received=%s expected=%s message_id=%s",
+                    collecting.get("session_id"), len(collecting.get("items", [])),
+                    collecting.get("expected_count"), message_id
+                )
                 return result
             except RetryAfter as exc:
                 delay = getattr(exc, "retry_after", 1)
@@ -4515,6 +4520,11 @@ async def _edit_episode_batch_status(bot, collecting, chat_id, text_value, marku
                     collecting["status_chat_id"] = target_chat_id
                     collecting["status_message_id"] = message_id
                     _save_episode_batch_status_reference(collecting)
+                    log.info(
+                        "EPISODE_BATCH_STATUS_UNCHANGED session_id=%s received=%s expected=%s message_id=%s",
+                        collecting.get("session_id"), len(collecting.get("items", [])),
+                        collecting.get("expected_count"), message_id
+                    )
                     return None
                 # Network/time-out failures can be transient. Retry a couple of
                 # times before falling back to a replacement message.
@@ -10366,6 +10376,10 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 items = collecting.get("items", [])
         expected = int(collecting.get("expected_count", 1))
         received = len(items)
+        log.info(
+            "EPISODE_BATCH_FILE_RECEIVED session_id=%s received=%s expected=%s status_message_id=%s",
+            session_id, received, expected, collecting.get("status_message_id")
+        )
         if received >= expected:
             collecting["items"] = sorted(items, key=lambda x: int(x["message_id"]))[:expected]
         context.user_data["episode_batch_collect"] = collecting

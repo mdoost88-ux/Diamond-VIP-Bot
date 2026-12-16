@@ -173,6 +173,47 @@ class EpisodeBatchProgressTests(unittest.TestCase):
         self.assertEqual(len(bot.edits), 1)
         self.assertEqual(bot.sends, [])
 
+    def test_failed_edit_does_not_create_replacement_message(self):
+        bot = FakeBot(edit_error=Exception("Bad Request: message to edit not found"))
+        collecting = {
+            "session_id": 1,
+            "status_chat_id": 100,
+            "status_message_id": 200,
+            "expected_count": 3,
+            "items": [{"file_name": "episode_01.mp4"}],
+        }
+
+        result = asyncio.run(
+            self.helpers["_edit_episode_batch_status"](
+                bot, collecting, 100, "progress"
+            )
+        )
+
+        self.assertIsNone(result)
+        self.assertEqual(len(bot.edits), 1)
+        self.assertEqual(bot.edits[0]["message_id"], 200)
+        self.assertEqual(bot.sends, [])
+
+    def test_missing_status_message_id_does_not_send_replacement(self):
+        bot = FakeBot()
+        collecting = {
+            "session_id": 1,
+            "status_chat_id": 100,
+            "status_message_id": None,
+            "expected_count": 3,
+            "items": [],
+        }
+
+        result = asyncio.run(
+            self.helpers["_edit_episode_batch_status"](
+                bot, collecting, 100, "progress"
+            )
+        )
+
+        self.assertIsNone(result)
+        self.assertEqual(bot.edits, [])
+        self.assertEqual(bot.sends, [])
+
 
 if __name__ == "__main__":
     unittest.main()

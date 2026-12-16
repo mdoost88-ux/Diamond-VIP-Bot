@@ -215,5 +215,100 @@ class EpisodeBatchProgressTests(unittest.TestCase):
         self.assertEqual(bot.sends, [])
 
 
+    def test_admin_media_persists_then_reloads_and_edits_status_per_file(self):
+        """Guard the real admin_media upload branch's progress-update sequence."""
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        admin_media = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "admin_media"
+        )
+
+        upload_branch = next(
+            (
+                node for node in ast.walk(admin_media)
+                if isinstance(node, ast.If)
+                and isinstance(node.test, ast.Compare)
+                and isinstance(node.test.left, ast.Call)
+                and isinstance(node.test.left.func, ast.Attribute)
+                and node.test.left.func.attr == "get"
+                and any(
+                    isinstance(comparator, ast.Constant)
+                    and comparator.value == "episode_batch_collect"
+                    for comparator in node.test.comparators
+                )
+            ),
+            None,
+        )
+        self.assertIsNotNone(upload_branch, "admin_media must retain the episode batch upload branch")
+
+        calls = sorted(
+            (
+                (node.lineno, node.func.id if isinstance(node.func, ast.Name)
+                 else node.func.attr if isinstance(node.func, ast.Attribute) else "")
+                for node in ast.walk(upload_branch)
+                if isinstance(node, ast.Call)
+            ),
+            key=lambda item: item[0],
+        )
+        names = [name for _, name in calls]
+
+        def position(name):
+            matches = [index for index, item in enumerate(names) if item == name]
+            self.assertTrue(matches, f"Expected {name} call in episode upload branch")
+            return matches[-1]
+
+        insert_index = next(
+            (
+                index for index, node in enumerate(ast.walk(upload_branch))
+                if isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "execute"
+                and isinstance(node.args[0], ast.Constant)
+                and "INSERT OR IGNORE INTO episode_batch_items" in str(node.args[0].value)
+            ),
+            None,
+        )
+        self.assertIsNotNone(insert_index, "Each received episode must be persisted to SQLite")
+
+        # Use source line positions for the ordered persistence/reload/render/edit
+        # sequence; this verifies the wiring in admin_media, not Telegram itself.
+        line_for = {}
+        for node in ast.walk(upload_branch):
+            if isinstance(node, ast.Call):
+                name = node.func.id if isinstance(node.func, ast.Name) else (
+                    node.func.attr if isinstance(node.func, ast.Attribute) else ""
+                )
+                if name in {"commit", "_load_episode_batch_collecting",
+                            "_episode_batch_queue_view", "_edit_episode_batch_status"}:
+                    line_for.setdefault(name, node.lineno)
+
+        self.assertIn("commit", line_for)
+        self.assertIn("_load_episode_batch_collecting", line_for)
+        self.assertIn("_episode_batch_queue_view", line_for)
+        self.assertIn("_edit_episode_batch_status", line_for)
+
+        insert_line = min(
+            node.lineno for node in ast.walk(upload_branch)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "execute"
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+            and "INSERT OR IGNORE INTO episode_batch_items" in str(node.args[0].value)
+        )
+        ordered_lines = [
+            insert_line,
+            line_for["commit"],
+            line_for["_load_episode_batch_collecting"],
+            line_for["_episode_batch_queue_view"],
+            line_for["_edit_episode_batch_status"],
+        ]
+        self.assertEqual(
+            ordered_lines,
+            sorted(ordered_lines),
+            "Expected DB insert -> commit -> reload committed queue -> render counts -> edit existing status",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

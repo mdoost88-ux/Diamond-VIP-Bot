@@ -4452,66 +4452,30 @@ def _load_episode_batch_collecting(session_id=None):
 
 
 def _episode_batch_queue_view(collecting, confirming=False):
-    """Build a detailed, source-ordered upload status without finalizing the batch."""
-    received_items = sorted(
-        collecting.get("items", []),
-        key=lambda item: int(item.get("message_id") or 0),
-    )
-    received = len(received_items)
+    """Build a compact live upload status using the persisted received-file count."""
+    received = len(collecting.get("items", []))
     expected = max(1, int(collecting.get("expected_count", received or 1)))
     waiting = max(0, expected - received)
-    extra = max(0, received - expected)
     counted = min(received, expected)
+    filled = int(round(10 * counted / expected))
+    bar = "▰" * filled + "▱" * (10 - filled)
+    percent = int(100 * counted / expected)
+
+    lines = [
+        f"تعداد کل فایل‌ها: {expected}",
+        f"دریافت‌شده: {received}",
+        f"باقی‌مانده: {waiting}",
+        f"پیشرفت: {bar} {percent}٪",
+    ]
+
     session_id = collecting.get("session_id")
     refresh_action = (f"episode_batch_queue_status_{int(session_id)}"
                       if session_id else "episode_batch_queue_status")
-    filled = int(round(10 * counted / expected))
-    bar = "▰" * filled + "▱" * (10 - filled)
-
-    series_name = " ".join(str(collecting.get("parent_name") or "").split())
-    lines = ["وضعیت صف دریافت قسمت‌ها"]
-    if series_name:
-        lines.append(f"سریال: {series_name}")
-    lines += [
-        "──────────────",
-        f"پیشرفت: {bar} {counted} از {expected} ({int(100 * counted / expected)}٪)",
-        f"دریافت‌شده: {received} از {expected} | باقی‌مانده برای آپلود: {waiting} فایل",
-    ]
-    if received:
-        lines += ["", "فایل‌های دریافت‌شده:"]
-        for i, item in enumerate(received_items[:15], 1):
-            name = str(item.get("file_name") or f"فایل {i}").replace("\n", " ").strip()
-            if len(name) > 110:
-                name = name[:107] + "…"
-            number = int(item.get("episode_number") or 0)
-            tag = f"← قسمت {number}" if number > 0 else "← شماره خودکار"
-            lines.append(f"{i}. {name} {tag}")
-        if received > 15:
-            lines.append(f"و {received - 15} فایل دیگر هم دریافت شده است.")
-        numbers = [int(item.get("episode_number") or 0) for item in received_items]
-        duplicated = sorted({n for n in numbers if n > 0 and numbers.count(n) > 1})
-        if duplicated:
-            lines += ["", "هشدار: شماره قسمت تکراری بین فایل‌ها: "
-                      + "، ".join(str(n) for n in duplicated)
-                      + " (در مرحله پیش‌نمایش بررسی می‌شود)."]
-        lines.append("")
-        if waiting:
-            lines.append(f"{waiting} فایل دیگر ارسال کنید، یا برای ساخت پیش‌نمایش فقط با فایل‌های رسیده «پایان دریافت» را بزنید.")
-        else:
-            lines.append("همه فایل‌های موردانتظار دریافت شد.")
-            if extra:
-                lines.append(f"{extra} فایل بیش از تعداد برنامه‌ریزی‌شده است.")
-    else:
-        lines += [
-            "",
-            "هنوز هیچ فایلی دریافت نشده است.",
-            "فایل‌های قسمت‌ها را در همین گفتگو ارسال کنید؛ ارسال چند فایل با هم (آلبوم) هم مجاز است.",
-            "اگر نام فایل شماره قسمت داشته باشد (مثل Episode_05 یا قسمت 5) همان شماره ثبت می‌شود؛ "
-            "در غیر این صورت شماره بر اساس ترتیب ارسال داده می‌شود.",
-        ]
     if confirming:
-        keyboard = [[InlineKeyboardButton("✅ بله، لغو فایل‌های در انتظار", callback_data="episode_batch_cancel_waiting_yes")],
-                    [InlineKeyboardButton("↩️ ادامه دریافت", callback_data=refresh_action)]]
+        keyboard = [
+            [InlineKeyboardButton("✅ بله، لغو فایل‌های در انتظار", callback_data="episode_batch_cancel_waiting_yes")],
+            [InlineKeyboardButton("↩️ ادامه دریافت", callback_data=refresh_action)],
+        ]
     else:
         keyboard = []
         if received:
@@ -4520,7 +4484,7 @@ def _episode_batch_queue_view(collecting, confirming=False):
         if waiting:
             keyboard.append([InlineKeyboardButton("🛑 لغو فایل‌های دریافت‌نشده", callback_data="episode_batch_cancel_waiting")])
         keyboard.append([InlineKeyboardButton("❌ لغو کل گروه", callback_data="episode_batch_cancel_all_confirm")])
-    return "\n".join(lines), TelegramInlineKeyboardMarkup(keyboard)
+    return "\\n".join(lines), TelegramInlineKeyboardMarkup(keyboard)
 
 
 def _save_episode_batch_status_reference(collecting):

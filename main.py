@@ -4563,17 +4563,33 @@ async def _edit_episode_batch_status(bot, collecting, chat_id, text_value, marku
             collecting["status_chat_id"] = target_chat_id
             collecting["status_message_id"] = message_id
             _save_episode_batch_status_reference(collecting)
+            log.debug(
+                "Episode batch status updated successfully "
+                "(chat_id=%s, message_id=%s, attempt=%s)",
+                target_chat_id, message_id, attempt + 1
+            )
             return result
         except RetryAfter as exc:
             delay = getattr(exc, "retry_after", 1)
             if hasattr(delay, "total_seconds"):
                 delay = delay.total_seconds()
-            await asyncio.sleep(max(1, float(delay)) + 0.25)
+            log.warning(
+                "Episode batch status rate-limited "
+                "(chat_id=%s, message_id=%s, attempt=%s/4, retry_after=%s)",
+                target_chat_id, message_id, attempt + 1, delay
+            )
+            if attempt < 3:
+                await asyncio.sleep(max(1, float(delay)) + 0.25)
         except Exception as exc:
             if "message is not modified" in str(exc).lower():
                 collecting["status_chat_id"] = target_chat_id
                 collecting["status_message_id"] = message_id
                 _save_episode_batch_status_reference(collecting)
+                log.debug(
+                    "Episode batch status already had the requested content "
+                    "(chat_id=%s, message_id=%s)",
+                    target_chat_id, message_id
+                )
                 return None
             transient = any(token in str(exc).lower() for token in
                             ("timed out", "timeout", "network", "temporarily unavailable"))
@@ -4585,6 +4601,11 @@ async def _edit_episode_batch_status(bot, collecting, chat_id, text_value, marku
                 target_chat_id, message_id, exc
             )
             return None
+    log.error(
+        "Episode batch status update failed after 4 rate-limited attempts "
+        "(chat_id=%s, message_id=%s)",
+        target_chat_id, message_id
+    )
     return None
 
 

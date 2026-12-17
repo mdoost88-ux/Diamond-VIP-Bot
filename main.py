@@ -4484,7 +4484,7 @@ def _episode_batch_queue_view(collecting, confirming=False):
         if waiting:
             keyboard.append([InlineKeyboardButton("🛑 لغو فایل‌های دریافت‌نشده", callback_data="episode_batch_cancel_waiting")])
         keyboard.append([InlineKeyboardButton("❌ لغو کل گروه", callback_data="episode_batch_cancel_all_confirm")])
-    return "\\n".join(lines), TelegramInlineKeyboardMarkup(keyboard)
+    return "\n".join(lines), TelegramInlineKeyboardMarkup(keyboard)
 
 
 def _save_episode_batch_status_reference(collecting):

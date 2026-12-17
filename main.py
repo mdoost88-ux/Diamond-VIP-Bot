@@ -4452,7 +4452,7 @@ def _load_episode_batch_collecting(session_id=None):
 
 
 def _episode_batch_queue_view(collecting, confirming=False):
-    """Build a compact upload status from the persisted, source-ordered items."""
+    """Build a detailed, source-ordered upload status without finalizing the batch."""
     received_items = sorted(
         collecting.get("items", []),
         key=lambda item: int(item.get("message_id") or 0),
@@ -4460,44 +4460,65 @@ def _episode_batch_queue_view(collecting, confirming=False):
     received = len(received_items)
     expected = max(1, int(collecting.get("expected_count", received or 1)))
     waiting = max(0, expected - received)
+    extra = max(0, received - expected)
+    counted = min(received, expected)
     session_id = collecting.get("session_id")
     refresh_action = (f"episode_batch_queue_status_{int(session_id)}"
                       if session_id else "episode_batch_queue_status")
+    filled = int(round(10 * counted / expected))
+    bar = "▰" * filled + "▱" * (10 - filled)
 
     series_name = " ".join(str(collecting.get("parent_name") or "").split())
-    lines = ["📥 صف دریافت قسمت‌ها"]
+    lines = ["وضعیت صف دریافت قسمت‌ها"]
     if series_name:
         lines.append(f"سریال: {series_name}")
     lines += [
-        "",
-        f"تعداد کل فایل‌ها: {expected}",
-        f"دریافت‌شده: {received}",
-        f"باقی‌مانده: {waiting}",
+        "──────────────",
+        f"پیشرفت: {bar} {counted} از {expected} ({int(100 * counted / expected)}٪)",
+        f"دریافت‌شده: {received} از {expected} | باقی‌مانده برای آپلود: {waiting} فایل",
     ]
-    if received_items:
+    if received:
         lines += ["", "فایل‌های دریافت‌شده:"]
         for i, item in enumerate(received_items[:15], 1):
+            name = str(item.get("file_name") or f"فایل {i}").replace("\n", " ").strip()
+            if len(name) > 110:
+                name = name[:107] + "…"
             number = int(item.get("episode_number") or 0)
-            if number > 0:
-                label = f"قسمت {number}"
-            else:
-                label = str(item.get("file_name") or f"فایل {i}").replace("\n", " ").strip()
-                if len(label) > 70:
-                    label = label[:67] + "…"
-            lines.append(f"{i}. {label}")
+            tag = f"← قسمت {number}" if number > 0 else "← شماره خودکار"
+            lines.append(f"{i}. {name} {tag}")
         if received > 15:
-            lines.append(f"و {received - 15} فایل دیگر")
-
+            lines.append(f"و {received - 15} فایل دیگر هم دریافت شده است.")
+        numbers = [int(item.get("episode_number") or 0) for item in received_items]
+        duplicated = sorted({n for n in numbers if n > 0 and numbers.count(n) > 1})
+        if duplicated:
+            lines += ["", "هشدار: شماره قسمت تکراری بین فایل‌ها: "
+                      + "، ".join(str(n) for n in duplicated)
+                      + " (در مرحله پیش‌نمایش بررسی می‌شود)."]
+        lines.append("")
+        if waiting:
+            lines.append(f"{waiting} فایل دیگر ارسال کنید، یا برای ساخت پیش‌نمایش فقط با فایل‌های رسیده «پایان دریافت» را بزنید.")
+        else:
+            lines.append("همه فایل‌های موردانتظار دریافت شد.")
+            if extra:
+                lines.append(f"{extra} فایل بیش از تعداد برنامه‌ریزی‌شده است.")
+    else:
+        lines += [
+            "",
+            "هنوز هیچ فایلی دریافت نشده است.",
+            "فایل‌های قسمت‌ها را در همین گفتگو ارسال کنید؛ ارسال چند فایل با هم (آلبوم) هم مجاز است.",
+            "اگر نام فایل شماره قسمت داشته باشد (مثل Episode_05 یا قسمت 5) همان شماره ثبت می‌شود؛ "
+            "در غیر این صورت شماره بر اساس ترتیب ارسال داده می‌شود.",
+        ]
     if confirming:
-        keyboard = [[InlineKeyboardButton("✅ تأیید لغو فایل‌های باقی‌مانده", callback_data="episode_batch_cancel_waiting_yes")],
+        keyboard = [[InlineKeyboardButton("✅ بله، لغو فایل‌های در انتظار", callback_data="episode_batch_cancel_waiting_yes")],
                     [InlineKeyboardButton("↩️ ادامه دریافت", callback_data=refresh_action)]]
     else:
         keyboard = []
         if received:
-            keyboard.append([InlineKeyboardButton("🏁 پایان دریافت و پیش‌نمایش", callback_data="episode_batch_finish_received")])
-        keyboard.append([InlineKeyboardButton("🔄 به‌روزرسانی وضعیت", callback_data=refresh_action)])
+            keyboard.append([InlineKeyboardButton("🏁 پایان دریافت و پیش‌نمایش فایل‌های رسیده", callback_data="episode_batch_finish_received")])
+        keyboard.append([InlineKeyboardButton(f"🔄 به‌روزرسانی وضعیت ({counted} از {expected})", callback_data=refresh_action)])
         if waiting:
-            keyboard.append([InlineKeyboardButton("🛑 لغو فایل‌های باقی‌مانده", callback_data="episode_batch_cancel_waiting")])
+            keyboard.append([InlineKeyboardButton("🛑 لغو فایل‌های دریافت‌نشده", callback_data="episode_batch_cancel_waiting")])
         keyboard.append([InlineKeyboardButton("❌ لغو کل گروه", callback_data="episode_batch_cancel_all_confirm")])
     return "\n".join(lines), TelegramInlineKeyboardMarkup(keyboard)
 
@@ -4521,70 +4542,50 @@ def _save_episode_batch_status_reference(collecting):
 
 
 async def _edit_episode_batch_status(bot, collecting, chat_id, text_value, markup=None):
-    """Update the same upload-progress message, retrying Telegram rate limits."""
+    """Edit only the recorded progress message; never create replacement messages."""
     message_id = collecting.get("status_message_id")
     target_chat_id = collecting.get("status_chat_id") or chat_id
     safe_text = clean_user_message_text(text_value)
 
-    if message_id:
-        # Telegram may briefly rate-limit edits when several files arrive in
-        # quick succession (albums are delivered as separate updates). In that
-        # case wait for the server-provided interval and retry the SAME message.
-        for attempt in range(4):
-            try:
-                result = await bot.edit_message_text(
-                    chat_id=target_chat_id, message_id=message_id,
-                    text=safe_text, reply_markup=markup
-                )
-                collecting["status_chat_id"] = target_chat_id
-                collecting["status_message_id"] = message_id
-                _save_episode_batch_status_reference(collecting)
-                return result
-            except RetryAfter as exc:
-                delay = getattr(exc, "retry_after", 1)
-                if hasattr(delay, "total_seconds"):
-                    delay = delay.total_seconds()
-                await asyncio.sleep(max(1, float(delay)) + 0.25)
-            except Exception as exc:
-                if "message is not modified" in str(exc).lower():
-                    collecting["status_chat_id"] = target_chat_id
-                    collecting["status_message_id"] = message_id
-                    _save_episode_batch_status_reference(collecting)
-                    return None
-                # Network/time-out failures can be transient. Retry a couple of
-                # times before falling back to a replacement message.
-                transient = any(token in str(exc).lower() for token in
-                                ("timed out", "timeout", "network", "temporarily unavailable"))
-                if transient and attempt < 3:
-                    await asyncio.sleep(1.0 + attempt)
-                    continue
-                log.warning(
-                    "Could not update episode batch status (chat_id=%s, message_id=%s): %s",
-                    target_chat_id, message_id, exc
-                )
-                break
-
-    else:
+    if not message_id:
         log.warning(
-            "Episode batch status message ID is missing (chat_id=%s); creating a replacement",
-            target_chat_id
-        )
-
-    # Only create a replacement if the original cannot be edited after retries.
-    try:
-        replacement = await bot.send_message(
-            chat_id=target_chat_id, text=safe_text, reply_markup=markup
-        )
-        collecting["status_message_id"] = replacement.message_id
-        collecting["status_chat_id"] = replacement.chat_id
-        _save_episode_batch_status_reference(collecting)
-        return replacement
-    except Exception:
-        log.exception(
-            "Could not create replacement episode batch status message (chat_id=%s)",
+            "Episode batch status message ID is missing (chat_id=%s); no replacement was sent",
             target_chat_id
         )
         return None
+
+    for attempt in range(4):
+        try:
+            result = await bot.edit_message_text(
+                chat_id=target_chat_id, message_id=message_id,
+                text=safe_text, reply_markup=markup
+            )
+            collecting["status_chat_id"] = target_chat_id
+            collecting["status_message_id"] = message_id
+            _save_episode_batch_status_reference(collecting)
+            return result
+        except RetryAfter as exc:
+            delay = getattr(exc, "retry_after", 1)
+            if hasattr(delay, "total_seconds"):
+                delay = delay.total_seconds()
+            await asyncio.sleep(max(1, float(delay)) + 0.25)
+        except Exception as exc:
+            if "message is not modified" in str(exc).lower():
+                collecting["status_chat_id"] = target_chat_id
+                collecting["status_message_id"] = message_id
+                _save_episode_batch_status_reference(collecting)
+                return None
+            transient = any(token in str(exc).lower() for token in
+                            ("timed out", "timeout", "network", "temporarily unavailable"))
+            if transient and attempt < 3:
+                await asyncio.sleep(1.0 + attempt)
+                continue
+            log.warning(
+                "Could not update episode batch status (chat_id=%s, message_id=%s): %s",
+                target_chat_id, message_id, exc
+            )
+            return None
+    return None
 
 
 def _reschedule_episode_batch(context, user_id, chat_id):

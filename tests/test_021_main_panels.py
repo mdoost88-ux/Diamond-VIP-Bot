@@ -26,7 +26,7 @@ class MainPanelNavigationTests(unittest.TestCase):
     def test_user_panel_is_a_separate_callback_destination(self):
         self.assertIn('"👤 پنل اصلی کاربران": "user_panel"', self.source)
         self.assertIn('if action == "user_panel":', self.source)
-        self.assertIn("reply_markup=main_keyboard(is_admin(uid))", self.source)
+        self.assertIn("reply_markup=persistent_main_keyboard(is_admin(uid))", self.source)
 
     def test_customer_panel_keeps_single_purchase_and_vip_separate(self):
         node = next(n for n in self.tree.body
@@ -111,7 +111,7 @@ class MainPanelNavigationTests(unittest.TestCase):
         catalog_body = ast.get_source_segment(self.source, catalog)
         self.assertIn('category == "view_series"', catalog_body)
         self.assertIn('category == "view_episode"', catalog_body)
-        self.assertIn("page_size = 40", catalog_body)
+        self.assertIn("page_size = 48", catalog_body)
         self.assertIn('callback_data=f"product_{int(row[\'id\'])}"', catalog_body)
         self.assertIn("has_purchase_access(uid, parent) or has_vip_access(uid, parent)", catalog_body)
         self.assertIn("view_episode_page_", self.source)
@@ -123,7 +123,7 @@ class MainPanelNavigationTests(unittest.TestCase):
         start = body.index('elif category == "view_episode":')
         end = body.index('elif category == "series":', start)
         viewer = body[start:end]
-        self.assertIn("page_size = 40", viewer)
+        self.assertIn("page_size = 48", viewer)
         self.assertIn('callback_data=f"product_{int(row[\'id\'])}"', viewer)
         self.assertNotIn('InlineKeyboardButton("مشاهده"', viewer)
         self.assertNotIn('InlineKeyboardButton("دریافت"', viewer)
@@ -266,11 +266,11 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn("مشاهده سریال‌ها", body)
         self.assertIn('callback_data="series"', body)
 
-    def test_read_only_catalog_uses_episode_number_callbacks_and_40_item_pages(self):
+    def test_read_only_catalog_uses_episode_number_callbacks_and_48_item_pages(self):
         start = self.source.index('async def show_catalog')
         end = self.source.index('\n\n', self.source.index('return', self.source.index('if category == "view_episode":', start)))
         body = self.source[start:start+3600]
-        self.assertIn('page_size = 40', body)
+        self.assertIn('page_size = 48', body)
         self.assertIn('callback_data=f"product_{int(row[\'id\'])}"', body)
         self.assertIn('بازگشت به فهرست سریال‌ها', body)
 
@@ -810,7 +810,8 @@ class MainPanelNavigationTests(unittest.TestCase):
         end = body.index('if action == "admin":', start)
         panel = body[start:end]
         self.assertIn("persistent_main_keyboard(is_admin(uid))", panel)
-        self.assertIn("reply_text(", panel)
+        # One message only: the panel text itself carries the bottom keyboard.
+        self.assertNotIn("reply_text(", panel)
 
 
     def test_shared_markup_footer_is_a_single_row_and_admin_only_for_owner(self):

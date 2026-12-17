@@ -4627,6 +4627,9 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not is_admin(uid):
             await q.answer("فقط مدیر مجاز است.", show_alert=True)
             return
+        # Acknowledge the Telegram callback immediately so its loading spinner
+        # closes while the persisted session is being refreshed.
+        await q.answer()
         requested_session_id = None
         if action.startswith("episode_batch_queue_status_"):
             try:

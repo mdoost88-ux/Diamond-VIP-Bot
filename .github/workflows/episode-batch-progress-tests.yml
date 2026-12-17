@@ -1,4 +1,5 @@
 name: Episode batch progress regression tests
+# Keep this workflow enabled for the compact live-progress branch.
 
 on:
   push:

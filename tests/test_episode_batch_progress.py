@@ -679,5 +679,53 @@ class RefreshCallbackAcknowledgementTests(unittest.TestCase):
         self.assertLess(ack_line, db_line)
 
 
+    def test_invalid_refresh_session_edits_existing_message_without_second_answer(self):
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        callbacks = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "callbacks"
+        )
+        refresh = next(
+            node for node in ast.walk(callbacks)
+            if isinstance(node, ast.If)
+            and isinstance(node.test, ast.BoolOp)
+            and any(
+                isinstance(child, ast.Compare)
+                and isinstance(child.left, ast.Name)
+                and child.left.id == "action"
+                and any(
+                    isinstance(value, ast.Constant)
+                    and value.value == "episode_batch_queue_status"
+                    for value in child.comparators
+                )
+                for child in node.test.values
+            )
+        )
+        invalid_handler = next(
+            node for node in ast.walk(refresh)
+            if isinstance(node, ast.ExceptHandler)
+            and isinstance(node.type, ast.Tuple)
+            and {item.id for item in node.type.elts if isinstance(item, ast.Name)}
+                == {"TypeError", "ValueError"}
+        )
+        awaited_calls = [
+            node.value for node in invalid_handler.body
+            if isinstance(node, ast.Expr) and isinstance(node.value, ast.Await)
+        ]
+        self.assertEqual(len(awaited_calls), 1)
+        call = awaited_calls[0].value
+        self.assertIsInstance(call, ast.Call)
+        self.assertIsInstance(call.func, ast.Name)
+        self.assertEqual(call.func.id, "_edit_episode_batch_status")
+        self.assertFalse(any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "q"
+            and node.func.attr == "answer"
+            for node in ast.walk(invalid_handler)
+        ))
+
+
 if __name__ == "__main__":
     unittest.main()

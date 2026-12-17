@@ -4635,7 +4635,14 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             try:
                 requested_session_id = int(action.rsplit("_", 1)[1])
             except (TypeError, ValueError):
-                await q.answer("شناسه صف معتبر نیست.", show_alert=True)
+                await _edit_episode_batch_status(
+                    context.bot,
+                    {"status_message_id": q.message.message_id,
+                     "status_chat_id": q.message.chat_id},
+                    q.message.chat_id,
+                    "شناسه صف معتبر نیست.",
+                    None,
+                )
                 return
         # Resolve the queue directly from SQLite for every manual refresh.
         # Refresh by the callback's session ID, including closed sessions. The

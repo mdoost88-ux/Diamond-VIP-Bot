@@ -999,14 +999,9 @@ def home_menu_button_rows(admin=False):
             [InlineKeyboardButton("👁 مشاهده سریال‌ها", callback_data="view_series")],
             [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
         ]
-    return [
-        [InlineKeyboardButton("🛒 خرید تکی", callback_data="series"),
-         InlineKeyboardButton("👁 مشاهده سریال‌ها", callback_data="view_series")],
-        [InlineKeyboardButton("💎 خرید VIP", callback_data="vip"),
-         InlineKeyboardButton("📅 اشتراک من", callback_data="my_subscription")],
-        [InlineKeyboardButton("🧾 خریدهای تکی", callback_data="history"),
-         InlineKeyboardButton("💎 سوابق VIP", callback_data="vip_history")],
-    ]
+    # The six destinations already live in the user panel and bottom keyboard;
+    # repeating them under every page only added clutter.
+    return [[InlineKeyboardButton("👤 پنل اصلی کاربران", callback_data="user_panel")]]
 
 
 def persistent_home_keyboard(admin=False):
@@ -1313,7 +1308,12 @@ async def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYP
         context.user_data["nav_history"] = []
         context.user_data["current_page"] = "home"
         context.user_data["nav_keyboard"] = "home"
-        await update.message.reply_text("💎 منوی اصلی:", reply_markup=persistent_home_keyboard(is_admin(update.effective_user.id)))
+        if is_admin(update.effective_user.id):
+            await update.message.reply_text("💎 منوی اصلی:", reply_markup=persistent_home_keyboard(True))
+        else:
+            context.user_data["nav_keyboard"] = "page"
+            await update.message.reply_text("💎 منوی اصلی؛ یکی از بخش‌ها را انتخاب کنید.",
+                                            reply_markup=persistent_main_keyboard(False))
         return
     # The Admin panel is a navigation root: its own Back button must always
     # return to the customer Home menu. Do this explicitly instead of relying
@@ -1391,13 +1391,34 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data["current_page"] = "home"
     context.user_data["nav_history"] = []
     context.user_data["nav_keyboard"] = "home"
+    if is_admin(user.id):
+        welcome_markup = persistent_home_keyboard(True)
+        welcome_note = "یکی از پنل‌ها را انتخاب کنید"
+    else:
+        # Customers get the six purchase/status buttons immediately.
+        welcome_markup = persistent_main_keyboard(False)
+        welcome_note = "برای شروع، یکی از بخش‌ها را از دکمه‌های پایین انتخاب کنید"
+        context.user_data["nav_keyboard"] = "page"
     await update.message.reply_text(
-        card_message("💎 به مرکز Diamond خوش آمدید", note="یکی از بخش‌ها را انتخاب کنید"),
+        card_message("💎 به مرکز خرید DIAMONDAI26 خوش آمدید", note=welcome_note),
         parse_mode="HTML",
-        reply_markup=persistent_home_keyboard(is_admin(user.id))
+        reply_markup=welcome_markup
     )
     if context.args and context.args[0].startswith("dl_"):
         await open_secure_access(update, context, context.args[0][3:])
+
+
+async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Short, static purchase guide for customers (no database access)."""
+    await update.message.reply_text(
+        f"<b>راهنمای خرید</b>\n{_CARD_RULE}\n"
+        "1) سریال یا اشتراک VIP را از پنل اصلی انتخاب کنید.\n"
+        "2) مبلغ را کارت‌به‌کارت واریز کنید.\n"
+        "3) عکس رسید را همین‌جا برای ربات بفرستید.\n"
+        "4) بعد از تأیید، قسمت‌ها برای شما ارسال می‌شود.\n\n"
+        "<i>برای بازگشت به منو دستور /menu را بفرستید.</i>",
+        parse_mode="HTML",
+    )
 
 
 async def show_catalog(query, category, parent_id=None, page=0):
@@ -4227,7 +4248,7 @@ def _episode_batch_preview(state):
     if pending_items:
         keyboard.append([InlineKeyboardButton("🔢 باز کردن آرشیو برای تعیین شماره فایل‌های محفوظ‌شده", callback_data=f"archive_open_{int(state['parent_id'])}")])
     keyboard.append([InlineKeyboardButton("❌ لغو گروه", callback_data="episode_batch_cancel")])
-    return "\n".join(lines), TelegramInlineKeyboardMarkup(keyboard)
+    return "\n".join(lines), InlineKeyboardMarkup(keyboard)
 
 
 async def _finish_episode_batch_job(context: ContextTypes.DEFAULT_TYPE, user_id=None, chat_id=None):
@@ -4431,28 +4452,59 @@ def _load_episode_batch_collecting(session_id=None):
 
 
 def _episode_batch_queue_view(collecting, confirming=False):
+    """Build the admin-facing upload queue status text and keyboard (presentation only)."""
     received_items = collecting.get("items", [])
     received = len(received_items)
-    expected = int(collecting.get("expected_count", received or 1))
+    expected = max(1, int(collecting.get("expected_count", received or 1)))
     waiting = max(0, expected - received)
+    extra = max(0, received - expected)
+    counted = min(received, expected)
     session_id = collecting.get("session_id")
     refresh_action = (f"episode_batch_queue_status_{int(session_id)}"
                       if session_id else "episode_batch_queue_status")
-    lines = ["📥 وضعیت صف دریافت قسمت‌ها",
-              f"✅ دریافت‌شده: {received} از {expected}",
-              f"⏳ باقی‌مانده برای آپلود: {waiting} فایل"]
+    filled = int(round(10 * counted / expected))
+    bar = "▰" * filled + "▱" * (10 - filled)
+    series_name = " ".join(str(collecting.get("parent_name") or "").split())
+    lines = ["وضعیت صف دریافت قسمت‌ها"]
+    if series_name:
+        lines.append(f"سریال: {series_name}")
+    lines += [
+        "──────────────",
+        f"پیشرفت: {bar} {counted} از {expected} ({int(100 * counted / expected)}٪)",
+        f"دریافت‌شده: {received} | ⏳ باقی‌مانده برای آپلود: {waiting} فایل",
+    ]
     if received:
-        lines.append("")
-        lines.append("📥 فهرست فایل‌های دریافت‌شده:")
+        lines += ["", "فایل‌های دریافت‌شده:"]
         for i, item in enumerate(received_items[:15], 1):
             name = str(item.get("file_name") or f"فایل {i}").replace("\n", " ").strip()
             if len(name) > 110:
                 name = name[:107] + "…"
-            lines.append(f"✅ {i}. {name}")
+            number = int(item.get("episode_number") or 0)
+            tag = f"← قسمت {number}" if number > 0 else "← شماره خودکار"
+            lines.append(f"{i}. {name} {tag}")
         if received > 15:
-            lines.append(f"✅ و {received - 15} فایل دیگر با موفقیت دریافت شده‌اند.")
+            lines.append(f"و {received - 15} فایل دیگر هم دریافت شده است.")
+        numbers = [int(item.get("episode_number") or 0) for item in received_items]
+        duplicated = sorted({n for n in numbers if n > 0 and numbers.count(n) > 1})
+        if duplicated:
+            lines += ["", "هشدار: شماره قسمت تکراری بین فایل‌ها: "
+                      + "، ".join(str(n) for n in duplicated)
+                      + " (در مرحله پیش‌نمایش بررسی می‌شود)."]
+        lines.append("")
+        if waiting:
+            lines.append(f"{waiting} فایل دیگر ارسال کنید، یا برای ساخت پیش‌نمایش فقط با فایل‌های رسیده «پایان دریافت» را بزنید.")
+        else:
+            lines.append("همه فایل‌های موردانتظار دریافت شد.")
+            if extra:
+                lines.append(f"{extra} فایل بیش از تعداد برنامه‌ریزی‌شده است.")
     else:
-        lines.append("هنوز فایلی دریافت نشده است.")
+        lines += [
+            "",
+            "هنوز هیچ فایلی دریافت نشده است.",
+            "فایل‌های قسمت‌ها را در همین گفتگو ارسال کنید؛ ارسال چند فایل با هم (آلبوم) هم مجاز است.",
+            "اگر نام فایل شماره قسمت داشته باشد (مثل Episode_05 یا قسمت 5) همان شماره ثبت می‌شود؛ "
+            "در غیر این صورت شماره بر اساس ترتیب ارسال داده می‌شود.",
+        ]
     if confirming:
         keyboard = [[InlineKeyboardButton("✅ بله، لغو فایل‌های در انتظار", callback_data="episode_batch_cancel_waiting_yes")],
                     [InlineKeyboardButton("↩️ ادامه دریافت", callback_data=refresh_action)]]
@@ -4460,7 +4512,7 @@ def _episode_batch_queue_view(collecting, confirming=False):
         keyboard = []
         if received:
             keyboard.append([InlineKeyboardButton("🏁 پایان دریافت و پیش‌نمایش فایل‌های رسیده", callback_data="episode_batch_finish_received")])
-        keyboard.append([InlineKeyboardButton(f"🔎 بررسی فایل‌های آپلودشده ({received} از {expected})", callback_data=refresh_action)])
+        keyboard.append([InlineKeyboardButton(f"🔄 به‌روزرسانی وضعیت ({counted} از {expected})", callback_data=refresh_action)])
         if waiting:
             keyboard.append([InlineKeyboardButton("🛑 لغو فایل‌های دریافت‌نشده", callback_data="episode_batch_cancel_waiting")])
         keyboard.append([InlineKeyboardButton("❌ لغو کل گروه", callback_data="episode_batch_cancel_all_confirm")])
@@ -4486,81 +4538,71 @@ def _save_episode_batch_status_reference(collecting):
 
 
 async def _edit_episode_batch_status(bot, collecting, chat_id, text_value, markup=None):
-    """Edit only the existing upload-progress message; never create duplicates."""
+    """Update the same upload-progress message, retrying Telegram rate limits."""
     message_id = collecting.get("status_message_id")
     target_chat_id = collecting.get("status_chat_id") or chat_id
     safe_text = clean_user_message_text(text_value)
 
-    if not message_id:
-        log.error(
-            "EPISODE_BATCH_STATUS_MISSING session_id=%s chat_id=%s",
-            collecting.get("session_id"), target_chat_id
-        )
-        return None
-
-    last_error = None
-    for attempt in range(4):
-        try:
-            result = await bot.edit_message_text(
-                chat_id=target_chat_id,
-                message_id=message_id,
-                text=safe_text,
-                reply_markup=markup
-            )
-            collecting["status_chat_id"] = target_chat_id
-            collecting["status_message_id"] = message_id
-            _save_episode_batch_status_reference(collecting)
-            log.info(
-                "EPISODE_BATCH_STATUS_EDITED session_id=%s received=%s expected=%s message_id=%s",
-                collecting.get("session_id"), len(collecting.get("items", [])),
-                collecting.get("expected_count"), message_id
-            )
-            return result
-        except Exception as exc:
-            if "message is not modified" in str(exc).lower():
+    if message_id:
+        # Telegram may briefly rate-limit edits when several files arrive in
+        # quick succession (albums are delivered as separate updates). In that
+        # case wait for the server-provided interval and retry the SAME message.
+        for attempt in range(4):
+            try:
+                result = await bot.edit_message_text(
+                    chat_id=target_chat_id, message_id=message_id,
+                    text=safe_text, reply_markup=markup
+                )
                 collecting["status_chat_id"] = target_chat_id
                 collecting["status_message_id"] = message_id
                 _save_episode_batch_status_reference(collecting)
-                log.info(
-                    "EPISODE_BATCH_STATUS_UNCHANGED session_id=%s received=%s expected=%s message_id=%s",
-                    collecting.get("session_id"), len(collecting.get("items", [])),
-                    collecting.get("expected_count"), message_id
-                )
-                return None
-
-            last_error = exc
-            retry_after = getattr(exc, "retry_after", None)
-            if retry_after is not None and attempt < 3:
-                delay = retry_after
+                return result
+            except RetryAfter as exc:
+                delay = getattr(exc, "retry_after", 1)
                 if hasattr(delay, "total_seconds"):
                     delay = delay.total_seconds()
-                try:
-                    delay = max(1.0, float(delay))
-                except (TypeError, ValueError):
-                    delay = 1.0
+                await asyncio.sleep(max(1, float(delay)) + 0.25)
+            except Exception as exc:
+                if "message is not modified" in str(exc).lower():
+                    collecting["status_chat_id"] = target_chat_id
+                    collecting["status_message_id"] = message_id
+                    _save_episode_batch_status_reference(collecting)
+                    return None
+                # Network/time-out failures can be transient. Retry a couple of
+                # times before falling back to a replacement message.
+                transient = any(token in str(exc).lower() for token in
+                                ("timed out", "timeout", "network", "temporarily unavailable"))
+                if transient and attempt < 3:
+                    await asyncio.sleep(1.0 + attempt)
+                    continue
                 log.warning(
-                    "EPISODE_BATCH_STATUS_RATE_LIMIT session_id=%s chat_id=%s message_id=%s "
-                    "retry_in=%.2f attempt=%s",
-                    collecting.get("session_id"), target_chat_id, message_id, delay, attempt + 1
+                    "Could not update episode batch status (chat_id=%s, message_id=%s): %s",
+                    target_chat_id, message_id, exc
                 )
-                await asyncio.sleep(delay + 0.25)
-                continue
+                break
 
-            transient = any(token in str(exc).lower() for token in
-                            ("timed out", "timeout", "network", "temporarily unavailable"))
-            if transient and attempt < 3:
-                await asyncio.sleep(1.0 + attempt)
-                continue
-            break
+    else:
+        log.warning(
+            "Episode batch status message ID is missing (chat_id=%s); creating a replacement",
+            target_chat_id
+        )
 
-    log.warning(
-        "EPISODE_BATCH_STATUS_EDIT_FAILED session_id=%s chat_id=%s message_id=%s "
-        "error_type=%s error=%s; no replacement message was sent",
-        collecting.get("session_id"), target_chat_id, message_id,
-        type(last_error).__name__ if last_error else "UnknownError",
-        last_error
-    )
-    return None
+    # Only create a replacement if the original cannot be edited after retries.
+    try:
+        replacement = await bot.send_message(
+            chat_id=target_chat_id, text=safe_text, reply_markup=markup
+        )
+        collecting["status_message_id"] = replacement.message_id
+        collecting["status_chat_id"] = replacement.chat_id
+        _save_episode_batch_status_reference(collecting)
+        return replacement
+    except Exception:
+        log.exception(
+            "Could not create replacement episode batch status message (chat_id=%s)",
+            target_chat_id
+        )
+        return None
+
 
 def _reschedule_episode_batch(context, user_id, chat_id):
     # No short timeout: Telegram delivers album members as separate updates and
@@ -5402,7 +5444,12 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["nav_history"] = []
         context.user_data["current_page"] = "home"
         context.user_data["bottom_menu"] = "main"
-        await q.message.reply_text("💎 منوی اصلی:", reply_markup=persistent_home_keyboard(is_admin(uid)))
+        if is_admin(uid):
+            await q.message.reply_text("💎 منوی اصلی:", reply_markup=persistent_home_keyboard(True))
+        else:
+            context.user_data["nav_keyboard"] = "page"
+            await q.message.reply_text("💎 منوی اصلی؛ یکی از بخش‌ها را انتخاب کنید.",
+                                       reply_markup=persistent_main_keyboard(False))
         return
     elif target_menu == "vip":
         # VIP purchase is a dedicated page/flow. A single Back button is
@@ -5414,7 +5461,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["bottom_menu"] = "vip"
         if menu_changed or keyboard_changed or is_back or action == "vip" or action.startswith("plan_"):
             await q.message.reply_text(
-                "👑 بخش اشتراک VIP؛ از دکمه‌های پایین برای بازگشت یا جابه‌جایی استفاده کنید.",
+                "👑 بخش اشتراک VIP",
                 reply_markup=persistent_main_keyboard(is_admin(uid)),
             )
     elif target_menu == "admin" or target_menu == "content":
@@ -5437,21 +5484,30 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         is_archive_context = action.startswith(archive_context_actions)
         if (menu_changed or keyboard_changed or is_back or action == "admin") and not is_archive_context:
             await q.message.reply_text("⚙️ منوی مدیریت و راهبری:", reply_markup=persistent_admin_keyboard(target_menu or "admin"))
-    elif context.user_data.get("nav_keyboard") != "page":
+    elif action != "user_panel" and context.user_data.get("nav_keyboard") != "page":
         context.user_data["nav_keyboard"] = "page"
-        await q.message.reply_text("برای جابه‌جایی بین بخش‌ها از دکمه‌های پایین استفاده کنید.",
+        await q.message.reply_text("🧭 برای رفتن به بخش‌های دیگر از دکمه‌های پایین استفاده کنید.",
                                    reply_markup=persistent_main_keyboard(is_admin(uid)))
 
     if action == "user_panel":
         context.user_data["nav_history"] = ["home"]
         context.user_data["current_page"] = "user_panel"
         context.user_data["bottom_menu"] = "users"
+        context.user_data["nav_keyboard"] = "page"
+        if is_admin(uid):
+            panel_text = card_message("پنل اصلی کاربران", note="بخش موردنظر را انتخاب کنید")
+        else:
+            panel_text = (
+                f"<b>پنل اصلی کاربران</b>\n{_CARD_RULE}\n"
+                "🛒 خرید تکی: هر سریال را جداگانه تهیه کنید\n"
+                "💎 اشتراک VIP: دسترسی به سریال‌ها با سهمیه انتخاب\n"
+                "📦 سفارش‌ها و 📅 اشتراک: پیگیری وضعیت خریدها\n\n"
+                "<i>بخش موردنظر را انتخاب کنید</i>"
+            )
+        # One message only: the panel text carries the persistent bottom keyboard itself.
         await q.edit_message_text(
-            "👤 پنل اصلی کاربران\n\nبخش موردنظر را انتخاب کنید:",
-            reply_markup=main_keyboard(is_admin(uid)),
-        )
-        await q.message.reply_text(
-            "برای جابه‌جایی بین صفحه‌ها از نوار ثابت پایین استفاده کنید.",
+            panel_text,
+            parse_mode="HTML",
             reply_markup=persistent_main_keyboard(is_admin(uid)),
         )
         return
@@ -10218,7 +10274,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             (context.user_data["new_product_name"], category, price, parent)
         )
         if category == "series":
-            set_series_ongoing(int(cur.lastrowid), uid)
+            set_series_ongoing(int(cur.lastrowid), update.effective_user.id)
         db.commit()
         # No external metadata, poster, or synopsis lookup is performed.
         context.user_data["pending_file_product"] = cur.lastrowid
@@ -10376,10 +10432,6 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 items = collecting.get("items", [])
         expected = int(collecting.get("expected_count", 1))
         received = len(items)
-        log.info(
-            "EPISODE_BATCH_FILE_RECEIVED session_id=%s received=%s expected=%s status_message_id=%s",
-            session_id, received, expected, collecting.get("status_message_id")
-        )
         if received >= expected:
             collecting["items"] = sorted(items, key=lambda x: int(x["message_id"]))[:expected]
         context.user_data["episode_batch_collect"] = collecting
@@ -10420,7 +10472,7 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
                    VALUES(?,?,?,?,?,?,?,?,?)""",
                 (int(episode_id), episode["file_id"], episode["file_type"],
                  episode["file_unique_id"], episode["file_name"], episode["source_chat_id"],
-                 episode["source_message_id"], uid, stamp()),
+                 episode["source_message_id"], update.effective_user.id, stamp()),
             )
             db.execute(
                 """UPDATE products SET file_id=?,file_type=?,file_unique_id=?,file_name=?,
@@ -10439,7 +10491,7 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         context.user_data.pop("admin_state", None)
         context.user_data.pop("archive_product_id", None)
-        log_admin(uid, "archive_episode_file_replaced",
+        log_admin(update.effective_user.id, "archive_episode_file_replaced",
                   f"episode={episode_id}; previous_file={'yes' if episode['file_id'] else 'no'}")
         parent_id = int(episode["parent_id"] or 0)
         await msg.reply_text(
@@ -10561,11 +10613,7 @@ async def send_subscription_reminders(context: ContextTypes.DEFAULT_TYPE):
         db.execute("INSERT OR IGNORE INTO subscription_reminders(user_id,end_date,days_before,sent_at) VALUES(?,?,?,?)",
                    (row['user_id'], row['end_date'], days, stamp()))
         db.commit()
-        try:
-            await context.bot.send_message(ADMIN_ID,
-                f"یادآوری انقضا ارسال شد: کاربر {row['user_id']} | {label} تا پایان اشتراک")
-        except Exception:
-            pass
+        log.info("Expiry reminder sent user=%s label=%s", row['user_id'], label)
 
 
 async def send_vip_selection_reminders(context: ContextTypes.DEFAULT_TYPE):
@@ -10645,14 +10693,8 @@ async def send_vip_selection_reminders(context: ContextTypes.DEFAULT_TYPE):
             (period_id, user_id, next_no, stamp(current), remaining),
         )
         db.commit()
-        try:
-            await context.bot.send_message(
-                ADMIN_ID,
-                f"یادآوری سهمیه VIP ارسال شد | کاربر: {user_id} | دوره: {period_id} "
-                f"| یادآوری: {next_no}/2 | سهمیه باقی‌مانده: {remaining}",
-            )
-        except Exception:
-            pass
+        log.info("VIP quota reminder sent user=%s period=%s no=%s remaining=%s",
+                 user_id, period_id, next_no, remaining)
 
 
 async def expire_unpaid_pending_orders(context: ContextTypes.DEFAULT_TYPE):
@@ -10714,11 +10756,14 @@ async def expire_subscriptions(context: ContextTypes.DEFAULT_TYPE):
                 "⏰ اشتراک VIP شما به پایان رسیده است. ارسال محتوای جدید متوقف شد. برای تمدید از منوی اشتراک اقدام کنید.")
         except Exception:
             log.warning("Could not notify expired subscriber %s", user_id)
-        try:
-            state = "حذف از کانال انجام شد" if channel_removed else ("شناسه کانال تنظیم نشده یا حذف عضو ناموفق بود")
-            await context.bot.send_message(ADMIN_ID, f"⛔ اشتراک کاربر {user_id} منقضی شد. {state}.")
-        except Exception:
-            log.warning("Could not notify admin about expired user %s", user_id)
+        # Tell the owner only when something needs attention (channel removal failed);
+        # routine expiries are already recorded in the admin log.
+        if CHANNEL_ID and not channel_removed:
+            try:
+                await context.bot.send_message(
+                    ADMIN_ID, f"⚠️ اشتراک کاربر {user_id} منقضی شد، اما حذف از کانال انجام نشد؛ لطفاً بررسی کنید.")
+            except Exception:
+                log.warning("Could not notify admin about expired user %s", user_id)
 
 
 async def test_expire(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -10905,6 +10950,8 @@ def build_application():
     app = Application.builder().token(TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("cancel", cancel))
+    app.add_handler(CommandHandler("menu", start))
+    app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("test_expire", test_expire))
     app.add_handler(CommandHandler("restore_test", restore_test))
     # Capture channel posts before generic media/text handlers.

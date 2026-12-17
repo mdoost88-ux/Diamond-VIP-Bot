@@ -10971,6 +10971,287 @@ async def _verify_diamond_owner_lock():
         )
 
 
+# ---------------- Optional self-update from GitHub ----------------
+# Off by default. Set AUTO_UPDATE_ENABLED=1 on the host to let the running bot pull
+# main.py from GitHub, validate it, back up code and database, swap the file and
+# restart itself. Because only the process restarts, the hosting plan's deploy
+# quota is not used. A version that keeps crashing is rolled back automatically.
+import json as _json
+import shutil as _shutil
+import subprocess as _subprocess
+import tempfile as _tempfile
+import urllib.error as _urlerror
+import urllib.request as _urlrequest
+
+
+def _env_flag(name):
+    return os.getenv(name, "0").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _env_int(name, default, minimum):
+    try:
+        return max(minimum, int(os.getenv(name, str(default))))
+    except ValueError:
+        return default
+
+
+AUTO_UPDATE_ENABLED = _env_flag("AUTO_UPDATE_ENABLED")
+AUTO_UPDATE_REPO = os.getenv("AUTO_UPDATE_REPO", "mdoost88-ux/Diamond-VIP-Bot").strip()
+AUTO_UPDATE_BRANCH = os.getenv("AUTO_UPDATE_BRANCH", "main").strip()
+AUTO_UPDATE_TOKEN = os.getenv("AUTO_UPDATE_TOKEN", "").strip()  # only for a private repo (read-only token)
+AUTO_UPDATE_INTERVAL = _env_int("AUTO_UPDATE_INTERVAL_SECONDS", 600, 300)
+_SELFUPDATE_ETAG = {"value": None}
+
+
+def _selfupdate_path(path=None):
+    return path or os.path.abspath(__file__)
+
+
+def _selfupdate_sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _selfupdate_read_json(file_path):
+    try:
+        with open(file_path, encoding="utf-8") as fh:
+            return _json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def _selfupdate_write_json(file_path, payload):
+    tmp = file_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        _json.dump(payload, fh, ensure_ascii=False)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, file_path)
+
+
+def _selfupdate_state_file(path=None):
+    return _selfupdate_path(path) + ".update-state.json"
+
+
+def _selfupdate_blocked_file(path=None):
+    return _selfupdate_path(path) + ".update-blocked.json"
+
+
+def _selfupdate_clear_state(path=None):
+    try:
+        os.remove(_selfupdate_state_file(path))
+    except OSError:
+        pass
+
+
+def _selfupdate_fetch(repo, branch, token="", etag=None):
+    """Download main.py from GitHub. Returns (bytes or None when unchanged, etag)."""
+    url = f"https://api.github.com/repos/{repo}/contents/main.py?ref={branch}"
+    headers = {"Accept": "application/vnd.github.raw+json", "User-Agent": "diamond-vip-bot-updater"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    if etag:
+        headers["If-None-Match"] = etag
+    try:
+        with _urlrequest.urlopen(_urlrequest.Request(url, headers=headers), timeout=30) as response:
+            return response.read(), response.headers.get("ETag")
+    except _urlerror.HTTPError as exc:
+        if exc.code == 304:
+            return None, etag
+        raise
+
+
+def selfupdate_validate(data):
+    """Cheap structural checks before anything is written. Returns (ok, reason)."""
+    if not 200_000 <= len(data) <= 5_000_000:
+        return False, "size"
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False, "encoding"
+    for marker in ("def build_application", "def run():", "CREATE TABLE IF NOT EXISTS users",
+                   "DIAMOND_OFFICIAL_BOT_USERNAME"):
+        if marker not in text:
+            return False, f"missing {marker}"
+    try:
+        compile(text, "main.py", "exec")
+    except SyntaxError as exc:
+        return False, f"syntax error: {exc}"
+    return True, "ok"
+
+
+def selfupdate_smoke_test(data):
+    """Import the candidate in a separate process with a throw-away database."""
+    with _tempfile.TemporaryDirectory() as tmp:
+        candidate = os.path.join(tmp, "candidate_main.py")
+        with open(candidate, "wb") as fh:
+            fh.write(data)
+        env = dict(os.environ, DB_PATH=os.path.join(tmp, "smoke.db"),
+                   TELEGRAM_BOT_TOKEN="0:SMOKETEST", AUTO_UPDATE_ENABLED="0")
+        code = ("import importlib.util,sys;"
+                "spec=importlib.util.spec_from_file_location('candidate_main',sys.argv[1]);"
+                "m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);"
+                "m.build_application();print('SMOKE_OK')")
+        try:
+            proc = _subprocess.run([sys.executable, "-c", code, candidate], env=env,
+                                   capture_output=True, text=True, timeout=90)
+        except Exception as exc:  # timeout or spawn failure
+            return False, str(exc)
+        return ("SMOKE_OK" in proc.stdout and proc.returncode == 0), (proc.stderr or proc.stdout)[-400:]
+
+
+def selfupdate_backup_db(keep=3):
+    import glob
+    target = f"{DB_PATH}.pre-update-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+    destination = sqlite3.connect(target)
+    try:
+        db.backup(destination)
+    finally:
+        destination.close()
+    for old in sorted(glob.glob(f"{DB_PATH}.pre-update-*"))[:-keep]:
+        try:
+            os.remove(old)
+        except OSError:
+            pass
+    return target
+
+
+def _selfupdate_restart():
+    log.warning("Restarting the process to load the updated main.py")
+    for handler in logging.getLogger().handlers:
+        try:
+            handler.flush()
+        except Exception:
+            pass
+    os.execv(sys.executable, [sys.executable] + sys.argv)
+
+
+def selfupdate_apply(data, path=None, restart=None):
+    """Back up code and database, record state, swap main.py atomically, then restart."""
+    path = _selfupdate_path(path)
+    stamp_text = datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup_code = f"{path}.bak-{stamp_text}"
+    _shutil.copy2(path, backup_code)
+    db_backup = selfupdate_backup_db()
+    _selfupdate_write_json(_selfupdate_state_file(path), {
+        "backup": backup_code, "db_backup": db_backup, "starts": 0,
+        "to": _selfupdate_sha(data), "at": stamp_text})
+    staged = path + ".new"
+    try:
+        with open(staged, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(staged, path)
+    except Exception:
+        _selfupdate_clear_state(path)
+        raise
+    (restart or _selfupdate_restart)()
+    return backup_code
+
+
+def selfupdate_startup_guard(path=None, restart=None):
+    """Roll back when a freshly installed version restarts repeatedly without becoming healthy."""
+    path = _selfupdate_path(path)
+    state = _selfupdate_read_json(_selfupdate_state_file(path))
+    if not state or state.get("rolled_back"):
+        return
+    state["starts"] = int(state.get("starts", 0)) + 1
+    if state["starts"] < 3:
+        _selfupdate_write_json(_selfupdate_state_file(path), state)
+        return
+    backup = state.get("backup")
+    if backup and os.path.exists(backup):
+        _shutil.copy2(backup, path + ".rollback.tmp")
+        os.replace(path + ".rollback.tmp", path)
+        _selfupdate_write_json(_selfupdate_blocked_file(path), {"sha": state.get("to")})
+        _selfupdate_write_json(_selfupdate_state_file(path), {"rolled_back": True, "from": state.get("to")})
+        log.error("Updated version never became healthy; rolled back to %s", backup)
+        (restart or _selfupdate_restart)()
+    else:
+        log.error("Updated version is unhealthy but no code backup exists; clearing update state")
+        _selfupdate_clear_state(path)
+
+
+async def selfupdate_confirm_health(context, path=None):
+    """Runs one minute after start: tells the owner how the last update ended."""
+    state = _selfupdate_read_json(_selfupdate_state_file(path))
+    if not state:
+        return
+    _selfupdate_clear_state(path)
+    text = ("⚠️ نسخهٔ جدید بعد از نصب مشکل داشت و ربات به نسخهٔ قبلی برگشت. نسخهٔ معیوب دوباره نصب نمی‌شود."
+            if state.get("rolled_back") else "✅ نسخهٔ جدید از GitHub نصب شد و ربات سالم بالا آمد.")
+    try:
+        await context.bot.send_message(ADMIN_ID, text)
+    except Exception:
+        log.warning("Could not notify the owner about the update result")
+
+
+async def selfupdate_check(context, manual=False, path=None, fetch=None, restart=None):
+    """One update cycle. Returns a short status code; restarts the process on success."""
+    path = _selfupdate_path(path)
+    fetch = fetch or _selfupdate_fetch
+    try:
+        data, etag = await asyncio.to_thread(
+            fetch, AUTO_UPDATE_REPO, AUTO_UPDATE_BRANCH, AUTO_UPDATE_TOKEN,
+            None if manual else _SELFUPDATE_ETAG["value"])
+    except Exception as exc:
+        log.warning("Self-update fetch failed: %s", exc)
+        return "fetch_failed"
+    if data is None:
+        return "up_to_date"
+    _SELFUPDATE_ETAG["value"] = etag
+    remote_hash = _selfupdate_sha(data)
+    with open(path, "rb") as fh:
+        if remote_hash == _selfupdate_sha(fh.read()):
+            return "up_to_date"
+    blocked = _selfupdate_read_json(_selfupdate_blocked_file(path)) or {}
+    if blocked.get("sha") == remote_hash:
+        return "blocked"
+    ok, reason = selfupdate_validate(data)
+    if not ok:
+        log.warning("Self-update rejected the downloaded file: %s", reason)
+        return "invalid"
+    ok, detail = await asyncio.to_thread(selfupdate_smoke_test, data)
+    if not ok:
+        log.warning("Self-update smoke test failed: %s", detail)
+        return "smoke_failed"
+    try:
+        await context.bot.send_message(ADMIN_ID, "🔄 نسخهٔ جدید از GitHub پیدا شد؛ ربات چند ثانیه دوباره راه‌اندازی می‌شود.")
+    except Exception:
+        pass
+    try:
+        selfupdate_apply(data, path, restart)
+    except Exception:
+        log.exception("Self-update could not install the new file")
+        return "install_failed"
+    return "restarting"
+
+
+async def selfupdate_job(context: ContextTypes.DEFAULT_TYPE):
+    await selfupdate_check(context)
+
+
+async def selfupdate_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Owner-only: check GitHub right now."""
+    if update.effective_user.id != ADMIN_ID:
+        return
+    if not AUTO_UPDATE_ENABLED:
+        await update.message.reply_text("به‌روزرسانی از GitHub خاموش است؛ متغیر AUTO_UPDATE_ENABLED=1 را روی هاست تنظیم کنید.")
+        return
+    await update.message.reply_text("در حال بررسی GitHub…")
+    result = await selfupdate_check(context, manual=True)
+    messages = {
+        "up_to_date": "✅ ربات همین حالا با آخرین نسخهٔ GitHub یکی است.",
+        "fetch_failed": "❌ دریافت از GitHub ناموفق بود؛ آدرس مخزن، شاخه، توکن یا شبکهٔ هاست را بررسی کنید.",
+        "blocked": "⛔ این نسخه قبلاً مشکل داشته و نصب نمی‌شود؛ نسخهٔ اصلاح‌شده را در GitHub بگذارید.",
+        "invalid": "❌ فایل GitHub ساختار معتبر ندارد و نصب نشد.",
+        "smoke_failed": "❌ فایل GitHub در آزمون راه‌اندازی رد شد و نصب نشد؛ نسخهٔ فعلی دست‌نخورده است.",
+        "install_failed": "❌ نوشتن فایل جدید ممکن نبود؛ شاید پوشهٔ برنامه فقط‌خواندنی است. نسخهٔ فعلی دست‌نخورده است.",
+    }
+    if result in messages:
+        await update.message.reply_text(messages[result])
+
+
 def build_application():
     """Build and wire the Telegram application without starting network polling."""
     if not TOKEN:
@@ -10980,6 +11261,7 @@ def build_application():
     app.add_handler(CommandHandler("cancel", cancel))
     app.add_handler(CommandHandler("menu", start))
     app.add_handler(CommandHandler("help", help_command))
+    app.add_handler(CommandHandler("update", selfupdate_command))
     app.add_error_handler(on_error)
     app.add_handler(CommandHandler("test_expire", test_expire))
     app.add_handler(CommandHandler("restore_test", restore_test))
@@ -11000,6 +11282,10 @@ def build_application():
         app.job_queue.run_repeating(send_subscription_reminders, interval=3600, first=90)
         app.job_queue.run_repeating(send_vip_selection_reminders, interval=3600, first=150)
         app.job_queue.run_repeating(retry_vip_deliveries, interval=300, first=120)
+        if AUTO_UPDATE_ENABLED:
+            app.job_queue.run_repeating(selfupdate_job, interval=AUTO_UPDATE_INTERVAL, first=120)
+        if os.path.exists(_selfupdate_state_file()):
+            app.job_queue.run_once(selfupdate_confirm_health, 60)
     else:
         log.warning("JobQueue unavailable; expiry, reminders and delivery retries are disabled.")
     return app
@@ -11008,6 +11294,7 @@ def build_application():
 def run():
     if not TOKEN:
         raise RuntimeError("TELEGRAM_BOT_TOKEN (or BOT_TOKEN) environment variable is missing.")
+    selfupdate_startup_guard()
     # Verify ownership before opening polling or serving users.
     # asyncio.run() closes the temporary loop it creates. Python 3.13 no longer
     # implicitly creates a current loop, while PTB run_polling() expects one.

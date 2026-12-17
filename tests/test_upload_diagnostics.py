@@ -17,7 +17,7 @@ CHILD = textwrap.dedent(r'''
     d = m.db
     d.execute("INSERT INTO products(id,name,category,price,active) VALUES(10,'سریال الف','series',50000,1)")
     N = 5
-    sid = d.execute("INSERT INTO episode_batch_sessions(parent_id,expected_count,status,created_at,updated_at) VALUES(10,?,'collecting',?,?)",
+    sid = d.execute("INSERT INTO episode_batch_sessions(parent_id,expected_count,status,created_at,updated_at,status_chat_id,status_message_id) VALUES(10,?,'collecting',?,?,1,500)",
                     (N, m.stamp(), m.stamp())).lastrowid
     d.commit()
     log, ids = [], [500]
@@ -90,7 +90,9 @@ class UploadDiagnosticsTests(unittest.TestCase):
 
     def test_final_status_shows_completion(self):
         # after the last file the same status message is switched to the preview
-        self.assertIn("پیش‌نمایش", self.out["final_edit"])
+        self.assertIn("دریافت‌شده: 5 از 5", self.out["final_edit"])
+        self.assertIn("همه فایل‌های موردانتظار دریافت شد", self.out["final_edit"])
+        self.assertNotIn("پیش‌نمایش", self.out["final_edit"])
 
     def test_non_admin_media_is_ignored_and_not_stored(self):
         self.assertEqual(self.out["outsider_count"], 0)

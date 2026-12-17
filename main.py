@@ -4452,8 +4452,11 @@ def _load_episode_batch_collecting(session_id=None):
 
 
 def _episode_batch_queue_view(collecting, confirming=False):
-    """Build the admin-facing upload queue status text and keyboard (presentation only)."""
-    received_items = collecting.get("items", [])
+    """Build a detailed, source-ordered upload status without finalizing the batch."""
+    received_items = sorted(
+        collecting.get("items", []),
+        key=lambda item: int(item.get("message_id") or 0),
+    )
     received = len(received_items)
     expected = max(1, int(collecting.get("expected_count", received or 1)))
     waiting = max(0, expected - received)
@@ -4464,6 +4467,7 @@ def _episode_batch_queue_view(collecting, confirming=False):
                       if session_id else "episode_batch_queue_status")
     filled = int(round(10 * counted / expected))
     bar = "▰" * filled + "▱" * (10 - filled)
+
     series_name = " ".join(str(collecting.get("parent_name") or "").split())
     lines = ["وضعیت صف دریافت قسمت‌ها"]
     if series_name:
@@ -4471,7 +4475,7 @@ def _episode_batch_queue_view(collecting, confirming=False):
     lines += [
         "──────────────",
         f"پیشرفت: {bar} {counted} از {expected} ({int(100 * counted / expected)}٪)",
-        f"دریافت‌شده: {received} | ⏳ باقی‌مانده برای آپلود: {waiting} فایل",
+        f"دریافت‌شده: {received} از {expected} | باقی‌مانده برای آپلود: {waiting} فایل",
     ]
     if received:
         lines += ["", "فایل‌های دریافت‌شده:"]
@@ -4538,70 +4542,50 @@ def _save_episode_batch_status_reference(collecting):
 
 
 async def _edit_episode_batch_status(bot, collecting, chat_id, text_value, markup=None):
-    """Update the same upload-progress message, retrying Telegram rate limits."""
+    """Edit only the recorded progress message; never create replacement messages."""
     message_id = collecting.get("status_message_id")
     target_chat_id = collecting.get("status_chat_id") or chat_id
     safe_text = clean_user_message_text(text_value)
 
-    if message_id:
-        # Telegram may briefly rate-limit edits when several files arrive in
-        # quick succession (albums are delivered as separate updates). In that
-        # case wait for the server-provided interval and retry the SAME message.
-        for attempt in range(4):
-            try:
-                result = await bot.edit_message_text(
-                    chat_id=target_chat_id, message_id=message_id,
-                    text=safe_text, reply_markup=markup
-                )
-                collecting["status_chat_id"] = target_chat_id
-                collecting["status_message_id"] = message_id
-                _save_episode_batch_status_reference(collecting)
-                return result
-            except RetryAfter as exc:
-                delay = getattr(exc, "retry_after", 1)
-                if hasattr(delay, "total_seconds"):
-                    delay = delay.total_seconds()
-                await asyncio.sleep(max(1, float(delay)) + 0.25)
-            except Exception as exc:
-                if "message is not modified" in str(exc).lower():
-                    collecting["status_chat_id"] = target_chat_id
-                    collecting["status_message_id"] = message_id
-                    _save_episode_batch_status_reference(collecting)
-                    return None
-                # Network/time-out failures can be transient. Retry a couple of
-                # times before falling back to a replacement message.
-                transient = any(token in str(exc).lower() for token in
-                                ("timed out", "timeout", "network", "temporarily unavailable"))
-                if transient and attempt < 3:
-                    await asyncio.sleep(1.0 + attempt)
-                    continue
-                log.warning(
-                    "Could not update episode batch status (chat_id=%s, message_id=%s): %s",
-                    target_chat_id, message_id, exc
-                )
-                break
-
-    else:
+    if not message_id:
         log.warning(
-            "Episode batch status message ID is missing (chat_id=%s); creating a replacement",
-            target_chat_id
-        )
-
-    # Only create a replacement if the original cannot be edited after retries.
-    try:
-        replacement = await bot.send_message(
-            chat_id=target_chat_id, text=safe_text, reply_markup=markup
-        )
-        collecting["status_message_id"] = replacement.message_id
-        collecting["status_chat_id"] = replacement.chat_id
-        _save_episode_batch_status_reference(collecting)
-        return replacement
-    except Exception:
-        log.exception(
-            "Could not create replacement episode batch status message (chat_id=%s)",
+            "Episode batch status message ID is missing (chat_id=%s); no replacement was sent",
             target_chat_id
         )
         return None
+
+    for attempt in range(4):
+        try:
+            result = await bot.edit_message_text(
+                chat_id=target_chat_id, message_id=message_id,
+                text=safe_text, reply_markup=markup
+            )
+            collecting["status_chat_id"] = target_chat_id
+            collecting["status_message_id"] = message_id
+            _save_episode_batch_status_reference(collecting)
+            return result
+        except RetryAfter as exc:
+            delay = getattr(exc, "retry_after", 1)
+            if hasattr(delay, "total_seconds"):
+                delay = delay.total_seconds()
+            await asyncio.sleep(max(1, float(delay)) + 0.25)
+        except Exception as exc:
+            if "message is not modified" in str(exc).lower():
+                collecting["status_chat_id"] = target_chat_id
+                collecting["status_message_id"] = message_id
+                _save_episode_batch_status_reference(collecting)
+                return None
+            transient = any(token in str(exc).lower() for token in
+                            ("timed out", "timeout", "network", "temporarily unavailable"))
+            if transient and attempt < 3:
+                await asyncio.sleep(1.0 + attempt)
+                continue
+            log.warning(
+                "Could not update episode batch status (chat_id=%s, message_id=%s): %s",
+                target_chat_id, message_id, exc
+            )
+            return None
+    return None
 
 
 def _reschedule_episode_batch(context, user_id, chat_id):
@@ -4854,7 +4838,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         collecting = context.user_data["episode_batch_collect"]
         status_text, status_markup = _episode_batch_queue_view(collecting)
         status_message = await q.message.reply_text(
-            status_text + "\n\nاکنون فایل‌ها را ارسال کنید؛ این گزارش پس از هر دریافت به‌روزرسانی می‌شود.",
+            status_text,
             reply_markup=status_markup)
         collecting["status_message_id"] = status_message.message_id
         collecting["status_chat_id"] = status_message.chat_id
@@ -4882,15 +4866,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         collecting["status_message_id"] = q.message.message_id
         collecting["status_chat_id"] = q.message.chat_id
         _save_episode_batch_status_reference(collecting)
-        if len(collecting["items"]) >= int(collecting.get("expected_count", 1)):
-            await _edit_episode_batch_status(context.bot, collecting, q.message.chat_id,
-                "✅ همه فایل‌های مورد انتظار قبلاً دریافت شده‌اند؛ پیش‌نمایش ثبت آماده می‌شود.",
-                TelegramInlineKeyboardMarkup([[InlineKeyboardButton("🏁 ساخت پیش‌نمایش", callback_data="episode_batch_finish_received")]]))
-            await _finish_episode_batch_job(context, uid, q.message.chat_id)
-        else:
-            status_text, status_markup = _episode_batch_queue_view(collecting)
-            await _edit_episode_batch_status(context.bot, collecting, q.message.chat_id,
-                status_text + "\n\n▶️ دریافت را از جایگاه بعدی ادامه دهید.", status_markup)
+        status_text, status_markup = _episode_batch_queue_view(collecting)
+        await _edit_episode_batch_status(
+            context.bot, collecting, q.message.chat_id, status_text, status_markup
+        )
         return
 
     if action == "episode_batch_cancel_waiting":
@@ -10468,8 +10447,8 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # file, including the final slot, so the tick and remaining count stay exact.
         status_text, status_markup = _episode_batch_queue_view(collecting)
         await _edit_episode_batch_status(context.bot, collecting, msg.chat_id, status_text, status_markup)
-        if received >= expected:
-            await _finish_episode_batch_job(context, update.effective_user.id, msg.chat_id)
+        # Keep the completed count visible until the admin explicitly opens
+        # the preview; otherwise the final status can disappear immediately.
         return
     if context.user_data.get("admin_state") == "archive_replace_file":
         episode_id = context.user_data.get("archive_product_id")

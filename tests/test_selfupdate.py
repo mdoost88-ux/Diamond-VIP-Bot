@@ -84,7 +84,7 @@ CHILD = textwrap.dedent(r'''
 
     # --- safe defaults
     out["enabled_default"] = m.AUTO_UPDATE_ENABLED
-    jobs = lambda app: [getattr(cb, "__name__", "") for cb, *_ in app.job_queue.jobs]
+    jobs = lambda app: [getattr(getattr(job, "callback", None), "__name__", "") for job in (app.job_queue.jobs() if callable(app.job_queue.jobs) else app.job_queue.jobs)]
     out["jobs_default"] = jobs(m.build_application())
     m.AUTO_UPDATE_ENABLED = True
     out["jobs_enabled"] = jobs(m.build_application())

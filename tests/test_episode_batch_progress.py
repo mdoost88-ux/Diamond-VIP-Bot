@@ -123,7 +123,7 @@ class EpisodeBatchProgressTests(unittest.TestCase):
 
         self.assertIn("دریافت‌شده: 0 از 3", text)
         self.assertIn("باقی‌مانده برای آپلود: 3 فایل", text)
-        self.assertIn("هنوز فایلی دریافت نشده است", text)
+        self.assertIn("هنوز هیچ فایلی دریافت نشده است", text)
 
     def test_status_update_edits_existing_message(self):
         bot = FakeBot(edit_result="edited")

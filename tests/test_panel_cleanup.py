@@ -19,8 +19,8 @@ CHILD = textwrap.dedent(r'''
     m.db.commit()
     log = []
     def labels(mk):
-        rows = getattr(mk, "keyboard", None) or (mk.args[0] if getattr(mk, "args", None) else [])
-        return [[getattr(b, "text", None) or b.args[0] for b in row] for row in rows] if rows else None
+        rows = getattr(mk, "inline_keyboard", None) or getattr(mk, "keyboard", None) or []
+        return [[getattr(b, "text", None) for b in row] for row in rows] if rows else None
     class Msg:
         def __init__(s, text=""): s.text = text; s.reply_markup = None; s.chat_id = 100; s.message_id = 1
         async def reply_text(s, t, **k): log.append(("reply", t, k.get("parse_mode"), labels(k.get("reply_markup"))))
@@ -47,7 +47,7 @@ CHILD = textwrap.dedent(r'''
     asyncio.run(m.help_command(Upd(text="/help"), Ctx())); out["help"] = list(log); log.clear()
     asyncio.run(m.persistent_menu_text(Upd(text="🏠 منوی اصلی"), Ctx())); out["home_text_customer"] = list(log); log.clear()
     asyncio.run(m.persistent_menu_text(Upd(text="🏠 منوی اصلی", uid=1), Ctx())); out["home_text_admin"] = list(log); log.clear()
-    out["footer_rows"] = [[b.args[0] for b in row] for row in m.home_menu_button_rows(False)]
+    out["footer_rows"] = [[getattr(b, "text", None) for b in row] for row in m.home_menu_button_rows(False)]
     app = m.build_application()
     out["commands"] = sorted({name for g in app.handlers.values() for c in g
                               for name in getattr(c, "commands", ()) })

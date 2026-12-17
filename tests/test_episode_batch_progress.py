@@ -637,5 +637,47 @@ class FinishReceivedCallbackTests(unittest.TestCase):
         )
 
 
+class RefreshCallbackAcknowledgementTests(unittest.TestCase):
+    def test_manual_refresh_acknowledges_callback_before_database_work(self):
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        callbacks = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "callbacks"
+        )
+        refresh = next(
+            node for node in ast.walk(callbacks)
+            if isinstance(node, ast.If)
+            and isinstance(node.test, ast.BoolOp)
+            and any(
+                isinstance(child, ast.Compare)
+                and isinstance(child.left, ast.Name)
+                and child.left.id == "action"
+                and any(
+                    isinstance(value, ast.Constant)
+                    and value.value == "episode_batch_queue_status"
+                    for value in child.comparators
+                )
+                for child in node.test.values
+            )
+        )
+        ack_line = next(
+            node.lineno for node in ast.walk(refresh)
+            if isinstance(node, ast.Await)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Attribute)
+            and isinstance(node.value.func.value, ast.Name)
+            and node.value.func.value.id == "q"
+            and node.value.func.attr == "answer"
+            and not node.value.args
+        )
+        db_line = next(
+            node.lineno for node in ast.walk(refresh)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "_load_episode_batch_collecting"
+        )
+        self.assertLess(ack_line, db_line)
+
+
 if __name__ == "__main__":
     unittest.main()

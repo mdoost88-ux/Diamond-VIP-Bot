@@ -521,6 +521,17 @@ class AdminMediaUploadIntegrationTests(unittest.TestCase):
         self.assertEqual(self.bot.sends, [])
         self.assertEqual(self.namespace.get("finish_calls", []), [])
 
+        # A repeated Telegram update for the same source message must not
+        # increase the persisted count or create another progress edit.
+        asyncio.run(self.run_upload(self.context, self.update, second))
+        self.assertEqual(
+            self.db.execute(
+                "SELECT COUNT(*) FROM episode_batch_items WHERE session_id=11"
+            ).fetchone()[0],
+            2,
+        )
+        self.assertEqual(len(self.bot.edits), 2)
+
 
 def load_finish_received_callback():
     """Compile the real finish-received callback branch with isolated fakes."""

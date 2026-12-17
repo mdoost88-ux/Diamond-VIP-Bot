@@ -4452,69 +4452,52 @@ def _load_episode_batch_collecting(session_id=None):
 
 
 def _episode_batch_queue_view(collecting, confirming=False):
-    """Build the admin-facing upload queue status text and keyboard (presentation only)."""
-    received_items = collecting.get("items", [])
+    """Build a compact upload status from the persisted, source-ordered items."""
+    received_items = sorted(
+        collecting.get("items", []),
+        key=lambda item: int(item.get("message_id") or 0),
+    )
     received = len(received_items)
     expected = max(1, int(collecting.get("expected_count", received or 1)))
     waiting = max(0, expected - received)
-    extra = max(0, received - expected)
-    counted = min(received, expected)
     session_id = collecting.get("session_id")
     refresh_action = (f"episode_batch_queue_status_{int(session_id)}"
                       if session_id else "episode_batch_queue_status")
-    filled = int(round(10 * counted / expected))
-    bar = "▰" * filled + "▱" * (10 - filled)
+
     series_name = " ".join(str(collecting.get("parent_name") or "").split())
-    lines = ["وضعیت صف دریافت قسمت‌ها"]
+    lines = ["📥 صف دریافت قسمت‌ها"]
     if series_name:
         lines.append(f"سریال: {series_name}")
     lines += [
-        "──────────────",
-        f"پیشرفت: {bar} {counted} از {expected} ({int(100 * counted / expected)}٪)",
-        f"دریافت‌شده: {received} | ⏳ باقی‌مانده برای آپلود: {waiting} فایل",
+        "",
+        f"تعداد کل فایل‌ها: {expected}",
+        f"دریافت‌شده: {received}",
+        f"باقی‌مانده: {waiting}",
     ]
-    if received:
+    if received_items:
         lines += ["", "فایل‌های دریافت‌شده:"]
         for i, item in enumerate(received_items[:15], 1):
-            name = str(item.get("file_name") or f"فایل {i}").replace("\n", " ").strip()
-            if len(name) > 110:
-                name = name[:107] + "…"
             number = int(item.get("episode_number") or 0)
-            tag = f"← قسمت {number}" if number > 0 else "← شماره خودکار"
-            lines.append(f"{i}. {name} {tag}")
+            if number > 0:
+                label = f"قسمت {number}"
+            else:
+                label = str(item.get("file_name") or f"فایل {i}").replace("\n", " ").strip()
+                if len(label) > 70:
+                    label = label[:67] + "…"
+            lines.append(f"{i}. {label}")
         if received > 15:
-            lines.append(f"و {received - 15} فایل دیگر هم دریافت شده است.")
-        numbers = [int(item.get("episode_number") or 0) for item in received_items]
-        duplicated = sorted({n for n in numbers if n > 0 and numbers.count(n) > 1})
-        if duplicated:
-            lines += ["", "هشدار: شماره قسمت تکراری بین فایل‌ها: "
-                      + "، ".join(str(n) for n in duplicated)
-                      + " (در مرحله پیش‌نمایش بررسی می‌شود)."]
-        lines.append("")
-        if waiting:
-            lines.append(f"{waiting} فایل دیگر ارسال کنید، یا برای ساخت پیش‌نمایش فقط با فایل‌های رسیده «پایان دریافت» را بزنید.")
-        else:
-            lines.append("همه فایل‌های موردانتظار دریافت شد.")
-            if extra:
-                lines.append(f"{extra} فایل بیش از تعداد برنامه‌ریزی‌شده است.")
-    else:
-        lines += [
-            "",
-            "هنوز هیچ فایلی دریافت نشده است.",
-            "فایل‌های قسمت‌ها را در همین گفتگو ارسال کنید؛ ارسال چند فایل با هم (آلبوم) هم مجاز است.",
-            "اگر نام فایل شماره قسمت داشته باشد (مثل Episode_05 یا قسمت 5) همان شماره ثبت می‌شود؛ "
-            "در غیر این صورت شماره بر اساس ترتیب ارسال داده می‌شود.",
-        ]
+            lines.append(f"و {received - 15} فایل دیگر")
+
     if confirming:
-        keyboard = [[InlineKeyboardButton("✅ بله، لغو فایل‌های در انتظار", callback_data="episode_batch_cancel_waiting_yes")],
+        keyboard = [[InlineKeyboardButton("✅ تأیید لغو فایل‌های باقی‌مانده", callback_data="episode_batch_cancel_waiting_yes")],
                     [InlineKeyboardButton("↩️ ادامه دریافت", callback_data=refresh_action)]]
     else:
         keyboard = []
         if received:
-            keyboard.append([InlineKeyboardButton("🏁 پایان دریافت و پیش‌نمایش فایل‌های رسیده", callback_data="episode_batch_finish_received")])
-        keyboard.append([InlineKeyboardButton(f"🔄 به‌روزرسانی وضعیت ({counted} از {expected})", callback_data=refresh_action)])
+            keyboard.append([InlineKeyboardButton("🏁 پایان دریافت و پیش‌نمایش", callback_data="episode_batch_finish_received")])
+        keyboard.append([InlineKeyboardButton("🔄 به‌روزرسانی وضعیت", callback_data=refresh_action)])
         if waiting:
-            keyboard.append([InlineKeyboardButton("🛑 لغو فایل‌های دریافت‌نشده", callback_data="episode_batch_cancel_waiting")])
+            keyboard.append([InlineKeyboardButton("🛑 لغو فایل‌های باقی‌مانده", callback_data="episode_batch_cancel_waiting")])
         keyboard.append([InlineKeyboardButton("❌ لغو کل گروه", callback_data="episode_batch_cancel_all_confirm")])
     return "\n".join(lines), TelegramInlineKeyboardMarkup(keyboard)
 
@@ -4854,7 +4837,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         collecting = context.user_data["episode_batch_collect"]
         status_text, status_markup = _episode_batch_queue_view(collecting)
         status_message = await q.message.reply_text(
-            status_text + "\n\nاکنون فایل‌ها را ارسال کنید؛ این گزارش پس از هر دریافت به‌روزرسانی می‌شود.",
+            status_text,
             reply_markup=status_markup)
         collecting["status_message_id"] = status_message.message_id
         collecting["status_chat_id"] = status_message.chat_id
@@ -4882,15 +4865,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         collecting["status_message_id"] = q.message.message_id
         collecting["status_chat_id"] = q.message.chat_id
         _save_episode_batch_status_reference(collecting)
-        if len(collecting["items"]) >= int(collecting.get("expected_count", 1)):
-            await _edit_episode_batch_status(context.bot, collecting, q.message.chat_id,
-                "✅ همه فایل‌های مورد انتظار قبلاً دریافت شده‌اند؛ پیش‌نمایش ثبت آماده می‌شود.",
-                TelegramInlineKeyboardMarkup([[InlineKeyboardButton("🏁 ساخت پیش‌نمایش", callback_data="episode_batch_finish_received")]]))
-            await _finish_episode_batch_job(context, uid, q.message.chat_id)
-        else:
-            status_text, status_markup = _episode_batch_queue_view(collecting)
-            await _edit_episode_batch_status(context.bot, collecting, q.message.chat_id,
-                status_text + "\n\n▶️ دریافت را از جایگاه بعدی ادامه دهید.", status_markup)
+        status_text, status_markup = _episode_batch_queue_view(collecting)
+        await _edit_episode_batch_status(
+            context.bot, collecting, q.message.chat_id, status_text, status_markup
+        )
         return
 
     if action == "episode_batch_cancel_waiting":
@@ -10468,8 +10446,8 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # file, including the final slot, so the tick and remaining count stay exact.
         status_text, status_markup = _episode_batch_queue_view(collecting)
         await _edit_episode_batch_status(context.bot, collecting, msg.chat_id, status_text, status_markup)
-        if received >= expected:
-            await _finish_episode_batch_job(context, update.effective_user.id, msg.chat_id)
+        # Keep the completed count visible until the admin explicitly opens
+        # the preview; otherwise the final status can disappear immediately.
         return
     if context.user_data.get("admin_state") == "archive_replace_file":
         episode_id = context.user_data.get("archive_product_id")

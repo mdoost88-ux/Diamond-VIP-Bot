@@ -4403,8 +4403,8 @@ async def _finish_episode_batch_job(context: ContextTypes.DEFAULT_TYPE, user_id=
             )
 
 
-def _load_episode_batch_collecting(session_id=None):
-    """Restore a collecting upload queue from SQLite, independent of user_data."""
+def _load_episode_batch_collecting(session_id=None, include_closed=False):
+    """Restore a persisted episode batch; optionally include completed/cancelled sessions."""
     try:
         if session_id is None:
             session = db.execute(
@@ -4412,6 +4412,13 @@ def _load_episode_batch_collecting(session_id=None):
                 "JOIN products p ON p.id=s.parent_id "
                 "WHERE s.status='collecting' AND p.category='series' "
                 "AND p.active=1 AND p.deleted_at IS NULL ORDER BY s.updated_at DESC,s.id DESC LIMIT 1"
+            ).fetchone()
+        elif include_closed:
+            session = db.execute(
+                "SELECT s.*,p.name AS parent_name FROM episode_batch_sessions s "
+                "JOIN products p ON p.id=s.parent_id "
+                "WHERE s.id=? AND p.category='series'",
+                (int(session_id),)
             ).fetchone()
         else:
             session = db.execute(
@@ -4443,6 +4450,7 @@ def _load_episode_batch_collecting(session_id=None):
             "session_id": sid, "parent_id": int(session["parent_id"]),
             "parent_name": session["parent_name"],
             "expected_count": int(session["expected_count"]), "items": items,
+            "status": str(session["status"]),
             "status_chat_id": session["status_chat_id"],
             "status_message_id": session["status_message_id"]
         }
@@ -4627,71 +4635,44 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await q.answer("شناسه صف معتبر نیست.", show_alert=True)
                 return
         # Resolve the queue directly from SQLite for every manual refresh.
-        # Do not depend on context.user_data or the product-list join: either
-        # can be stale while Telegram is delivering a sequence of file updates.
+        # Refresh by the callback's session ID, including closed sessions. The
+        # persisted rows are the source of truth, not the in-memory user_data cache.
         if requested_session_id is None:
             cached = context.user_data.get("episode_batch_collect") or {}
             requested_session_id = cached.get("session_id")
         collecting = None
         if requested_session_id is not None:
-            try:
-                session = db.execute(
-                    "SELECT id,parent_id,expected_count,status_chat_id,status_message_id "
-                    "FROM episode_batch_sessions WHERE id=? AND status='collecting'",
-                    (int(requested_session_id),)
-                ).fetchone()
-                if session:
-                    saved = db.execute(
-                        "SELECT file_id,file_type,source_chat_id,source_message_id,file_unique_id,file_name "
-                        "FROM episode_batch_items WHERE session_id=? "
-                        "ORDER BY source_message_id,id",
-                        (int(requested_session_id),)
-                    ).fetchall()
-                    parent = db.execute(
-                        "SELECT name FROM products WHERE id=?",
-                        (int(session["parent_id"]),)
-                    ).fetchone()
-                    collecting = {
-                        "session_id": int(session["id"]),
-                        "parent_id": int(session["parent_id"]),
-                        "parent_name": parent["name"] if parent else "",
-                        "expected_count": int(session["expected_count"]),
-                        "items": [{
-                            "file_id": row["file_id"],
-                            "file_type": row["file_type"],
-                            "file_unique_id": row["file_unique_id"],
-                            "file_name": row["file_name"] or "",
-                            "episode_number": _episode_filename_number(row["file_name"] or ""),
-                            "source_chat_id": row["source_chat_id"],
-                            "message_id": row["source_message_id"],
-                        } for row in saved],
-                        "status_chat_id": q.message.chat_id,
-                        "status_message_id": q.message.message_id,
-                    }
-            except Exception:
-                log.exception(
-                    "Could not refresh episode batch from SQLite (session_id=%s)",
-                    requested_session_id
-                )
+            collecting = _load_episode_batch_collecting(
+                int(requested_session_id), include_closed=True
+            )
         if not collecting:
-            # Keep the clicked status message as the sole source of UI updates.
             await _edit_episode_batch_status(
                 context.bot,
                 {"status_message_id": q.message.message_id,
                  "status_chat_id": q.message.chat_id},
                 q.message.chat_id,
-                "صف دریافت فعال نیست یا قبلاً پایان یافته است.",
+                "این نوبت آپلود در پایگاه داده پیدا نشد.",
                 None,
             )
             return
-        # The clicked message is authoritative for the edit target. Persist
-        # that reference so subsequent file updates edit this same message.
+        # Always edit the message containing the clicked button. For an active
+        # session, also persist it so incoming files keep editing this same message.
         collecting["status_message_id"] = q.message.message_id
         collecting["status_chat_id"] = q.message.chat_id
-        context.user_data["episode_batch_collect"] = collecting
-        context.user_data["admin_state"] = "episode_batch_collect"
-        _save_episode_batch_status_reference(collecting)
         status_text, status_markup = _episode_batch_queue_view(collecting)
+        if collecting.get("status") != "collecting":
+            # Closed sessions are read-only: retain a refresh button, but do not
+            # expose controls that could mutate an already completed/cancelled batch.
+            status_markup = TelegramInlineKeyboardMarkup([[
+                InlineKeyboardButton(
+                    "🔄 به‌روزرسانی وضعیت",
+                    callback_data=f"episode_batch_queue_status_{int(collecting['session_id'])}"
+                )
+            ]])
+        else:
+            context.user_data["episode_batch_collect"] = collecting
+            context.user_data["admin_state"] = "episode_batch_collect"
+            _save_episode_batch_status_reference(collecting)
         await _edit_episode_batch_status(
             context.bot, collecting, q.message.chat_id, status_text, status_markup
         )

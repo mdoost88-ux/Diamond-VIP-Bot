@@ -109,9 +109,12 @@ class EpisodeBatchProgressTests(unittest.TestCase):
             ],
         })
 
-        self.assertIn("دریافت‌شده: 2 از 3", text)
-        self.assertIn("باقی‌مانده برای آپلود: 1 فایل", text)
-        self.assertIn("episode_01.mp4", text)
+        self.assertEqual(text.splitlines(), [
+            "تعداد کل فایل‌ها: 3",
+            "دریافتی: 2",
+            "باقی‌مانده: 1",
+        ])
+        self.assertNotIn("episode_01.mp4", text)
         self.assertIsInstance(markup, FakeMarkup)
 
     def test_queue_view_handles_empty_batch(self):
@@ -121,9 +124,11 @@ class EpisodeBatchProgressTests(unittest.TestCase):
             "items": [],
         })
 
-        self.assertIn("دریافت‌شده: 0 از 3", text)
-        self.assertIn("باقی‌مانده برای آپلود: 3 فایل", text)
-        self.assertIn("هنوز هیچ فایلی دریافت نشده است", text)
+        self.assertEqual(text.splitlines(), [
+            "تعداد کل فایل‌ها: 3",
+            "دریافتی: 0",
+            "باقی‌مانده: 3",
+        ])
 
     def test_status_update_edits_existing_message(self):
         bot = FakeBot(edit_result="edited")
@@ -483,8 +488,11 @@ class AdminMediaUploadIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(len(self.bot.edits), 1)
         self.assertEqual(self.bot.edits[-1]["message_id"], 200)
-        self.assertIn("دریافت‌شده: 1 از 3", self.bot.edits[-1]["text"])
-        self.assertIn("باقی‌مانده برای آپلود: 2 فایل", self.bot.edits[-1]["text"])
+        self.assertEqual(self.bot.edits[-1]["text"].splitlines(), [
+            "تعداد کل فایل‌ها: 3",
+            "دریافتی: 1",
+            "باقی‌مانده: 2",
+        ])
 
         asyncio.run(self.run_upload(self.context, self.update, second))
         self.assertEqual(
@@ -498,8 +506,11 @@ class AdminMediaUploadIntegrationTests(unittest.TestCase):
             [call["message_id"] for call in self.bot.edits],
             [200, 200],
         )
-        self.assertIn("دریافت‌شده: 2 از 3", self.bot.edits[-1]["text"])
-        self.assertIn("باقی‌مانده برای آپلود: 1 فایل", self.bot.edits[-1]["text"])
+        self.assertEqual(self.bot.edits[-1]["text"].splitlines(), [
+            "تعداد کل فایل‌ها: 3",
+            "دریافتی: 2",
+            "باقی‌مانده: 1",
+        ])
 
         callbacks = [
             button.callback_data

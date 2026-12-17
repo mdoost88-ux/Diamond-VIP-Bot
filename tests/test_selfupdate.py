@@ -1,0 +1,171 @@
+"""GitHub self-updater: validation, backups, swap, rollback, health notice, safe defaults.
+Every file operation happens in a temporary directory; the real main.py is never modified."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+CHILD = textwrap.dedent(r'''
+    import asyncio, hashlib, json, os, sys, tempfile
+    sys.path.insert(0, sys.argv[1])
+    import main as m
+    real = open(os.path.join(sys.argv[1], "main.py"), "rb").read()
+    tmp = tempfile.mkdtemp()
+    target = os.path.join(tmp, "main.py")
+    out = {}
+
+    # --- validation
+    out["valid_real"] = m.selfupdate_validate(real)[0]
+    out["valid_tiny"] = m.selfupdate_validate(b"print(1)")[0]
+    out["valid_syntax"] = m.selfupdate_validate(real + b"\ndef broken(:\n")[0]
+    out["valid_missing"] = m.selfupdate_validate(b"x = 1\n" * 100000)[0]
+    out["smoke_real"] = m.selfupdate_smoke_test(real)[0]
+    out["smoke_bad"] = m.selfupdate_smoke_test(real + b"\nraise RuntimeError('boom')\n")[0]
+
+    # --- apply: backups, state, atomic swap
+    old = real + b"\n# old\n"
+    new = real + b"\n# new\n"
+    open(target, "wb").write(old)
+    restarts = []
+    m.selfupdate_apply(new, path=target, restart=lambda: restarts.append(1))
+    state = json.load(open(target + ".update-state.json", encoding="utf-8"))
+    out["apply_swapped"] = open(target, "rb").read() == new
+    out["apply_backup_ok"] = open(state["backup"], "rb").read() == old
+    out["apply_db_backup"] = os.path.exists(state["db_backup"])
+    out["apply_restarted"] = len(restarts)
+    out["apply_state_starts"] = state["starts"]
+
+    # --- startup guard: two unhealthy starts tolerated, third rolls back and blocks the bad version
+    rolled = []
+    m.selfupdate_startup_guard(path=target, restart=lambda: rolled.append(1))
+    m.selfupdate_startup_guard(path=target, restart=lambda: rolled.append(1))
+    out["guard_before"] = (len(rolled), open(target, "rb").read() == new)
+    m.selfupdate_startup_guard(path=target, restart=lambda: rolled.append(1))
+    out["guard_after"] = (len(rolled), open(target, "rb").read() == old)
+    out["guard_blocked"] = json.load(open(target + ".update-blocked.json"))["sha"] == hashlib.sha256(new).hexdigest()
+    out["guard_state"] = json.load(open(target + ".update-state.json")).get("rolled_back")
+
+    # --- health notice
+    sent = []
+    class Bot:
+        async def send_message(self, chat, text, **k): sent.append(text)
+    class Ctx:
+        bot = Bot()
+    asyncio.run(m.selfupdate_confirm_health(Ctx(), path=target))
+    out["health_msg"] = sent[0] if sent else ""
+    out["health_state_cleared"] = not os.path.exists(target + ".update-state.json")
+
+    # --- check cycle with a fake GitHub
+    def cycle(path, data, **kw):
+        flag = []
+        async def go():
+            fetch = (lambda *a: (data, "etag1")) if not callable(data) else data
+            return await m.selfupdate_check(Ctx(), manual=True, path=path, fetch=fetch, restart=lambda: flag.append(1), **kw)
+        return asyncio.run(go()), len(flag)
+    m.selfupdate_smoke_test = lambda data: (True, "")        # smoke test covered above
+    t2 = os.path.join(tmp, "c.py"); open(t2, "wb").write(old)
+    out["check_same"] = cycle(t2, old)
+    out["check_new"] = cycle(t2, new)
+    out["check_new_written"] = open(t2, "rb").read() == new
+    out["check_invalid"] = cycle(t2, b"print('hi')")
+    def boom(*a): raise OSError("network down")
+    out["check_fetch_fail"] = cycle(t2, boom)
+    t3 = os.path.join(tmp, "d.py"); open(t3, "wb").write(old)
+    json.dump({"sha": hashlib.sha256(new).hexdigest()}, open(t3 + ".update-blocked.json", "w"))
+    out["check_blocked"] = cycle(t3, new)
+    out["blocked_untouched"] = open(t3, "rb").read() == old
+    out["real_main_untouched"] = open(os.path.join(sys.argv[1], "main.py"), "rb").read() == real
+
+    # --- safe defaults
+    out["enabled_default"] = m.AUTO_UPDATE_ENABLED
+    jobs = lambda app: [getattr(cb, "__name__", "") for cb, *_ in app.job_queue.jobs]
+    out["jobs_default"] = jobs(m.build_application())
+    m.AUTO_UPDATE_ENABLED = True
+    out["jobs_enabled"] = jobs(m.build_application())
+    m.AUTO_UPDATE_ENABLED = False
+    # owner-only /update
+    replies = []
+    class Msg:
+        async def reply_text(self, t, **k): replies.append(t)
+    class U:
+        def __init__(s, uid): s.effective_user = type("u", (), {"id": uid})(); s.message = Msg()
+    asyncio.run(m.selfupdate_command(U(555), Ctx())); out["cmd_outsider"] = list(replies)
+    asyncio.run(m.selfupdate_command(U(m.ADMIN_ID), Ctx())); out["cmd_disabled"] = list(replies)
+    print("JSON:" + json.dumps(out, ensure_ascii=False))
+''')
+
+
+class SelfUpdateTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, DB_PATH=os.path.join(tmp, "t.db"), TELEGRAM_BOT_TOKEN="000:TEST",
+                       ADMIN_ID="1")
+            env.pop("AUTO_UPDATE_ENABLED", None)
+            res = subprocess.run([sys.executable, "-c", CHILD, str(ROOT)], env=env,
+                                 capture_output=True, text=True, timeout=300)
+        line = next((l for l in res.stdout.splitlines() if l.startswith("JSON:")), None)
+        if line is None:
+            raise AssertionError(res.stdout + "\n" + res.stderr)
+        cls.out = json.loads(line[5:])
+
+    def test_validation_accepts_real_file_and_rejects_bad_ones(self):
+        o = self.out
+        self.assertTrue(o["valid_real"])
+        self.assertFalse(o["valid_tiny"])
+        self.assertFalse(o["valid_syntax"])
+        self.assertFalse(o["valid_missing"])
+
+    def test_smoke_test_imports_candidate_in_isolation(self):
+        self.assertTrue(self.out["smoke_real"])
+        self.assertFalse(self.out["smoke_bad"])
+
+    def test_apply_backs_up_code_and_database_before_swapping(self):
+        o = self.out
+        self.assertTrue(o["apply_swapped"])
+        self.assertTrue(o["apply_backup_ok"])
+        self.assertTrue(o["apply_db_backup"])
+        self.assertEqual(o["apply_restarted"], 1)
+        self.assertEqual(o["apply_state_starts"], 0)
+
+    def test_rollback_after_three_unhealthy_starts_and_bad_version_is_blocked(self):
+        o = self.out
+        self.assertEqual(o["guard_before"], [0, True])
+        self.assertEqual(o["guard_after"], [1, True])
+        self.assertTrue(o["guard_blocked"])
+        self.assertTrue(o["guard_state"])
+
+    def test_owner_is_told_how_the_update_ended(self):
+        self.assertIn("برگشت", self.out["health_msg"])
+        self.assertTrue(self.out["health_state_cleared"])
+
+    def test_check_cycle_statuses(self):
+        o = self.out
+        self.assertEqual(o["check_same"], ["up_to_date", 0])
+        self.assertEqual(o["check_new"], ["restarting", 1])
+        self.assertTrue(o["check_new_written"])
+        self.assertEqual(o["check_invalid"], ["invalid", 0])
+        self.assertEqual(o["check_fetch_fail"], ["fetch_failed", 0])
+        self.assertEqual(o["check_blocked"], ["blocked", 0])
+        self.assertTrue(o["blocked_untouched"])
+
+    def test_real_main_py_is_never_touched_by_tests(self):
+        self.assertTrue(self.out["real_main_untouched"])
+
+    def test_disabled_by_default_and_owner_only_command(self):
+        o = self.out
+        self.assertFalse(o["enabled_default"])
+        self.assertNotIn("selfupdate_job", o["jobs_default"])
+        self.assertIn("selfupdate_job", o["jobs_enabled"])
+        self.assertEqual(o["cmd_outsider"], [])
+        self.assertTrue(any("خاموش" in t for t in o["cmd_disabled"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

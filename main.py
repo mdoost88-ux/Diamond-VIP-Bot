@@ -4457,15 +4457,11 @@ def _episode_batch_queue_view(collecting, confirming=False):
     expected = max(1, int(collecting.get("expected_count", received or 1)))
     waiting = max(0, expected - received)
     counted = min(received, expected)
-    filled = int(round(10 * counted / expected))
-    bar = "▰" * filled + "▱" * (10 - filled)
-    percent = int(100 * counted / expected)
 
     lines = [
         f"تعداد کل فایل‌ها: {expected}",
-        f"دریافت‌شده: {received}",
+        f"دریافتی: {received}",
         f"باقی‌مانده: {waiting}",
-        f"پیشرفت: {bar} {percent}٪",
     ]
 
     session_id = collecting.get("session_id")

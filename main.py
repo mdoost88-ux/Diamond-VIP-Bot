@@ -10315,7 +10315,8 @@ async def on_error(update, context):
         if user is None or message is None or not is_admin(user.id):
             return
         now = asyncio.get_running_loop().time()
-        if now - _LAST_ERROR_NOTICE.get(user.id, 0) < 30:
+        last_notice = _LAST_ERROR_NOTICE.get(user.id)
+        if last_notice is not None and now - last_notice < 30:
             return
         _LAST_ERROR_NOTICE[user.id] = now
         await message.reply_text(

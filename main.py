@@ -4403,8 +4403,8 @@ async def _finish_episode_batch_job(context: ContextTypes.DEFAULT_TYPE, user_id=
             )
 
 
-def _load_episode_batch_collecting(session_id=None):
-    """Restore a collecting upload queue from SQLite, independent of user_data."""
+def _load_episode_batch_collecting(session_id=None, include_closed=False):
+    """Restore a persisted episode batch; optionally include completed/cancelled sessions."""
     try:
         if session_id is None:
             session = db.execute(
@@ -4412,6 +4412,13 @@ def _load_episode_batch_collecting(session_id=None):
                 "JOIN products p ON p.id=s.parent_id "
                 "WHERE s.status='collecting' AND p.category='series' "
                 "AND p.active=1 AND p.deleted_at IS NULL ORDER BY s.updated_at DESC,s.id DESC LIMIT 1"
+            ).fetchone()
+        elif include_closed:
+            session = db.execute(
+                "SELECT s.*,p.name AS parent_name FROM episode_batch_sessions s "
+                "JOIN products p ON p.id=s.parent_id "
+                "WHERE s.id=? AND p.category='series'",
+                (int(session_id),)
             ).fetchone()
         else:
             session = db.execute(
@@ -4443,6 +4450,7 @@ def _load_episode_batch_collecting(session_id=None):
             "session_id": sid, "parent_id": int(session["parent_id"]),
             "parent_name": session["parent_name"],
             "expected_count": int(session["expected_count"]), "items": items,
+            "status": str(session["status"]),
             "status_chat_id": session["status_chat_id"],
             "status_message_id": session["status_message_id"]
         }
@@ -4452,66 +4460,26 @@ def _load_episode_batch_collecting(session_id=None):
 
 
 def _episode_batch_queue_view(collecting, confirming=False):
-    """Build a detailed, source-ordered upload status without finalizing the batch."""
-    received_items = sorted(
-        collecting.get("items", []),
-        key=lambda item: int(item.get("message_id") or 0),
-    )
-    received = len(received_items)
+    """Build a compact live upload status using the persisted received-file count."""
+    received = len(collecting.get("items", []))
     expected = max(1, int(collecting.get("expected_count", received or 1)))
     waiting = max(0, expected - received)
-    extra = max(0, received - expected)
     counted = min(received, expected)
+
+    lines = [
+        f"تعداد کل فایل‌ها: {expected}",
+        f"دریافتی: {received}",
+        f"باقی‌مانده: {waiting}",
+    ]
+
     session_id = collecting.get("session_id")
     refresh_action = (f"episode_batch_queue_status_{int(session_id)}"
                       if session_id else "episode_batch_queue_status")
-    filled = int(round(10 * counted / expected))
-    bar = "▰" * filled + "▱" * (10 - filled)
-
-    series_name = " ".join(str(collecting.get("parent_name") or "").split())
-    lines = ["وضعیت صف دریافت قسمت‌ها"]
-    if series_name:
-        lines.append(f"سریال: {series_name}")
-    lines += [
-        "──────────────",
-        f"پیشرفت: {bar} {counted} از {expected} ({int(100 * counted / expected)}٪)",
-        f"دریافت‌شده: {received} از {expected} | باقی‌مانده برای آپلود: {waiting} فایل",
-    ]
-    if received:
-        lines += ["", "فایل‌های دریافت‌شده:"]
-        for i, item in enumerate(received_items[:15], 1):
-            name = str(item.get("file_name") or f"فایل {i}").replace("\n", " ").strip()
-            if len(name) > 110:
-                name = name[:107] + "…"
-            number = int(item.get("episode_number") or 0)
-            tag = f"← قسمت {number}" if number > 0 else "← شماره خودکار"
-            lines.append(f"{i}. {name} {tag}")
-        if received > 15:
-            lines.append(f"و {received - 15} فایل دیگر هم دریافت شده است.")
-        numbers = [int(item.get("episode_number") or 0) for item in received_items]
-        duplicated = sorted({n for n in numbers if n > 0 and numbers.count(n) > 1})
-        if duplicated:
-            lines += ["", "هشدار: شماره قسمت تکراری بین فایل‌ها: "
-                      + "، ".join(str(n) for n in duplicated)
-                      + " (در مرحله پیش‌نمایش بررسی می‌شود)."]
-        lines.append("")
-        if waiting:
-            lines.append(f"{waiting} فایل دیگر ارسال کنید، یا برای ساخت پیش‌نمایش فقط با فایل‌های رسیده «پایان دریافت» را بزنید.")
-        else:
-            lines.append("همه فایل‌های موردانتظار دریافت شد.")
-            if extra:
-                lines.append(f"{extra} فایل بیش از تعداد برنامه‌ریزی‌شده است.")
-    else:
-        lines += [
-            "",
-            "هنوز هیچ فایلی دریافت نشده است.",
-            "فایل‌های قسمت‌ها را در همین گفتگو ارسال کنید؛ ارسال چند فایل با هم (آلبوم) هم مجاز است.",
-            "اگر نام فایل شماره قسمت داشته باشد (مثل Episode_05 یا قسمت 5) همان شماره ثبت می‌شود؛ "
-            "در غیر این صورت شماره بر اساس ترتیب ارسال داده می‌شود.",
-        ]
     if confirming:
-        keyboard = [[InlineKeyboardButton("✅ بله، لغو فایل‌های در انتظار", callback_data="episode_batch_cancel_waiting_yes")],
-                    [InlineKeyboardButton("↩️ ادامه دریافت", callback_data=refresh_action)]]
+        keyboard = [
+            [InlineKeyboardButton("✅ بله، لغو فایل‌های در انتظار", callback_data="episode_batch_cancel_waiting_yes")],
+            [InlineKeyboardButton("↩️ ادامه دریافت", callback_data=refresh_action)],
+        ]
     else:
         keyboard = []
         if received:
@@ -4659,32 +4627,62 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not is_admin(uid):
             await q.answer("فقط مدیر مجاز است.", show_alert=True)
             return
+        # Acknowledge the Telegram callback immediately so its loading spinner
+        # closes while the persisted session is being refreshed.
+        await q.answer()
         requested_session_id = None
         if action.startswith("episode_batch_queue_status_"):
             try:
                 requested_session_id = int(action.rsplit("_", 1)[1])
             except (TypeError, ValueError):
-                await q.answer("شناسه صف معتبر نیست.", show_alert=True)
+                await _edit_episode_batch_status(
+                    context.bot,
+                    {"status_message_id": q.message.message_id,
+                     "status_chat_id": q.message.chat_id},
+                    q.message.chat_id,
+                    "شناسه صف معتبر نیست.",
+                    None,
+                )
                 return
-        collecting = _load_episode_batch_collecting(requested_session_id)
+        # Resolve the queue directly from SQLite for every manual refresh.
+        # Refresh by the callback's session ID, including closed sessions. The
+        # persisted rows are the source of truth, not the in-memory user_data cache.
+        if requested_session_id is None:
+            cached = context.user_data.get("episode_batch_collect") or {}
+            requested_session_id = cached.get("session_id")
+        collecting = None
+        if requested_session_id is not None:
+            collecting = _load_episode_batch_collecting(
+                int(requested_session_id), include_closed=True
+            )
         if not collecting:
-            context.user_data.pop("episode_batch_collect", None)
             await _edit_episode_batch_status(
                 context.bot,
                 {"status_message_id": q.message.message_id,
                  "status_chat_id": q.message.chat_id},
                 q.message.chat_id,
-                "صف دریافت فعالی پیدا نشد یا این صف قبلاً پایان یافته است.",
+                "این نوبت آپلود در پایگاه داده پیدا نشد.",
                 None,
             )
             return
-        # The callback originates from the status message itself. Reuse its
-        # exact chat/message identifiers on every refresh click.
+        # Always edit the message containing the clicked button. For an active
+        # session, also persist it so incoming files keep editing this same message.
         collecting["status_message_id"] = q.message.message_id
         collecting["status_chat_id"] = q.message.chat_id
-        context.user_data["episode_batch_collect"] = collecting
-        context.user_data["admin_state"] = "episode_batch_collect"
         status_text, status_markup = _episode_batch_queue_view(collecting)
+        if collecting.get("status") != "collecting":
+            # Closed sessions are read-only: retain a refresh button, but do not
+            # expose controls that could mutate an already completed/cancelled batch.
+            status_markup = TelegramInlineKeyboardMarkup([[
+                InlineKeyboardButton(
+                    "🔄 به‌روزرسانی وضعیت",
+                    callback_data=f"episode_batch_queue_status_{int(collecting['session_id'])}"
+                )
+            ]])
+        else:
+            context.user_data["episode_batch_collect"] = collecting
+            context.user_data["admin_state"] = "episode_batch_collect"
+            _save_episode_batch_status_reference(collecting)
         await _edit_episode_batch_status(
             context.bot, collecting, q.message.chat_id, status_text, status_markup
         )
@@ -10317,7 +10315,8 @@ async def on_error(update, context):
         if user is None or message is None or not is_admin(user.id):
             return
         now = asyncio.get_running_loop().time()
-        if now - _LAST_ERROR_NOTICE.get(user.id, 0) < 30:
+        last_notice = _LAST_ERROR_NOTICE.get(user.id)
+        if last_notice is not None and now - last_notice < 30:
             return
         _LAST_ERROR_NOTICE[user.id] = now
         await message.reply_text(

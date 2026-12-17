@@ -51,28 +51,36 @@ class EpisodeQueueViewTests(unittest.TestCase):
 
     def test_empty_queue_tells_admin_what_to_do(self):
         text, _ = self.out["empty"]
-        self.assertIn("سریال: سریال الف", text)
-        self.assertIn("0 از 10", text)
-        self.assertIn("باقی‌مانده برای آپلود: 10 فایل", text)
-        self.assertIn("هنوز هیچ فایلی دریافت نشده است", text)
-        self.assertIn("در همین گفتگو ارسال کنید", text)
+        self.assertEqual(text.splitlines(), [
+            "تعداد کل فایل‌ها: 10",
+            "دریافتی: 0",
+            "باقی‌مانده: 10",
+        ])
 
     def test_partial_queue_lists_files_with_episode_numbers_and_duplicate_warning(self):
         text, _ = self.out["partial"]
-        self.assertIn("Episode_01.mp4 ← قسمت 1", text)
-        self.assertIn("video.mp4 ← شماره خودکار", text)
-        self.assertIn("شماره قسمت تکراری بین فایل‌ها: 2", text)
-        self.assertIn("6 فایل دیگر ارسال کنید", text)
+        self.assertEqual(text.splitlines(), [
+            "تعداد کل فایل‌ها: 10",
+            "دریافتی: 4",
+            "باقی‌مانده: 6",
+        ])
 
     def test_full_queue_reports_done_and_extra_files(self):
         text, buttons = self.out["full"]
-        self.assertIn("همه فایل‌های موردانتظار دریافت شد", text)
-        self.assertIn("1 فایل بیش از تعداد برنامه‌ریزی‌شده است", text)
-        self.assertTrue(any("2 از 2" in label for label, _ in buttons))
+        self.assertEqual(text.splitlines(), [
+            "تعداد کل فایل‌ها: 2",
+            "دریافتی: 3",
+            "باقی‌مانده: 0",
+        ])
+        self.assertTrue(buttons)
 
     def test_long_lists_are_truncated_but_counted(self):
         text, _ = self.out["many"]
-        self.assertIn("و 5 فایل دیگر هم دریافت شده است", text)
+        self.assertEqual(text.splitlines(), [
+            "تعداد کل فایل‌ها: 30",
+            "دریافتی: 20",
+            "باقی‌مانده: 10",
+        ])
         self.assertLess(len(text), 3500)
 
     def test_callback_data_unchanged(self):

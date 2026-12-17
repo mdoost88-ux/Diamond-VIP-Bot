@@ -1,4 +1,5 @@
 name: Validate 020 rebased source
+# Full-suite regression includes compact queue status and startup error notification.
 on:
   push:
     branches:

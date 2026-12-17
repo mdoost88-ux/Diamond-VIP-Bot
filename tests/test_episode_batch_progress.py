@@ -109,9 +109,12 @@ class EpisodeBatchProgressTests(unittest.TestCase):
             ],
         })
 
-        self.assertIn("دریافت‌شده: 2 از 3", text)
-        self.assertIn("باقی‌مانده برای آپلود: 1 فایل", text)
-        self.assertIn("episode_01.mp4", text)
+        self.assertEqual(text.splitlines(), [
+            "تعداد کل فایل‌ها: 3",
+            "دریافتی: 2",
+            "باقی‌مانده: 1",
+        ])
+        self.assertNotIn("episode_01.mp4", text)
         self.assertIsInstance(markup, FakeMarkup)
 
     def test_queue_view_handles_empty_batch(self):
@@ -121,9 +124,11 @@ class EpisodeBatchProgressTests(unittest.TestCase):
             "items": [],
         })
 
-        self.assertIn("دریافت‌شده: 0 از 3", text)
-        self.assertIn("باقی‌مانده برای آپلود: 3 فایل", text)
-        self.assertIn("هنوز هیچ فایلی دریافت نشده است", text)
+        self.assertEqual(text.splitlines(), [
+            "تعداد کل فایل‌ها: 3",
+            "دریافتی: 0",
+            "باقی‌مانده: 3",
+        ])
 
     def test_status_update_edits_existing_message(self):
         bot = FakeBot(edit_result="edited")
@@ -483,8 +488,11 @@ class AdminMediaUploadIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(len(self.bot.edits), 1)
         self.assertEqual(self.bot.edits[-1]["message_id"], 200)
-        self.assertIn("دریافت‌شده: 1 از 3", self.bot.edits[-1]["text"])
-        self.assertIn("باقی‌مانده برای آپلود: 2 فایل", self.bot.edits[-1]["text"])
+        self.assertEqual(self.bot.edits[-1]["text"].splitlines(), [
+            "تعداد کل فایل‌ها: 3",
+            "دریافتی: 1",
+            "باقی‌مانده: 2",
+        ])
 
         asyncio.run(self.run_upload(self.context, self.update, second))
         self.assertEqual(
@@ -498,8 +506,11 @@ class AdminMediaUploadIntegrationTests(unittest.TestCase):
             [call["message_id"] for call in self.bot.edits],
             [200, 200],
         )
-        self.assertIn("دریافت‌شده: 2 از 3", self.bot.edits[-1]["text"])
-        self.assertIn("باقی‌مانده برای آپلود: 1 فایل", self.bot.edits[-1]["text"])
+        self.assertEqual(self.bot.edits[-1]["text"].splitlines(), [
+            "تعداد کل فایل‌ها: 3",
+            "دریافتی: 2",
+            "باقی‌مانده: 1",
+        ])
 
         callbacks = [
             button.callback_data
@@ -509,6 +520,17 @@ class AdminMediaUploadIntegrationTests(unittest.TestCase):
         self.assertIn("episode_batch_finish_received", callbacks)
         self.assertEqual(self.bot.sends, [])
         self.assertEqual(self.namespace.get("finish_calls", []), [])
+
+        # A repeated Telegram update for the same source message must not
+        # increase the persisted count or create another progress edit.
+        asyncio.run(self.run_upload(self.context, self.update, second))
+        self.assertEqual(
+            self.db.execute(
+                "SELECT COUNT(*) FROM episode_batch_items WHERE session_id=11"
+            ).fetchone()[0],
+            2,
+        )
+        self.assertEqual(len(self.bot.edits), 2)
 
 
 def load_finish_received_callback():
@@ -613,6 +635,96 @@ class FinishReceivedCallbackTests(unittest.TestCase):
             "publish_received",
             self.context.user_data["episode_batch_collect"],
         )
+
+
+class RefreshCallbackAcknowledgementTests(unittest.TestCase):
+    def test_manual_refresh_acknowledges_callback_before_database_work(self):
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        callbacks = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "callbacks"
+        )
+        refresh = next(
+            node for node in ast.walk(callbacks)
+            if isinstance(node, ast.If)
+            and isinstance(node.test, ast.BoolOp)
+            and any(
+                isinstance(child, ast.Compare)
+                and isinstance(child.left, ast.Name)
+                and child.left.id == "action"
+                and any(
+                    isinstance(value, ast.Constant)
+                    and value.value == "episode_batch_queue_status"
+                    for value in child.comparators
+                )
+                for child in node.test.values
+            )
+        )
+        ack_line = next(
+            node.lineno for node in ast.walk(refresh)
+            if isinstance(node, ast.Await)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Attribute)
+            and isinstance(node.value.func.value, ast.Name)
+            and node.value.func.value.id == "q"
+            and node.value.func.attr == "answer"
+            and not node.value.args
+        )
+        db_line = next(
+            node.lineno for node in ast.walk(refresh)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "_load_episode_batch_collecting"
+        )
+        self.assertLess(ack_line, db_line)
+
+
+    def test_invalid_refresh_session_edits_existing_message_without_second_answer(self):
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        callbacks = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "callbacks"
+        )
+        refresh = next(
+            node for node in ast.walk(callbacks)
+            if isinstance(node, ast.If)
+            and isinstance(node.test, ast.BoolOp)
+            and any(
+                isinstance(child, ast.Compare)
+                and isinstance(child.left, ast.Name)
+                and child.left.id == "action"
+                and any(
+                    isinstance(value, ast.Constant)
+                    and value.value == "episode_batch_queue_status"
+                    for value in child.comparators
+                )
+                for child in node.test.values
+            )
+        )
+        invalid_handler = next(
+            node for node in ast.walk(refresh)
+            if isinstance(node, ast.ExceptHandler)
+            and isinstance(node.type, ast.Tuple)
+            and {item.id for item in node.type.elts if isinstance(item, ast.Name)}
+                == {"TypeError", "ValueError"}
+        )
+        awaited_calls = [
+            node.value for node in invalid_handler.body
+            if isinstance(node, ast.Expr) and isinstance(node.value, ast.Await)
+        ]
+        self.assertEqual(len(awaited_calls), 1)
+        call = awaited_calls[0].value
+        self.assertIsInstance(call, ast.Call)
+        self.assertIsInstance(call.func, ast.Name)
+        self.assertEqual(call.func.id, "_edit_episode_batch_status")
+        self.assertFalse(any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "q"
+            and node.func.attr == "answer"
+            for node in ast.walk(invalid_handler)
+        ))
 
 
 if __name__ == "__main__":

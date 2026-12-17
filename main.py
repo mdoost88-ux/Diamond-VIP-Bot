@@ -4626,24 +4626,71 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             except (TypeError, ValueError):
                 await q.answer("شناسه صف معتبر نیست.", show_alert=True)
                 return
-        collecting = _load_episode_batch_collecting(requested_session_id)
+        # Resolve the queue directly from SQLite for every manual refresh.
+        # Do not depend on context.user_data or the product-list join: either
+        # can be stale while Telegram is delivering a sequence of file updates.
+        if requested_session_id is None:
+            cached = context.user_data.get("episode_batch_collect") or {}
+            requested_session_id = cached.get("session_id")
+        collecting = None
+        if requested_session_id is not None:
+            try:
+                session = db.execute(
+                    "SELECT id,parent_id,expected_count,status_chat_id,status_message_id "
+                    "FROM episode_batch_sessions WHERE id=? AND status='collecting'",
+                    (int(requested_session_id),)
+                ).fetchone()
+                if session:
+                    saved = db.execute(
+                        "SELECT file_id,file_type,source_chat_id,source_message_id,file_unique_id,file_name "
+                        "FROM episode_batch_items WHERE session_id=? "
+                        "ORDER BY source_message_id,id",
+                        (int(requested_session_id),)
+                    ).fetchall()
+                    parent = db.execute(
+                        "SELECT name FROM products WHERE id=?",
+                        (int(session["parent_id"]),)
+                    ).fetchone()
+                    collecting = {
+                        "session_id": int(session["id"]),
+                        "parent_id": int(session["parent_id"]),
+                        "parent_name": parent["name"] if parent else "",
+                        "expected_count": int(session["expected_count"]),
+                        "items": [{
+                            "file_id": row["file_id"],
+                            "file_type": row["file_type"],
+                            "file_unique_id": row["file_unique_id"],
+                            "file_name": row["file_name"] or "",
+                            "episode_number": _episode_filename_number(row["file_name"] or ""),
+                            "source_chat_id": row["source_chat_id"],
+                            "message_id": row["source_message_id"],
+                        } for row in saved],
+                        "status_chat_id": q.message.chat_id,
+                        "status_message_id": q.message.message_id,
+                    }
+            except Exception:
+                log.exception(
+                    "Could not refresh episode batch from SQLite (session_id=%s)",
+                    requested_session_id
+                )
         if not collecting:
-            context.user_data.pop("episode_batch_collect", None)
+            # Keep the clicked status message as the sole source of UI updates.
             await _edit_episode_batch_status(
                 context.bot,
                 {"status_message_id": q.message.message_id,
                  "status_chat_id": q.message.chat_id},
                 q.message.chat_id,
-                "صف دریافت فعالی پیدا نشد یا این صف قبلاً پایان یافته است.",
+                "صف دریافت فعال نیست یا قبلاً پایان یافته است.",
                 None,
             )
             return
-        # The callback originates from the status message itself. Reuse its
-        # exact chat/message identifiers on every refresh click.
+        # The clicked message is authoritative for the edit target. Persist
+        # that reference so subsequent file updates edit this same message.
         collecting["status_message_id"] = q.message.message_id
         collecting["status_chat_id"] = q.message.chat_id
         context.user_data["episode_batch_collect"] = collecting
         context.user_data["admin_state"] = "episode_batch_collect"
+        _save_episode_batch_status_reference(collecting)
         status_text, status_markup = _episode_batch_queue_view(collecting)
         await _edit_episode_batch_status(
             context.bot, collecting, q.message.chat_id, status_text, status_markup

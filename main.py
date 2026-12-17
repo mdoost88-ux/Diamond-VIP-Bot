@@ -4588,12 +4588,6 @@ async def _edit_episode_batch_status(bot, collecting, chat_id, text_value, marku
     return None
 
 
-def _reschedule_episode_batch(context, user_id, chat_id):
-    # No short timeout: Telegram delivers album members as separate updates and
-    # a 3-second timer can finalize the batch before all selected files arrive.
-    return True
-
-
 async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user:
         _BOTTOM_NAV_ADMIN.set(is_admin(update.effective_user.id))

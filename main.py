@@ -10309,10 +10309,38 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
 
+_LAST_ERROR_NOTICE = {}
+
+
+async def on_error(update, context):
+    """Log every unhandled handler error; tell an admin sender (rate-limited) instead of failing silently."""
+    log.error("Unhandled exception while processing an update", exc_info=context.error)
+    try:
+        if type(context.error).__name__ in ("NetworkError", "TimedOut", "RetryAfter", "Conflict"):
+            return
+        user = getattr(update, "effective_user", None)
+        message = getattr(update, "effective_message", None)
+        if user is None or message is None or not is_admin(user.id):
+            return
+        now = asyncio.get_running_loop().time()
+        if now - _LAST_ERROR_NOTICE.get(user.id, 0) < 30:
+            return
+        _LAST_ERROR_NOTICE[user.id] = now
+        await message.reply_text(
+            "⚠️ پردازش آخرین پیام با خطا روبه‌رو شد و در لاگ ثبت شد. "
+            "اگر فایل ارسال می‌کردید، وضعیت صف را با «به‌روزرسانی وضعیت» بررسی کنید.")
+    except Exception:
+        log.exception("Error handler failed")
+
+
 async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not is_admin(update.effective_user.id):
+    sender_id = update.effective_user.id
+    if not is_admin(sender_id):
+        log.info("admin_media ignored: sender %s is not an admin", sender_id)
         return
     msg = update.message
+    log.info("admin_media received: user=%s state=%s video=%s document=%s",
+             sender_id, context.user_data.get("admin_state"), bool(msg.video), bool(msg.document))
     if context.user_data.get("awaiting_db_restore_upload"):
         if not msg.document:
             await msg.reply_text("برای بازیابی فقط فایل پشتیبان SQLite را به‌صورت سند ارسال کنید.")
@@ -10952,6 +10980,7 @@ def build_application():
     app.add_handler(CommandHandler("cancel", cancel))
     app.add_handler(CommandHandler("menu", start))
     app.add_handler(CommandHandler("help", help_command))
+    app.add_error_handler(on_error)
     app.add_handler(CommandHandler("test_expire", test_expire))
     app.add_handler(CommandHandler("restore_test", restore_test))
     # Capture channel posts before generic media/text handlers.

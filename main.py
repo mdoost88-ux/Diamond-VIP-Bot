@@ -3759,7 +3759,6 @@ async def show_failed_deliveries(update: Update, context: ContextTypes.DEFAULT_T
             "کنترل ارسال\n\nدر حال حاضر موردی برای بررسی یا ارسال مجدد وجود ندارد.",
             reply_markup=TelegramInlineKeyboardMarkup([[
                 InlineKeyboardButton("🏠 منوی اصلی", callback_data="home"),
-                InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin"),
                 InlineKeyboardButton("🔙 بازگشت", callback_data="back")
             ]])
         )
@@ -3802,7 +3801,6 @@ async def show_failed_deliveries(update: Update, context: ContextTypes.DEFAULT_T
         )])
     buttons.append([
         InlineKeyboardButton("🏠 منوی اصلی", callback_data="home"),
-        InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin"),
         InlineKeyboardButton("🔙 بازگشت", callback_data="back")
     ])
     await update.callback_query.edit_message_text(
@@ -4158,7 +4156,6 @@ async def render_pending_orders(message, offset=0, edit=False):
         text = "📋 سفارش در انتظار بررسی وجود ندارد."
         markup = TelegramInlineKeyboardMarkup([[
             InlineKeyboardButton("🏠 منوی اصلی", callback_data="home"),
-            InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin"),
             InlineKeyboardButton("🔙 بازگشت", callback_data="back")
         ]])
     else:
@@ -4195,7 +4192,6 @@ async def render_pending_orders(message, offset=0, edit=False):
         keyboard.append([InlineKeyboardButton("🗑 حذف همه درخواست‌های بدون رسیدِ بیش از ۲۴ ساعت", callback_data="purge_all_orders_confirm")])
         keyboard.append([
             InlineKeyboardButton("🏠 منوی اصلی", callback_data="home"),
-            InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin"),
             InlineKeyboardButton("🔙 بازگشت", callback_data="back")
         ])
         text = "".join(lines)

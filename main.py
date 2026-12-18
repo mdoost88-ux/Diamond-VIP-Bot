@@ -3984,7 +3984,11 @@ async def render_receipt_archive(message, context, edit=False):
         [InlineKeyboardButton('🔎 فیلتر مشتری (نام کاربری/شناسه)', callback_data='receipt_filter_customer')],
         [InlineKeyboardButton('📅 بازه تاریخ شمسی', callback_data='receipt_filter_dates'), InlineKeyboardButton('💰 فیلتر مبلغ', callback_data='receipt_filter_amount')],
         [InlineKeyboardButton('📌 وضعیت', callback_data='receipt_filter_status'), InlineKeyboardButton('♻️ پاک‌کردن فیلترها', callback_data='receipt_filter_clear')],
-        [InlineKeyboardButton('⚙️ پنل مدیریت', callback_data='admin')]
+        [
+            InlineKeyboardButton('🏠 منوی اصلی', callback_data='home'),
+            InlineKeyboardButton('⚙️ پنل مدیریت', callback_data='admin'),
+            InlineKeyboardButton('🔙 بازگشت', callback_data='back'),
+        ]
     ]
     markup=TelegramInlineKeyboardMarkup(buttons)
     if edit:

@@ -29,13 +29,13 @@ jobs:
           cd dist
           zip -r ../Diamond_VIP_Bot_021_FINAL.zip .
           cd ..
-          sha256sum Diamond_VIP_Bot_020_FINAL.zip > Diamond_VIP_Bot_021_FINAL.sha256
-          cat Diamond_VIP_Bot_020_FINAL.sha256
+          sha256sum Diamond_VIP_Bot_021_FINAL.zip > Diamond_VIP_Bot_021_FINAL.sha256
+          cat Diamond_VIP_Bot_021_FINAL.sha256
       - name: Upload ZIP and checksum
         uses: actions/upload-artifact@v4
         with:
           name: Diamond-VIP-Bot-021-FINAL
           path: |
-            Diamond_VIP_Bot_020_FINAL.zip
-            Diamond_VIP_Bot_020_FINAL.sha256
+            Diamond_VIP_Bot_021_FINAL.zip
+            Diamond_VIP_Bot_021_FINAL.sha256
           retention-days: 14

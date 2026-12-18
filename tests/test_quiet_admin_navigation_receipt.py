@@ -26,7 +26,28 @@ class QuietAdminNavigationAndReceiptTests(unittest.TestCase):
         self.assertNotIn("منوی مدیریت و راهبری", block)
         self.assertNotIn("persistent_admin_keyboard(", block)
 
-    def test_receipt_view_sends_receipt_without_followup_notice(self):
+    def test_admin_section_renders_persistent_navigation_in_same_menu(self):
+        target = next(
+            node for node in ast.walk(self.callbacks)
+            if isinstance(node, ast.If)
+            and 'action.startswith("admin_sec_") or action.startswith("admin_section_page_")'
+                in ast.unparse(node.test)
+        )
+        block = ast.get_source_segment(self.source, target)
+        self.assertIn("reply_markup=InlineKeyboardMarkup(rows)", block)
+        self.assertNotIn("reply_markup=TelegramInlineKeyboardMarkup(rows)", block)
+
+        helper = next(
+            node for node in self.tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "InlineKeyboardMarkup"
+        )
+        helper_source = ast.get_source_segment(self.source, helper)
+        self.assertIn("keyboard_rows.append(footer)", helper_source)
+        self.assertIn('"⚙️ پنل مدیریت"', helper_source)
+        self.assertIn('"🏠 منوی اصلی"', helper_source)
+        self.assertIn('"🔙 بازگشت"', helper_source)
+
+    def test_receipt_view_sends_receipt_without_success_followup_notice(self):
         target = next(
             node for node in ast.walk(self.callbacks)
             if isinstance(node, ast.If)
@@ -35,8 +56,27 @@ class QuietAdminNavigationAndReceiptTests(unittest.TestCase):
         block = ast.get_source_segment(self.source, target)
         self.assertIn("send_document", block)
         self.assertIn("send_photo", block)
-        self.assertNotIn("رسید دوباره برای مدیر ارسال شد", block)
-        self.assertNotIn("reply_text", block)
+
+        missing_receipt = next(
+            node for node in ast.walk(target)
+            if isinstance(node, ast.If) and ast.unparse(node.test) == "not row"
+        )
+        error_reply_calls = [
+            node for node in ast.walk(missing_receipt)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "reply_text"
+        ]
+        all_reply_calls = [
+            node for node in ast.walk(target)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "reply_text"
+        ]
+        self.assertEqual(len(error_reply_calls), 1)
+        self.assertEqual(len(all_reply_calls), 1)
+        self.assertLessEqual(missing_receipt.lineno, error_reply_calls[0].lineno)
+        self.assertLessEqual(error_reply_calls[0].lineno, missing_receipt.end_lineno)
 
 
 if __name__ == "__main__":

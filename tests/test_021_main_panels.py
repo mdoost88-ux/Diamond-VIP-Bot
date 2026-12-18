@@ -18,6 +18,7 @@ class MainPanelNavigationTests(unittest.TestCase):
                       if isinstance(n, ast.AsyncFunctionDef) and n.name == "_render_menu_message")
         helper_body = ast.get_source_segment(self.source, helper)
         self.assertIn('menu_message_id', helper_body)
+        self.assertIn('_fallback_message', helper_body)
         self.assertIn('edit_message_text', helper_body)
         self.assertIn('send_message', helper_body)
         self.assertIn('delete_message', helper_body)

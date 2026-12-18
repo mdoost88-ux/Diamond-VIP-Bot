@@ -1,9 +1,9 @@
-name: Validate 020 rebased source
-# Full-suite regression includes compact queue status and startup error notification.
+name: Validate 021 batch upload and auto-update guard
+# Full-suite regression for the 021 durable batch-upload and self-update compatibility changes.
 on:
   push:
     branches:
-      - fix/020-rebase-review
+      - fix/021-batch-upload-autoupdate-guard
   pull_request:
     branches:
       - main
@@ -22,20 +22,20 @@ jobs:
       - name: Run regression tests
         run: python -m unittest discover -s tests -p "test_*.py" -v
 
-      - name: Package version 020 candidate
+      - name: Package version 021 candidate
         run: |
           mkdir -p dist
           cp main.py requirements.txt teaser_from_archive.py dist/
           cd dist
-          zip -r ../Diamond_VIP_Bot_020_FINAL.zip .
+          zip -r ../Diamond_VIP_Bot_021_FINAL.zip .
           cd ..
-          sha256sum Diamond_VIP_Bot_020_FINAL.zip > Diamond_VIP_Bot_020_FINAL.sha256
-          cat Diamond_VIP_Bot_020_FINAL.sha256
+          sha256sum Diamond_VIP_Bot_021_FINAL.zip > Diamond_VIP_Bot_021_FINAL.sha256
+          cat Diamond_VIP_Bot_021_FINAL.sha256
       - name: Upload ZIP and checksum
         uses: actions/upload-artifact@v4
         with:
-          name: Diamond-VIP-Bot-020-FINAL
+          name: Diamond-VIP-Bot-021-FINAL
           path: |
-            Diamond_VIP_Bot_020_FINAL.zip
-            Diamond_VIP_Bot_020_FINAL.sha256
+            Diamond_VIP_Bot_021_FINAL.zip
+            Diamond_VIP_Bot_021_FINAL.sha256
           retention-days: 14

@@ -240,8 +240,8 @@ class AdminDeliveryUiRegressionTests(unittest.TestCase):
         start = source.index('if action.startswith("admin_section_page_"):')
         end = source.index('if action.startswith(("admin_role_"', start)
         body = source[start:end]
-        self.assertIn("reply_markup=TelegramInlineKeyboardMarkup(rows)", body)
-        self.assertNotIn("reply_markup=InlineKeyboardMarkup(rows)", body)
+        self.assertIn("reply_markup=InlineKeyboardMarkup(rows)", body)
+        self.assertNotIn("reply_markup=TelegramInlineKeyboardMarkup(rows)", body)
 
     def test_delivery_review_queue_includes_unknown_episode_sends_and_manual_retry(self):
         source = SOURCE.read_text(encoding="utf-8")

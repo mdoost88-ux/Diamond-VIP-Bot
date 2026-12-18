@@ -471,6 +471,9 @@ ensure_column("products", "episode_number", "INTEGER")
 ensure_column("products", "file_unique_id", "TEXT")
 ensure_column("products", "file_name", "TEXT")
 ensure_column("products", "planned_episode_count", "INTEGER NOT NULL DEFAULT 0")
+ensure_column("products", "price_mode", "TEXT NOT NULL DEFAULT 'auto'")
+# Owner confirmed all pre-existing series used automatic pricing.
+db.execute("UPDATE products SET price_mode='auto' WHERE category='series' AND (price_mode IS NULL OR TRIM(price_mode)='')")
 db.executescript("""
 CREATE TABLE IF NOT EXISTS product_file_replacement_history (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -629,7 +632,8 @@ for months, legacy_value in legacy_defaults.items():
     db.execute("UPDATE settings SET value=? WHERE key=? AND value=?",
                (str(DEFAULT_VIP_PRICES[months]), f"vip_{months}", str(legacy_value)))
 for key, value in (("default_series_price", "200000"),
-                   ("default_special_series_price", "250000"), ("default_episode_price", "30000")):
+                   ("default_special_series_price", "250000"), ("default_episode_price", "30000"),
+                   ("series_episode_base_price", "1500")):
     db.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (key, value))
 # Ensure legacy series created without a price receive the configured whole-series price.
 series_default_row = db.execute("SELECT value FROM settings WHERE key='default_series_price'").fetchone()
@@ -658,6 +662,40 @@ def log_admin(admin_id, action, details=""):
     db.execute("INSERT INTO admin_logs(admin_id,action,details,created) VALUES(?,?,?,?)",
                (admin_id, action, details, stamp()))
     db.commit()
+
+
+def get_series_episode_base_price():
+    row = db.execute("SELECT value FROM settings WHERE key='series_episode_base_price'").fetchone()
+    try:
+        return max(1, int(row["value"])) if row else 1500
+    except (TypeError, ValueError):
+        return 1500
+
+
+def series_pricing_rows(auto_only=False):
+    """Return all non-deleted series with uploaded episode count and planned fallback."""
+    where_mode = " AND s.price_mode='auto'" if auto_only else ""
+    return db.execute(
+        """SELECT s.id,s.name,s.price,s.price_mode,s.active,
+                  COALESCE(ep.episode_count,0) AS actual_episode_count,
+                  COALESCE(s.planned_episode_count,0) AS planned_episode_count
+           FROM products s
+           LEFT JOIN (
+               SELECT parent_id,COUNT(*) AS episode_count
+               FROM products
+               WHERE category='episode' AND active=1 AND deleted_at IS NULL
+                 AND file_id IS NOT NULL AND TRIM(file_id)<>''
+               GROUP BY parent_id
+           ) ep ON ep.parent_id=s.id
+           WHERE s.category='series' AND s.deleted_at IS NULL""" + where_mode +
+        " ORDER BY s.id DESC"
+    ).fetchall()
+
+
+def series_pricing_count(row):
+    actual = int(row["actual_episode_count"] or 0)
+    planned = int(row["planned_episode_count"] or 0)
+    return actual if actual > 0 else planned
 
 
 def add_calendar_months(value, months):
@@ -5553,7 +5591,6 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         sections = {
             "customers": ("👥 مشتریان", [
                 ("🔎 پرونده مشتری", "customer_lookup"),
-                ("👥 آمار مشتریان", "customers"),
                 ("📋 سفارش‌های منتظر", "orders"),
                 ("👑 اشتراک‌های VIP", "manage_subscriptions"),
                 ("➕ تمدید دستی VIP", "manualsub"),
@@ -5563,6 +5600,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 ("🧾 آرشیو رسیدها", "receipt_archive"),
                 ("👑 قیمت و مدیریت پلن‌های VIP", "prices"),
                 ("🎬 قیمت‌گذاری سریال‌ها و قسمت‌ها", "product_prices"),
+                ("💰 قیمت پایه هر قسمت", "series_episode_base_price"),
             ]),
             "series": ("🎬 سریال‌ها و قسمت‌ها", [
                 ("➕ افزودن سریال", "add_series"),
@@ -5585,6 +5623,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 ("📨 تحویل خرید تکی", "delivery_report_purchase"),
                 ("💎 تحویل VIP", "delivery_report_vip"),
                 ("📈 داشبورد", "dashboard"),
+                ("👥 آمار مشتریان", "customers"),
                 ("📚 گزارش سریال‌ها", "catalog_report"),
             ]),
             "settings": ("⚙️ تنظیمات ربات", [
@@ -7509,7 +7548,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["admin_state"] = "new_series_episode_count"
         await update_series_flow_prompt(
             q, context,
-            "تعداد کل قسمت‌های این سریال را وارد کنید. قیمت پیشنهادی بر اساس ۱٬۵۰۰ تومان برای هر قسمت محاسبه می‌شود.",
+            f"تعداد کل قسمت‌های این سریال را وارد کنید. قیمت پیشنهادی بر اساس قیمت پایه فعلی هر قسمت ({money(get_series_episode_base_price())}) محاسبه می‌شود.",
             reply_markup=TelegramInlineKeyboardMarkup([
                 [InlineKeyboardButton("🔙 بازگشت به نام سریال", callback_data="series_name_prompt")],
                 [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
@@ -7536,7 +7575,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["admin_state"] = None
         await update_series_flow_prompt(
             q, context,
-            f"تعداد قسمت‌ها: {count}\nقیمت پیشنهادی خودکار: {money(count * 1500)} تومان\n\nقیمت خودکار تأیید می‌شود یا قیمت دستی وارد می‌کنید؟",
+            f"تعداد قسمت‌ها: {count}\nقیمت پیشنهادی خودکار: {money(count * get_series_episode_base_price())} تومان\n\nقیمت خودکار تأیید می‌شود یا قیمت دستی وارد می‌کنید؟",
             reply_markup=TelegramInlineKeyboardMarkup([
                 [InlineKeyboardButton("✅ تأیید قیمت خودکار", callback_data="series_price_auto")],
                 [InlineKeyboardButton("✏️ تعیین قیمت دستی", callback_data="series_price_manual")],
@@ -7566,12 +7605,13 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
             context.user_data["admin_state"] = "new_name"
             return
-        price = count * 1500
-        cur = db.execute("INSERT INTO products(name,category,price,planned_episode_count,published_at) VALUES(?,?,?,?,?)", (name, "series", price, count, stamp()))
+        base_price = get_series_episode_base_price()
+        price = count * base_price
+        cur = db.execute("INSERT INTO products(name,category,price,planned_episode_count,published_at,price_mode) VALUES(?,?,?,?,?,'auto')", (name, "series", price, count, stamp()))
         set_series_ongoing(int(cur.lastrowid), uid)
         db.commit()
         await deliver_new_content_to_active_vips(context, int(cur.lastrowid))
-        await update_series_flow_prompt(q, context, f"✅ سریال ثبت شد.\nتعداد قسمت برنامه‌ریزی‌شده: {count}\nقیمت ثبت‌شده: {money(price)} تومان (هر قسمت ۱٬۵۰۰ تومان).",
+        await update_series_flow_prompt(q, context, f"✅ سریال ثبت شد.\nتعداد قسمت برنامه‌ریزی‌شده: {count}\nقیمت ثبت‌شده: {money(price)} تومان (هر قسمت {money(base_price)}).",
                                         reply_markup=TelegramInlineKeyboardMarkup([
                                             [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
                                             [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")],
@@ -7655,6 +7695,106 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                                    ], navigation=True))
         return
 
+    if action == "series_episode_base_price":
+        if not is_admin(uid):
+            return
+        base_price = get_series_episode_base_price()
+        auto_count = db.execute("SELECT COUNT(*) FROM products WHERE category='series' AND deleted_at IS NULL AND price_mode='auto'").fetchone()[0]
+        manual_count = db.execute("SELECT COUNT(*) FROM products WHERE category='series' AND deleted_at IS NULL AND price_mode='manual'").fetchone()[0]
+        context.user_data["admin_state"] = "series_episode_base_price_value"
+        await q.message.reply_text(
+            f"💰 قیمت پایه هر قسمت\nقیمت فعلی: {money(base_price)}\n"
+            f"سریال‌های خودکار: {auto_count} | سریال‌های با قیمت دستی: {manual_count}\n\n"
+            "قیمت جدید هر قسمت را به تومان و فقط به‌صورت عدد مثبت وارد کنید. "
+            "قبل از اعمال، فهرست قیمت‌های پیشنهادی نمایش داده می‌شود و تأیید نهایی لازم است.",
+            reply_markup=persistent_back_only_keyboard(),
+        )
+        return
+
+    if action.startswith("series_auto_price_"):
+        if not is_admin(uid):
+            return
+        try:
+            series_id = int(action.rsplit("_", 1)[1])
+        except ValueError:
+            await q.answer("شناسه سریال نامعتبر است.", show_alert=True)
+            return
+        row = next((item for item in series_pricing_rows(auto_only=False) if int(item["id"]) == series_id), None)
+        if not row:
+            await q.answer("سریال پیدا نشد.", show_alert=True)
+            return
+        episode_count = series_pricing_count(row)
+        if episode_count < 1:
+            await q.answer("تعداد قسمت معتبر ثبت نشده است؛ قیمت دستی لغو نشد.", show_alert=True)
+            return
+        base_price = get_series_episode_base_price()
+        new_price = episode_count * base_price
+        db.execute("UPDATE products SET price=?,price_mode='auto' WHERE id=? AND category='series' AND deleted_at IS NULL",
+                   (new_price, series_id))
+        log_admin(uid, "series_manual_price_reset", f"series_id={series_id}; price={new_price}; episode_count={episode_count}; base={base_price}")
+        await q.message.reply_text(
+            f"✅ قیمت دستی سریال «{row['name']}» لغو شد.\n"
+            f"مبنای محاسبه: {episode_count} قسمت × {money(base_price)} = {money(new_price)} تومان.",
+            reply_markup=persistent_admin_keyboard("admin"),
+        )
+        return
+
+    if action == "series_episode_base_price_confirm":
+        if not is_admin(uid):
+            return
+        value = context.user_data.get("pending_series_episode_base_price")
+        if not value or int(value) <= 0:
+            await q.answer("پیش‌نمایش قیمت معتبر یا فعال نیست.", show_alert=True)
+            return
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            rows = series_pricing_rows(auto_only=True)
+            changed = 0
+            skipped = 0
+            for row in rows:
+                episode_count = series_pricing_count(row)
+                if episode_count < 1:
+                    skipped += 1
+                    continue
+                new_price = episode_count * int(value)
+                cursor = db.execute(
+                    "UPDATE products SET price=? WHERE id=? AND category='series' "
+                    "AND deleted_at IS NULL AND price_mode='auto'",
+                    (new_price, int(row["id"])),
+                )
+                changed += max(0, int(cursor.rowcount or 0))
+            db.execute(
+                "INSERT INTO settings(key,value) VALUES('series_episode_base_price',?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (str(int(value)),),
+            )
+            db.commit()
+            log_admin(uid, "series_episode_base_price_change",
+                      f"base_price={int(value)}; updated_series={changed}; skipped_without_count={skipped}")
+        except Exception:
+            db.rollback()
+            log.exception("Series episode base-price update failed")
+            await q.answer("تغییر قیمت پایه انجام نشد؛ قیمت‌های قبلی حفظ شدند.", show_alert=True)
+            return
+        context.user_data.pop("pending_series_episode_base_price", None)
+        context.user_data.pop("admin_state", None)
+        await q.message.reply_text(
+            f"✅ قیمت پایه هر قسمت به {money(value)} تغییر کرد.\n"
+            f"قیمت {changed} سریال خودکار به‌روزرسانی شد؛ {skipped} سریال به‌دلیل نامشخص بودن تعداد قسمت تغییر نکرد.\n"
+            "قیمت‌های دستی، سفارش‌های قبلی و رسیدها بدون تغییر ماندند.",
+            reply_markup=persistent_admin_keyboard("admin"),
+        )
+        return
+
+    if action == "series_episode_base_price_cancel":
+        if not is_admin(uid):
+            return
+        context.user_data.pop("pending_series_episode_base_price", None)
+        context.user_data.pop("admin_state", None)
+        await q.message.reply_text("تغییر قیمت پایه لغو شد؛ هیچ قیمتی تغییر نکرد.",
+                                   reply_markup=persistent_admin_keyboard("admin"))
+        return
+
     if action == "product_prices":
         if not is_admin(uid): return
         rows = db.execute(
@@ -7704,8 +7844,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.message.reply_text(
             f"📺 سریال انتخاب‌شده: {series['name']}\n"
             f"قیمت فعلی: {money(series['price'])}\n\n"
-            "قیمت جدید همین سریال را به تومان و فقط با عدد مثبت بفرستید. قیمت سریال‌های دیگر تغییر نمی‌کند.",
-            reply_markup=persistent_back_only_keyboard(),
+            "قیمت جدید همین سریال را به تومان و فقط با عدد مثبت بفرستید. قیمت سریال‌های دیگر تغییر نمی‌کند.\nبرای لغو قیمت دستی و بازگشت به قیمت پایه، دکمه زیر را بزنید.",
+            reply_markup=TelegramInlineKeyboardMarkup([
+                [InlineKeyboardButton("↩️ بازگشت به قیمت پایه", callback_data=f"series_auto_price_{series_id}")]
+            ]),
         )
         return
 
@@ -8423,6 +8565,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         count = db.execute("SELECT COUNT(*) FROM users").fetchone()[0]
         active = len(current_vip_user_ids())
         context.user_data["bottom_menu"] = "admin"
+        context.user_data["current_page"] = "admin_sec_reports"
         await q.message.reply_text(
             f"👥 گزارش مشتریان\nکل مشتریان: {count}\nاشتراک‌های فعال: {active}",
             reply_markup=persistent_admin_keyboard("admin")
@@ -8552,13 +8695,15 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # and keeps the report compatible with databases upgraded from older builds.
         try:
             series_rows = db.execute(
-                """SELECT s.id, s.name, s.price, s.active,
+                """SELECT s.id, s.name, s.price, s.price_mode, s.active,
+                          COALESCE(s.planned_episode_count,0) AS planned_episode_count,
                           COALESCE(ep.episode_count, 0) AS episode_count
                    FROM products AS s
                    LEFT JOIN (
                        SELECT parent_id, COUNT(*) AS episode_count
                        FROM products
-                       WHERE category='episode' AND deleted_at IS NULL
+                       WHERE category='episode' AND active=1 AND deleted_at IS NULL
+                         AND file_id IS NOT NULL AND TRIM(file_id)<>''
                        GROUP BY parent_id
                    ) AS ep ON ep.parent_id=s.id
                    WHERE s.category='series' AND s.deleted_at IS NULL
@@ -8575,21 +8720,30 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         active_series = sum(1 for row in series_rows if int(row["active"] or 0) == 1)
         inactive_series = len(series_rows) - active_series
-        total_episodes = sum(int(row["episode_count"] or 0) for row in series_rows)
+        total_episodes = sum(
+            int(row["episode_count"] or 0) or int(row["planned_episode_count"] or 0)
+            for row in series_rows
+        )
+        manual_series = sum(1 for row in series_rows if row["price_mode"] == "manual")
         context.user_data["bottom_menu"] = "admin"
         lines = [
-            "📚 گزارش سریال‌ها",
+            "📚 گزارش کامل سریال‌ها و قیمت‌ها",
             f"سریال: {len(series_rows)} عنوان | فعال: {active_series} | غیرفعال: {inactive_series}",
-            f"مجموع قسمت‌های ثبت‌شده: {total_episodes}",
+            f"مجموع قسمت‌های مبنای قیمت: {total_episodes} | قیمت دستی: {manual_series} عنوان",
             "",
-            "عنوان سریال | تعداد قسمت | قیمت | وضعیت | شناسه",
+            "عنوان سریال | تعداد قسمت مبنا | قیمت فعلی | وضعیت | شناسه",
             "────────────────────────────────",
         ]
         for row in series_rows:
             status = "فعال" if int(row["active"] or 0) == 1 else "غیرفعال"
+            actual_count = int(row["episode_count"] or 0)
+            planned_count = int(row["planned_episode_count"] or 0)
+            count = actual_count or planned_count
+            count_label = str(count) if actual_count else (f"{count} (برنامه‌ریزی‌شده)" if count else "نامشخص")
             name = " ".join(str(row["name"] or "بدون نام").split())
+            manual_mark = " ☑ قیمت دستی" if row["price_mode"] == "manual" else ""
             lines.append(
-                f"{name} | {int(row['episode_count'] or 0)} | "
+                f"{name}{manual_mark} | {count_label} | "
                 f"{money(row['price'] or 0)} | {status} | {row['id']}"
             )
         if not series_rows:
@@ -9791,8 +9945,8 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text("قیمت باید عددی مثبت و به تومان باشد."); return
         if product["category"] == "episode":
             await update.message.reply_text("قیمت قسمت جداگانه نیست؛ قیمت کل سریال را تغییر دهید."); return
-        db.execute("UPDATE products SET price=? WHERE id=?", (new_price, pid))
-        log_admin(update.effective_user.id, "archive_price_change", f"product_id={pid}; price={new_price}")
+        db.execute("UPDATE products SET price=?,price_mode='manual' WHERE id=? AND category='series'", (new_price, pid))
+        log_admin(update.effective_user.id, "archive_price_change", f"product_id={pid}; price={new_price}; price_mode=manual")
         db.commit()
         context.user_data.pop("admin_state", None); context.user_data.pop("archive_product_id", None)
         await update.message.reply_text(f"✅ قیمت «{product['name']}» به {money(new_price)} تغییر کرد. سفارش‌های قبلی بدون تغییر ماندند.", reply_markup=persistent_admin_keyboard("content")); return
@@ -9849,6 +10003,63 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
+    if state == "series_episode_base_price_value":
+        raw_value = text_value.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")).replace(",", "").replace("٬", "").strip()
+        if not raw_value.isdigit() or int(raw_value) <= 0:
+            await update.message.reply_text("قیمت پایه باید عددی مثبت و به تومان باشد.")
+            return
+        value = int(raw_value)
+        rows = series_pricing_rows(auto_only=True)
+        manual_count = int(db.execute(
+            "SELECT COUNT(*) FROM products WHERE category='series' AND deleted_at IS NULL AND price_mode='manual'"
+        ).fetchone()[0])
+        eligible, skipped = [], []
+        for row in rows:
+            episode_count = series_pricing_count(row)
+            if episode_count < 1:
+                skipped.append(row)
+            else:
+                eligible.append((row, episode_count, episode_count * value))
+        context.user_data["pending_series_episode_base_price"] = value
+        context.user_data["admin_state"] = "confirm_series_episode_base_price"
+        lines = [
+            "⚠️ پیش‌نمایش تغییر قیمت پایه هر قسمت",
+            f"قیمت پایه فعلی: {money(get_series_episode_base_price())}",
+            f"قیمت پایه پیشنهادی: {money(value)}",
+            f"سریال‌های خودکار قابل به‌روزرسانی: {len(eligible)}",
+            f"سریال‌های با قیمت دستی (بدون تغییر): {manual_count}",
+            f"سریال‌های بدون تعداد قسمت معتبر (بدون تغییر): {len(skipped)}",
+            "",
+            "فهرست قیمت‌های پیشنهادی:",
+        ]
+        for row, episode_count, proposed in eligible:
+            lines.append(f"• {row['name']} | {episode_count} قسمت × {money(value)} = {money(proposed)}")
+        if skipped:
+            lines.extend(["", "بدون تغییر به‌دلیل نداشتن تعداد قسمت معتبر:"])
+            for row in skipped:
+                lines.append(f"• {row['name']} | تعداد قسمت نامشخص")
+        if not eligible:
+            lines.append("هیچ سریال خودکاری برای به‌روزرسانی وجود ندارد.")
+        report = "\n".join(lines)
+        chunks, current = [], ""
+        for line in report.splitlines():
+            candidate = f"{current}\n{line}" if current else line
+            if len(candidate) > 3500 and current:
+                chunks.append(current); current = line
+            else:
+                current = candidate
+        if current:
+            chunks.append(current)
+        for index, chunk in enumerate(chunks):
+            await update.message.reply_text(
+                chunk,
+                reply_markup=(TelegramInlineKeyboardMarkup([
+                    [InlineKeyboardButton("✅ تأیید و اعمال قیمت پایه", callback_data="series_episode_base_price_confirm"),
+                     InlineKeyboardButton("لغو", callback_data="series_episode_base_price_cancel")]
+                ]) if index == len(chunks) - 1 else None)
+            )
+        return
+
     if state == "global_series_price_value":
         try:
             value = int(text_value.replace(",", "").replace("٬", ""))
@@ -9863,7 +10074,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             (str(value),)
         )
         db.execute(
-            "UPDATE products SET price=? WHERE category='series' AND deleted_at IS NULL",
+            "UPDATE products SET price=?,price_mode='manual' WHERE category='series' AND deleted_at IS NULL",
             (value,)
         )
         changed = db.execute(
@@ -9932,7 +10143,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
             return
         db.execute(
-            "UPDATE products SET price=? WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
+            "UPDATE products SET price=?,price_mode='manual' WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
             (value, series_id),
         )
         changed = db.execute("SELECT changes() AS n").fetchone()["n"]
@@ -9973,7 +10184,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if text_value not in ("تأیید","تایید","بله"):
             await update.message.reply_text("برای اجرای تغییر دقیقاً «تأیید» را بفرستید یا /cancel کنید."); return
         ids=context.user_data['pending_price_ids']; value=context.user_data['pending_price_value']
-        db.executemany("UPDATE products SET price=? WHERE id=?",[(value,pid) for pid in ids]); log_admin(update.effective_user.id,"bulk_price_change",f"ids={ids}, price={value}"); db.commit(); clear_transient_flow_state(context)
+        db.executemany("UPDATE products SET price=?,price_mode=CASE WHEN category='series' THEN 'manual' ELSE price_mode END WHERE id=?",[(value,pid) for pid in ids]); log_admin(update.effective_user.id,"bulk_price_change",f"ids={ids}, price={value}; series_price_mode=manual"); db.commit(); clear_transient_flow_state(context)
         await update.message.reply_text(f"✅ قیمت {len(ids)} مورد به {money(value)} تغییر کرد. سفارش‌های قبلی بدون تغییر ماندند.", reply_markup=persistent_admin_keyboard("admin")); return
 
     if state == "manual_user_id":
@@ -10190,7 +10401,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context.user_data["admin_state"] = "new_series_episode_count"
             await update_series_flow_prompt(
                 update, context,
-                "تعداد کل قسمت‌های این سریال را وارد کنید. قیمت پیشنهادی بر اساس ۱٬۵۰۰ تومان برای هر قسمت محاسبه می‌شود.",
+                f"تعداد کل قسمت‌های این سریال را وارد کنید. قیمت پیشنهادی بر اساس قیمت پایه فعلی هر قسمت ({money(get_series_episode_base_price())}) محاسبه می‌شود.",
                 reply_markup=TelegramInlineKeyboardMarkup([
                     [InlineKeyboardButton("🔙 بازگشت به نام سریال", callback_data="series_name_prompt")],
                     [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
@@ -10246,8 +10457,9 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context.user_data["admin_state"] = "new_name"
             return
         price = int(raw_price)
-        cur = db.execute("INSERT INTO products(name,category,price,planned_episode_count,published_at) VALUES(?,?,?,?,?)", (name, "series", price, count, stamp()))
+        cur = db.execute("INSERT INTO products(name,category,price,planned_episode_count,published_at,price_mode) VALUES(?,?,?,?,?,'manual')", (name, "series", price, count, stamp()))
         set_series_ongoing(int(cur.lastrowid), update.effective_user.id)
+        log_admin(update.effective_user.id, "new_series_manual_price", f"series_id={int(cur.lastrowid)}; price={price}; planned_count={count}")
         db.commit()
         await deliver_new_content_to_active_vips(context, int(cur.lastrowid))
         await update_series_flow_prompt(update, context, f"✅ سریال ثبت شد.\nتعداد قسمت برنامه‌ریزی‌شده: {count}\nقیمت دستی ثبت‌شده: {money(price)} تومان.",
@@ -10275,8 +10487,8 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         category = "episode" if parent else "series"
         cur = db.execute(
-            "INSERT INTO products(name,category,price,parent_id) VALUES(?,?,?,?)",
-            (context.user_data["new_product_name"], category, price, parent)
+            "INSERT INTO products(name,category,price,parent_id,price_mode) VALUES(?,?,?,?,?)",
+            (context.user_data["new_product_name"], category, price, parent, "manual" if category == "series" else "auto")
         )
         if category == "series":
             set_series_ongoing(int(cur.lastrowid), update.effective_user.id)

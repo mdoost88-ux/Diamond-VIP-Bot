@@ -5296,7 +5296,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "series_status_review", "teaser_series", "episode_renumber_menu", "add_series_new",
         "archive_search_results",
         "catalog_report", "reports", "delivery_report_purchase", "delivery_report_vip", "customers", "customer_lookup", "orders", "receipt_archive", "dashboard",
-        "prices", "product_prices", "failed_deliveries", "add_series", "admin_backup", "admin_restore_prompt",
+        "prices", "product_prices", "series_episode_base_price", "failed_deliveries", "add_series", "admin_backup", "admin_restore_prompt",
         "add_episode", "add_series", "series_name_prompt", "series_episode_count_prompt",
         "series_price_choice", "series_price_manual", "manualsub", "finish_price_selection",
         "receipt_filter_customer", "receipt_filter_dates", "receipt_filter_amount", "receipt_filter_status",

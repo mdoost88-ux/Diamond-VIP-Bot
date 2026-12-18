@@ -1,0 +1,79 @@
+"""Regression tests for per-episode base pricing and the full series price report."""
+import ast
+import unittest
+from pathlib import Path
+
+SOURCE = Path(__file__).resolve().parents[1] / "main.py"
+
+
+class SeriesEpisodeBasePricingTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.source = SOURCE.read_text(encoding="utf-8")
+        cls.tree = ast.parse(cls.source)
+
+    def test_additive_migration_defaults_existing_series_to_auto(self):
+        self.assertIn('ensure_column("products", "price_mode", "TEXT NOT NULL DEFAULT \'auto\'")', self.source)
+        self.assertIn("UPDATE products SET price_mode='auto' WHERE category='series'", self.source)
+        self.assertIn('("series_episode_base_price", "1500")', self.source)
+
+    def test_episode_count_uses_uploaded_count_then_planned_fallback(self):
+        helper = self.source[self.source.index("def series_pricing_rows("):
+                              self.source.index("def add_calendar_months(", self.source.index("def series_pricing_rows("))]
+        self.assertIn("actual_episode_count", helper)
+        self.assertIn("planned_episode_count", helper)
+        self.assertIn("return actual if actual > 0 else planned", helper)
+        self.assertIn("file_id IS NOT NULL", helper)
+
+    def test_new_auto_series_uses_configured_base_price(self):
+        self.assertIn("price = count * get_series_episode_base_price()", self.source)
+        self.assertIn("published_at,price_mode) VALUES(?,?,?,?,?,'auto')", self.source)
+        self.assertNotIn("price = count * 1500", self.source)
+
+    def test_new_and_existing_manual_price_paths_preserve_manual_mode(self):
+        self.assertIn("published_at,price_mode) VALUES(?,?,?,?,?,'manual')", self.source)
+        self.assertIn("price_mode='manual' WHERE id=? AND category='series'", self.source)
+        self.assertIn("price_mode=CASE WHEN category='series' THEN 'manual' ELSE price_mode END", self.source)
+        self.assertIn("series_price_mode=manual", self.source)
+
+    def test_base_price_requires_preview_and_admin_confirmation(self):
+        self.assertIn('if state == "series_episode_base_price_value":', self.source)
+        self.assertIn("پیش‌نمایش تغییر قیمت پایه هر قسمت", self.source)
+        self.assertIn('callback_data="series_episode_base_price_confirm"', self.source)
+        self.assertIn('if action == "series_episode_base_price_confirm":', self.source)
+        self.assertIn("AND price_mode='auto'", self.source)
+        self.assertIn("series_episode_base_price_change", self.source)
+
+    def test_base_price_update_does_not_rewrite_orders_or_receipts(self):
+        start = self.source.index('if action == "series_episode_base_price_confirm":')
+        end = self.source.index('if action == "series_episode_base_price_cancel":', start)
+        handler = self.source[start:end]
+        self.assertIn("UPDATE products SET price=?", handler)
+        self.assertNotIn("UPDATE orders", handler)
+        self.assertNotIn("UPDATE payment_receipts", handler)
+
+    def test_manual_override_can_be_reset_inside_existing_series_price_flow(self):
+        self.assertIn('callback_data=f"series_auto_price_{series_id}"', self.source)
+        self.assertIn('if action.startswith("series_auto_price_"):', self.source)
+        self.assertIn("series_manual_price_reset", self.source)
+        self.assertIn("price_mode='auto'", self.source)
+
+    def test_full_catalog_report_marks_manual_prices(self):
+        self.assertIn("📚 گزارش کامل سریال‌ها و قیمت‌ها", self.source)
+        self.assertIn("☑ قیمت دستی", self.source)
+        self.assertIn("planned_episode_count", self.source)
+
+    def test_customer_stats_are_in_reports_not_customer_operations(self):
+        start = self.source.index('"customers": ("👥 مشتریان"')
+        end = self.source.index('"finance": ("💰 امور مالی', start)
+        customer_section = self.source[start:end]
+        report_start = self.source.index('"reports": ("📊 گزارش‌ها"')
+        report_end = self.source.index('"settings": ("⚙️ تنظیمات', report_start)
+        reports_section = self.source[report_start:report_end]
+        self.assertNotIn('("👥 آمار مشتریان", "customers")', customer_section)
+        self.assertIn('("👥 آمار مشتریان", "customers")', reports_section)
+        self.assertIn('context.user_data["current_page"] = "admin_sec_reports"', self.source)
+
+
+if __name__ == "__main__":
+    unittest.main()

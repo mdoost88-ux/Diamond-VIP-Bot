@@ -83,14 +83,24 @@ class EpisodeQueueViewTests(unittest.TestCase):
         ])
         self.assertLess(len(text), 3500)
 
-    def test_callback_data_unchanged(self):
+    def test_callback_data_is_preserved_with_shared_navigation(self):
         _, buttons = self.out["partial"]
         callbacks = {cb for _, cb in buttons}
-        self.assertEqual(callbacks, {"episode_batch_finish_received", "episode_batch_queue_status_5",
-                                     "episode_batch_cancel_waiting", "episode_batch_cancel_all_confirm"})
+        self.assertTrue({
+            "episode_batch_finish_received",
+            "episode_batch_queue_status_5",
+            "episode_batch_cancel_waiting",
+            "episode_batch_cancel_all_confirm",
+        }.issubset(callbacks))
+        self.assertTrue({"home", "back"}.issubset(callbacks))
+
         _, confirm = self.out["confirm"]
-        self.assertEqual({cb for _, cb in confirm},
-                         {"episode_batch_cancel_waiting_yes", "episode_batch_queue_status_5"})
+        confirm_callbacks = {cb for _, cb in confirm}
+        self.assertTrue({
+            "episode_batch_cancel_waiting_yes",
+            "episode_batch_queue_status_5",
+        }.issubset(confirm_callbacks))
+        self.assertTrue({"home", "back"}.issubset(confirm_callbacks))
 
     def test_admin_text_and_admin_media_do_not_use_undefined_uid(self):
         tree = ast.parse((ROOT / "main.py").read_text(encoding="utf-8"))

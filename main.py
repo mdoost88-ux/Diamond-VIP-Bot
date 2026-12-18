@@ -24,12 +24,25 @@ from telegram.error import RetryAfter
 _SHARED_BOTTOM_NAV_LABELS = {"🔙 بازگشت", "🏠 منوی اصلی", "⚙️ پنل مدیریت", "🔙 پنل مدیریت"}
 
 def TelegramInlineKeyboardMarkup(rows, *args, **kwargs):
+    """Build inline menus with the shared navigation footer unless explicitly disabled."""
+    navigation = kwargs.pop("navigation", True)
     cleaned_rows = []
     for row in rows:
         cleaned = [button for button in row
                    if str(getattr(button, "text", button)).strip() not in _SHARED_BOTTOM_NAV_LABELS]
         if cleaned:
             cleaned_rows.append(cleaned)
+
+    # Inline-only screens (including menus edited in place) need their own footer:
+    # Telegram cannot attach a persistent ReplyKeyboardMarkup to editMessageText.
+    # Keep the footer in the final row so it is always below the page actions.
+    if navigation:
+        footer = [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")]
+        if _BOTTOM_NAV_ADMIN.get():
+            footer.append(InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin"))
+        footer.append(InlineKeyboardButton("🔙 بازگشت", callback_data="back"))
+        cleaned_rows.append(footer)
+
     return _TelegramInlineKeyboardMarkup(cleaned_rows, *args, **kwargs)
 
 # All navigation/action keyboards are rendered as persistent reply keyboards at the bottom.
@@ -158,7 +171,7 @@ def InlineKeyboardMarkup(rows, navigation=True):
             normalized.append(button)
         normalized_rows.append(normalized)
     if contains_url:
-        return TelegramInlineKeyboardMarkup(rows)
+        return TelegramInlineKeyboardMarkup(rows, navigation=navigation)
 
     keyboard_rows = []
     for row in normalized_rows:
@@ -9334,11 +9347,16 @@ async def receipt(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await context.bot.send_photo(ADMIN_ID, file_id, caption=caption)
     else:
         await context.bot.send_document(ADMIN_ID, file_id, caption=caption)
-    await context.bot.send_message(ADMIN_ID, f"اقدام برای سفارش {oid}:", reply_markup=InlineKeyboardMarkup(buttons))
+    # This keyboard is delivered to the owner, not to the customer who uploaded the receipt.
+    _BOTTOM_NAV_ADMIN.set(True)
+    await context.bot.send_message(ADMIN_ID, f"اقدام برای سفارش {oid}:",
+                                   reply_markup=InlineKeyboardMarkup(buttons))
     await msg.reply_text("رسید دریافت و برای مدیریت ارسال شد. پس از بررسی نتیجه اعلام می‌شود.")
 
 
 async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user:
+        _BOTTOM_NAV_ADMIN.set(is_admin(update.effective_user.id))
     if not is_admin(update.effective_user.id):
         return
     state = context.user_data.get("admin_state")
@@ -10692,6 +10710,7 @@ async def on_error(update, context):
 
 async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
     sender_id = update.effective_user.id
+    _BOTTOM_NAV_ADMIN.set(is_admin(sender_id))
     if not is_admin(sender_id):
         log.info("admin_media ignored: sender %s is not an admin", sender_id)
         return

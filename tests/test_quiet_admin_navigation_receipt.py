@@ -30,8 +30,8 @@ class QuietAdminNavigationAndReceiptTests(unittest.TestCase):
         target = next(
             node for node in ast.walk(self.callbacks)
             if isinstance(node, ast.If)
-            and 'action.startswith("admin_sec_") or action.startswith("admin_section_page_")'
-                in ast.unparse(node.test)
+            and "action.startswith('admin_sec_') or action.startswith('admin_section_page_')"
+                in ast.unparse(node.test).replace('"', "'")
         )
         block = ast.get_source_segment(self.source, target)
         self.assertIn("reply_markup=InlineKeyboardMarkup(rows)", block)

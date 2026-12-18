@@ -39,6 +39,80 @@ _BOTTOM_ACTIONS = {}
 _BOTTOM_KEY_SEQUENCE = 0
 _BOTTOM_NAV_ADMIN = ContextVar("diamond_bottom_nav_admin", default=False)
 
+
+async def _render_menu_message(context, chat_id, text, *args, **kwargs):
+    """Keep one visible bot menu message; replace it when Telegram requires a new reply keyboard."""
+    # Keep the explicit text argument; extra positional arguments are forwarded below.
+    text = clean_user_message_text(text)
+    fallback_message = kwargs.pop("_fallback_message", None)
+    if getattr(context, "bot", None) is None:
+        # Test doubles and lightweight integrations may expose only Message.reply_text.
+        if fallback_message is None:
+            return None
+        sent = await fallback_message.reply_text(text, *args, **kwargs)
+        if sent is not None and getattr(sent, "message_id", None) is not None:
+            context.user_data["menu_message_chat_id"] = chat_id
+            context.user_data["menu_message_id"] = sent.message_id
+        return sent
+    markup = kwargs.get("reply_markup")
+    old_chat_id = context.user_data.get("menu_message_chat_id")
+    old_message_id = context.user_data.get("menu_message_id")
+    same_chat = old_chat_id in (None, chat_id)
+
+    # ReplyKeyboardMarkup cannot be attached to editMessageText. Send its replacement,
+    # then remove the previous menu message so only one menu remains visible.
+    replace_message = isinstance(markup, ReplyKeyboardMarkup) or not same_chat
+    if old_message_id and not replace_message:
+        edit_kwargs = dict(kwargs)
+        try:
+            return await context.bot.edit_message_text(
+                chat_id=chat_id, message_id=int(old_message_id), text=text, **edit_kwargs
+            )
+        except Exception as exc:
+            if "message is not modified" in str(exc).lower():
+                return None
+            log.info("MENU_EDIT_FALLBACK chat_id=%s message_id=%s error=%s",
+                     chat_id, old_message_id, exc)
+
+    send_kwargs = dict(kwargs)
+    sent = await context.bot.send_message(chat_id=chat_id, text=text, **send_kwargs)
+    context.user_data["menu_message_chat_id"] = chat_id
+    context.user_data["menu_message_id"] = sent.message_id
+    if old_message_id and same_chat and int(old_message_id) != int(sent.message_id):
+        try:
+            await context.bot.delete_message(chat_id=chat_id, message_id=int(old_message_id))
+        except Exception as exc:
+            log.info("MENU_OLD_MESSAGE_DELETE_SKIPPED chat_id=%s message_id=%s error=%s",
+                     chat_id, old_message_id, exc)
+    return sent
+
+
+def _clear_user_data_preserving_menu(context):
+    """Reset navigation state without losing the ID of the one editable menu message."""
+    menu_chat_id = context.user_data.get("menu_message_chat_id")
+    menu_message_id = context.user_data.get("menu_message_id")
+    context.user_data.clear()
+    if menu_chat_id is not None and menu_message_id is not None:
+        context.user_data["menu_message_chat_id"] = menu_chat_id
+        context.user_data["menu_message_id"] = menu_message_id
+
+
+class _MenuMessageProxy:
+    """Route text replies from a persistent-menu action into the single menu message."""
+    def __init__(self, message, context):
+        self._message = message
+        self._context = context
+
+    def __getattr__(self, name):
+        return getattr(self._message, name)
+
+    async def reply_text(self, text, *args, **kwargs):
+        return await _render_menu_message(
+            self._context, self._message.chat_id, text, *args,
+            _fallback_message=self._message, **kwargs
+        )
+
+
 def _dedupe_navigation_rows(rows):
     """Remove repeated navigation buttons while preserving all other choices."""
     result = []
@@ -1343,17 +1417,21 @@ async def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYP
         await update.message.reply_text("⛔ دسترسی به این بخش ندارید.")
         return
     if action == "home":
-        context.user_data.clear()
+        _clear_user_data_preserving_menu(context)
         context.user_data["bottom_menu"] = "main"
         context.user_data["nav_history"] = []
         context.user_data["current_page"] = "home"
         context.user_data["nav_keyboard"] = "home"
         if is_admin(update.effective_user.id):
-            await update.message.reply_text("💎 منوی اصلی:", reply_markup=persistent_home_keyboard(True))
+            await _render_menu_message(context, update.effective_chat.id, "💎 منوی اصلی:",
+                                        reply_markup=persistent_home_keyboard(True),
+                                        _fallback_message=update.message)
         else:
             context.user_data["nav_keyboard"] = "page"
-            await update.message.reply_text("💎 منوی اصلی؛ یکی از بخش‌ها را انتخاب کنید.",
-                                            reply_markup=persistent_main_keyboard(False))
+            await _render_menu_message(context, update.effective_chat.id,
+                                        "💎 منوی اصلی؛ یکی از بخش‌ها را انتخاب کنید.",
+                                        reply_markup=persistent_main_keyboard(False),
+                                        _fallback_message=update.message)
         return
     # The Admin panel is a navigation root: its own Back button must always
     # return to the customer Home menu. Do this explicitly instead of relying
@@ -1363,14 +1441,15 @@ async def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYP
     if action == "back" and is_admin(update.effective_user.id):
         current_page = context.user_data.get("current_page")
         if current_page == "admin":
-            context.user_data.clear()
+            _clear_user_data_preserving_menu(context)
             context.user_data["bottom_menu"] = "main"
             context.user_data["nav_history"] = []
             context.user_data["current_page"] = "home"
             context.user_data["nav_keyboard"] = "home"
-            await update.message.reply_text(
-                "💎 منوی اصلی:",
+            await _render_menu_message(
+                context, update.effective_chat.id, "💎 منوی اصلی:",
                 reply_markup=persistent_home_keyboard(True),
+                _fallback_message=update.message,
             )
             return
 
@@ -1389,14 +1468,24 @@ async def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYP
 
 
 async def dispatch_bottom_action(update, context, action):
-    """Reuse the bot's established callback handler for bottom-keyboard actions."""
+    """Reuse callback routing while rendering text-menu destinations in one bot message."""
     from types import SimpleNamespace
+    menu_message = _MenuMessageProxy(update.message, context)
+
+    async def edit_menu_text(*args, **kwargs):
+        text = kwargs.pop("text", args[0] if args else "")
+        remaining = args[1:] if args else ()
+        return await _render_menu_message(
+            context, update.effective_chat.id, text, *remaining,
+            _fallback_message=update.message, **kwargs
+        )
+
     fake_query = SimpleNamespace(
         answer=lambda *args, **kwargs: asyncio.sleep(0),
         from_user=update.effective_user,
         data=action,
-        message=update.message,
-        edit_message_text=lambda *a, **k: update.message.reply_text(*a, **k),
+        message=menu_message,
+        edit_message_text=edit_menu_text,
     )
     fake_update = SimpleNamespace(callback_query=fake_query, effective_user=update.effective_user,
                                   effective_chat=update.effective_chat, message=update.message)
@@ -1426,7 +1515,12 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         (user.id, user.username, stamp(), user.first_name, user.last_name)
     )
     db.commit()
+    previous_menu_chat_id = context.user_data.get("menu_message_chat_id")
+    previous_menu_message_id = context.user_data.get("menu_message_id")
     context.user_data.clear()
+    if previous_menu_chat_id is not None and previous_menu_message_id is not None:
+        context.user_data["menu_message_chat_id"] = previous_menu_chat_id
+        context.user_data["menu_message_id"] = previous_menu_message_id
     context.user_data["bottom_menu"] = "main"
     context.user_data["current_page"] = "home"
     context.user_data["nav_history"] = []
@@ -1439,10 +1533,12 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         welcome_markup = persistent_main_keyboard(False)
         welcome_note = "برای شروع، یکی از بخش‌ها را از دکمه‌های پایین انتخاب کنید"
         context.user_data["nav_keyboard"] = "page"
-    await update.message.reply_text(
+    await _render_menu_message(
+        context, update.effective_chat.id,
         card_message("💎 به مرکز خرید DIAMONDAI26 خوش آمدید", note=welcome_note),
         parse_mode="HTML",
-        reply_markup=welcome_markup
+        reply_markup=welcome_markup,
+        _fallback_message=update.message,
     )
     if context.args and context.args[0].startswith("dl_"):
         await open_secure_access(update, context, context.args[0][3:])
@@ -4640,17 +4736,24 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     from types import SimpleNamespace
     async def bottom_reply(text, *args, **kwargs):
         markup = kwargs.get("reply_markup")
-        # Inline pages (catalogs, pagination, reports, confirmations) are edited
-        # in place. Reply keyboards are sent as a new message because Telegram
-        # does not allow them on editMessageText.
+        # Inline keyboards can be edited in place. Reply keyboards require a new
+        # Telegram message, so replace the saved menu and delete its predecessor.
         if markup is None or isinstance(markup, _TelegramInlineKeyboardMarkup):
             try:
-                return await raw_q.edit_message_text(text=clean_user_message_text(text), *args, **kwargs)
+                edited = await raw_q.edit_message_text(
+                    text=clean_user_message_text(text), *args, **kwargs
+                )
+                context.user_data["menu_message_chat_id"] = raw_q.message.chat_id
+                context.user_data["menu_message_id"] = raw_q.message.message_id
+                return edited
             except Exception as exc:
                 if "message is not modified" in str(exc).lower():
                     return None
-                log.warning("Inline page edit failed; sending replacement message: %s", exc)
-        return await raw_q.message.reply_text(clean_user_message_text(text), *args, **kwargs)
+                log.info("Inline menu edit failed; using single-message replacement: %s", exc)
+        return await _render_menu_message(
+            context, raw_q.message.chat_id, clean_user_message_text(text), *args,
+            _fallback_message=raw_q.message, **kwargs
+        )
     q = SimpleNamespace(answer=raw_q.answer, from_user=raw_q.from_user, data=raw_q.data,
                         message=raw_q.message, edit_message_text=bottom_reply)
     uid, action = q.from_user.id, q.data
@@ -5482,17 +5585,21 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif is_admin(uid) and context.user_data.get("bottom_menu") in ("admin", "content"):
         target_menu = context.user_data.get("bottom_menu")
     if action == "home":
-        context.user_data.clear()
+        _clear_user_data_preserving_menu(context)
         context.user_data["nav_keyboard"] = "home"
         context.user_data["nav_history"] = []
         context.user_data["current_page"] = "home"
         context.user_data["bottom_menu"] = "main"
         if is_admin(uid):
-            await q.message.reply_text("💎 منوی اصلی:", reply_markup=persistent_home_keyboard(True))
+            await _render_menu_message(context, q.message.chat_id, "💎 منوی اصلی:",
+                                        reply_markup=persistent_home_keyboard(True),
+                                        _fallback_message=q.message)
         else:
             context.user_data["nav_keyboard"] = "page"
-            await q.message.reply_text("💎 منوی اصلی؛ یکی از بخش‌ها را انتخاب کنید.",
-                                       reply_markup=persistent_main_keyboard(False))
+            await _render_menu_message(context, q.message.chat_id,
+                                       "💎 منوی اصلی؛ یکی از بخش‌ها را انتخاب کنید.",
+                                       reply_markup=persistent_main_keyboard(False),
+                                       _fallback_message=q.message)
         return
     elif target_menu == "vip":
         # VIP purchase is a dedicated page/flow. A single Back button is

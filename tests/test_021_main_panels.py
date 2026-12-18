@@ -13,6 +13,41 @@ class MainPanelNavigationTests(unittest.TestCase):
         cls.source = SOURCE.read_text(encoding="utf-8")
         cls.tree = ast.parse(cls.source)
 
+    def test_persistent_menu_actions_reuse_one_bot_message(self):
+        helper = next(n for n in self.tree.body
+                      if isinstance(n, ast.AsyncFunctionDef) and n.name == "_render_menu_message")
+        helper_body = ast.get_source_segment(self.source, helper)
+        self.assertIn('menu_message_id', helper_body)
+        self.assertIn('_fallback_message', helper_body)
+        self.assertIn('edit_message_text', helper_body)
+        self.assertIn('send_message', helper_body)
+        self.assertIn('delete_message', helper_body)
+        self.assertIn('isinstance(markup, ReplyKeyboardMarkup)', helper_body)
+
+        proxy = next(n for n in self.tree.body
+                     if isinstance(n, ast.ClassDef) and n.name == "_MenuMessageProxy")
+        proxy_body = ast.get_source_segment(self.source, proxy)
+        self.assertIn('_render_menu_message', proxy_body)
+
+        dispatch = next(n for n in self.tree.body
+                        if isinstance(n, ast.AsyncFunctionDef) and n.name == "dispatch_bottom_action")
+        dispatch_body = ast.get_source_segment(self.source, dispatch)
+        self.assertIn('_MenuMessageProxy(update.message, context)', dispatch_body)
+        self.assertIn('edit_menu_text', dispatch_body)
+
+        reset = next(n for n in self.tree.body
+                     if isinstance(n, ast.FunctionDef) and n.name == "_clear_user_data_preserving_menu")
+        reset_body = ast.get_source_segment(self.source, reset)
+        self.assertIn('menu_message_id', reset_body)
+        self.assertIn('context.user_data.clear()', reset_body)
+        self.assertIn('_clear_user_data_preserving_menu(context)', self.source)
+
+        start = next(n for n in self.tree.body
+                     if isinstance(n, ast.AsyncFunctionDef) and n.name == "start")
+        start_body = ast.get_source_segment(self.source, start)
+        self.assertIn('previous_menu_message_id', start_body)
+        self.assertIn('_render_menu_message(', start_body)
+
     def test_root_keyboard_exposes_only_user_panel_and_owner_admin_panel(self):
         node = next(n for n in self.tree.body
                     if isinstance(n, ast.FunctionDef) and n.name == "persistent_home_keyboard")

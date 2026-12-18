@@ -5633,7 +5633,6 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         is_archive_context = action.startswith(archive_context_actions)
         if (menu_changed or keyboard_changed or is_back or action == "admin") and not is_archive_context:
-            await q.message.reply_text("⚙️ منوی مدیریت و راهبری:", reply_markup=persistent_admin_keyboard(target_menu or "admin"))
     elif action != "user_panel" and context.user_data.get("nav_keyboard") != "page":
         context.user_data["nav_keyboard"] = "page"
         await q.message.reply_text("🧭 برای رفتن به بخش‌های دیگر از دکمه‌های پایین استفاده کنید.",
@@ -8505,7 +8504,6 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         caption=f"🧾 رسید سفارش #{oid}\nمشتری: {who} | شناسه: {row['user_id']}\nنوع سفارش: {order_kind}\nمبلغ: {money(row['amount'])}\nتاریخ: {format_jalali_datetime(row['created'])}\nوضعیت: {status}"
         if row['receipt_type']=='document': await context.bot.send_document(chat_id=ADMIN_ID, document=row['receipt_file_id'], caption=caption, protect_content=False)
         else: await context.bot.send_photo(chat_id=ADMIN_ID, photo=row['receipt_file_id'], caption=caption, protect_content=False)
-        await raw_q.message.reply_text('رسید دوباره برای مدیر ارسال شد؛ امکان ذخیره و فوروارد آن برای مدیر فعال است.')
         return
 
     if action == "orders":

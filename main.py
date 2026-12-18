@@ -19,8 +19,9 @@ from telegram.ext import (
 )
 from telegram.error import RetryAfter
 
-# Strip generic navigation shortcuts from message-attached inline keyboards.
-# These controls are provided only by the persistent bottom reply keyboard.
+# Normalize generic navigation shortcuts before adding one shared footer.
+# Reply-keyboard menus use the persistent bottom keyboard; inline-only pages receive
+# equivalent callback buttons because Telegram cannot edit a message with a reply keyboard.
 _SHARED_BOTTOM_NAV_LABELS = {"🔙 بازگشت", "🏠 منوی اصلی", "⚙️ پنل مدیریت", "🔙 پنل مدیریت"}
 
 def TelegramInlineKeyboardMarkup(rows, *args, **kwargs):

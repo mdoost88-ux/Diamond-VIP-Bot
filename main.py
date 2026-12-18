@@ -1217,7 +1217,7 @@ async def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYP
         "➕ افزودن قسمت": "add_episode", "💰 مدیریت قیمت محتوا": "product_prices", "💰 مدیریت قیمت سریال‌ها": "product_prices",
         "👑 قیمت پلن‌های VIP": "prices", "👑 مدیریت اشتراک‌ها": "manage_subscriptions",
         "➕ تمدید دستی VIP": "manualsub", "📋 سفارش‌های در انتظار": "orders",
-        "👥 مشتریان": "customers", "🧩 بررسی اشتراک‌های قدیمی": "vip_migration_review", "🧾 آرشیو رسیدها": "receipt_archive", "🔎 جست‌وجو و پرونده مشتری": "customer_lookup", "📊 گزارش فروش": "reports",
+        "🧩 بررسی اشتراک‌های قدیمی": "vip_migration_review", "🧾 آرشیو رسیدها": "receipt_archive", "🔎 جست‌وجو و پرونده مشتری": "customer_lookup", "📊 گزارش فروش": "reports",
         "📈 داشبورد مدیریتی": "dashboard", "⚠️ ارسال‌های ناموفق": "failed_deliveries",
         "📚 گزارش سریال‌ها": "catalog_report",
     }

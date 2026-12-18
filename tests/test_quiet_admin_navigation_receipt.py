@@ -93,5 +93,38 @@ class QuietAdminNavigationAndReceiptTests(unittest.TestCase):
         self.assertIn("receipt_filter_customer", block)
 
 
+    def test_other_admin_pages_keep_home_admin_and_back_navigation(self):
+        for function_name in (
+            "show_failed_deliveries",
+            "render_pending_orders",
+            "render_customer_history",
+        ):
+            target = next(
+                node for node in self.tree.body
+                if isinstance(node, ast.AsyncFunctionDef) and node.name == function_name
+            )
+            block = ast.get_source_segment(self.source, target)
+            for action in ("home", "admin", "back"):
+                self.assertIn(f'callback_data="{action}"', block, function_name)
+
+        inactive = next(
+            node for node in ast.walk(self.callbacks)
+            if isinstance(node, ast.If)
+            and ast.unparse(node.test).replace('"', "'") == "action == 'manage_inactive'"
+        )
+        inactive_block = ast.get_source_segment(self.source, inactive)
+        for action in ("home", "admin", "back"):
+            self.assertIn(f'callback_data="{action}"', inactive_block)
+
+        migration = next(
+            node for node in ast.walk(self.callbacks)
+            if isinstance(node, ast.If)
+            and ast.unparse(node.test).replace('"', "'") == "action == 'vip_migration_review'"
+        )
+        migration_block = ast.get_source_segment(self.source, migration)
+        for action in ("home", "admin", "back"):
+            self.assertIn(f'callback_data="{action}"', migration_block)
+
+
 if __name__ == "__main__":
     unittest.main()

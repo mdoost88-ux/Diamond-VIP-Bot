@@ -42,9 +42,7 @@ _BOTTOM_NAV_ADMIN = ContextVar("diamond_bottom_nav_admin", default=False)
 
 async def _render_menu_message(context, chat_id, text, *args, **kwargs):
     """Keep one visible bot menu message; replace it when Telegram requires a new reply keyboard."""
-    if args:
-        # Compatibility with Message.reply_text(text, ...): text is the first positional argument.
-        text = args[0]
+    # Keep the explicit text argument; extra positional arguments are forwarded below.
     text = clean_user_message_text(text)
     markup = kwargs.get("reply_markup")
     old_chat_id = context.user_data.get("menu_message_chat_id")

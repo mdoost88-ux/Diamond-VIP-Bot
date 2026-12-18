@@ -9988,7 +9988,6 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 markup = (TelegramInlineKeyboardMarkup([
                     [InlineKeyboardButton("📚 مشاهده تاریخچه کامل و صفحه‌بندی‌شده", callback_data=f"customer_history_{target_uid}_0")],
                     [InlineKeyboardButton("🔎 جست‌وجوی مشتری دیگر", callback_data="customer_lookup")],
-                    [InlineKeyboardButton("⚙️ بازگشت به پنل مدیریت", callback_data="admin")],
                 ]) if is_last_chunk else None)
                 await update.message.reply_text(
                     clean_user_message_text(report[start:start+3500]),

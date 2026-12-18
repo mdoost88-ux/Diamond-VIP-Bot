@@ -58,7 +58,8 @@ class SeriesEpisodeBasePricingTests(unittest.TestCase):
         connection.close()
 
     def test_new_auto_series_uses_configured_base_price(self):
-        self.assertIn("price = count * get_series_episode_base_price()", self.source)
+        self.assertIn("base_price = get_series_episode_base_price()", self.source)
+        self.assertIn("price = count * base_price", self.source)
         self.assertIn("published_at,price_mode) VALUES(?,?,?,?,?,'auto')", self.source)
         self.assertNotIn("price = count * 1500", self.source)
 

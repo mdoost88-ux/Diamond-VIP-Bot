@@ -38,6 +38,8 @@ class SeriesEpisodeBasePricingTests(unittest.TestCase):
 
     def test_base_price_requires_preview_and_admin_confirmation(self):
         self.assertIn('if state == "series_episode_base_price_value":', self.source)
+        self.assertIn('"series_episode_base_price", "failed_deliveries"', self.source)
+        self.assertIn('"pending_series_episode_base_price"', self.source)
         self.assertIn("پیش‌نمایش تغییر قیمت پایه هر قسمت", self.source)
         self.assertIn('callback_data="series_episode_base_price_confirm"', self.source)
         self.assertIn('if action == "series_episode_base_price_confirm":', self.source)

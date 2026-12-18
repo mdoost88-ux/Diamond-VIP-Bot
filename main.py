@@ -5615,28 +5615,11 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 reply_markup=persistent_main_keyboard(is_admin(uid)),
             )
     elif target_menu == "admin" or target_menu == "content":
-        menu_changed = context.user_data.get("bottom_menu") != target_menu
-        keyboard_changed = context.user_data.get("nav_keyboard") != "page"
+        # Admin/content destinations attach their own ReplyKeyboardMarkup while
+        # rendering the destination message; never send a second navigation message.
         context.user_data["nav_keyboard"] = "page"
         if target_menu:
             context.user_data["bottom_menu"] = target_menu
-        # Returning to an admin screen must restore its contextual keyboard,
-        # even if bottom_menu/nav_keyboard already contain the same labels.
-        # Archive screens provide their own contextual reply keyboard below.
-        # Sending the generic content-management keyboard first creates an
-        # extra manager screen during archive navigation and can visually
-        # replace/obscure the selected series page on Telegram clients.
-        archive_context_actions = (
-            "archive_open_", "archive_preview_", "archive_editname_",
-            "archive_editnumber_", "archive_editprice_", "archive_replace_",
-            "archive_dups_", "series_reopen_",
-        )
-        is_archive_context = action.startswith(archive_context_actions)
-        if (menu_changed or keyboard_changed or is_back or action == "admin") and not is_archive_context:
-            await q.message.reply_text(
-                "⚙️ منوی مدیریت و راهبری:",
-                reply_markup=persistent_admin_keyboard(target_menu or "admin"),
-            )
     elif action != "user_panel" and context.user_data.get("nav_keyboard") != "page":
         context.user_data["nav_keyboard"] = "page"
         await q.message.reply_text("🧭 برای رفتن به بخش‌های دیگر از دکمه‌های پایین استفاده کنید.",
@@ -5780,7 +5763,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ])
         await q.edit_message_text(
             f"Diamond VIP\n{title}\nصفحه {section_page+1} از {total_pages}\n\nبرای ادامه، یکی از گزینه‌های زیر را انتخاب کنید:",
-            reply_markup=TelegramInlineKeyboardMarkup(rows)
+            reply_markup=InlineKeyboardMarkup(rows)
         )
         return
 

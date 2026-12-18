@@ -1414,12 +1414,14 @@ async def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYP
         context.user_data["nav_keyboard"] = "home"
         if is_admin(update.effective_user.id):
             await _render_menu_message(context, update.effective_chat.id, "💎 منوی اصلی:",
-                                        reply_markup=persistent_home_keyboard(True))
+                                        reply_markup=persistent_home_keyboard(True),
+                                        _fallback_message=update.message)
         else:
             context.user_data["nav_keyboard"] = "page"
             await _render_menu_message(context, update.effective_chat.id,
                                         "💎 منوی اصلی؛ یکی از بخش‌ها را انتخاب کنید.",
-                                        reply_markup=persistent_main_keyboard(False))
+                                        reply_markup=persistent_main_keyboard(False),
+                                        _fallback_message=update.message)
         return
     # The Admin panel is a navigation root: its own Back button must always
     # return to the customer Home menu. Do this explicitly instead of relying
@@ -1437,6 +1439,7 @@ async def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYP
             await _render_menu_message(
                 context, update.effective_chat.id, "💎 منوی اصلی:",
                 reply_markup=persistent_home_keyboard(True),
+                _fallback_message=update.message,
             )
             return
 
@@ -1524,7 +1527,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context, update.effective_chat.id,
         card_message("💎 به مرکز خرید DIAMONDAI26 خوش آمدید", note=welcome_note),
         parse_mode="HTML",
-        reply_markup=welcome_markup
+        reply_markup=welcome_markup,
+        _fallback_message=update.message,
     )
     if context.args and context.args[0].startswith("dl_"):
         await open_secure_access(update, context, context.args[0][3:])
@@ -5578,12 +5582,14 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["bottom_menu"] = "main"
         if is_admin(uid):
             await _render_menu_message(context, q.message.chat_id, "💎 منوی اصلی:",
-                                        reply_markup=persistent_home_keyboard(True))
+                                        reply_markup=persistent_home_keyboard(True),
+                                        _fallback_message=q.message)
         else:
             context.user_data["nav_keyboard"] = "page"
             await _render_menu_message(context, q.message.chat_id,
                                        "💎 منوی اصلی؛ یکی از بخش‌ها را انتخاب کنید.",
-                                       reply_markup=persistent_main_keyboard(False))
+                                       reply_markup=persistent_main_keyboard(False),
+                                       _fallback_message=q.message)
         return
     elif target_menu == "vip":
         # VIP purchase is a dedicated page/flow. A single Back button is

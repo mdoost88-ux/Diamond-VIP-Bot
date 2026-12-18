@@ -11322,11 +11322,23 @@ async def selfupdate_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await update.message.reply_text(messages[result])
 
 
+async def selfupdate_post_init(application, path=None):
+    """Schedule update health confirmation on the application loop, without JobQueue."""
+    if not os.path.exists(_selfupdate_state_file(path)):
+        return
+    loop = asyncio.get_running_loop()
+    context = type("_SelfUpdateContext", (), {"bot": application.bot})()
+    loop.call_later(
+        60,
+        lambda: asyncio.create_task(selfupdate_confirm_health(context, path=path)),
+    )
+
+
 def build_application():
     """Build and wire the Telegram application without starting network polling."""
     if not TOKEN:
         raise RuntimeError("TELEGRAM_BOT_TOKEN (or BOT_TOKEN) environment variable is missing.")
-    app = Application.builder().token(TOKEN).build()
+    app = Application.builder().token(TOKEN).post_init(selfupdate_post_init).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("cancel", cancel))
     app.add_handler(CommandHandler("menu", start))
@@ -11354,8 +11366,8 @@ def build_application():
         app.job_queue.run_repeating(retry_vip_deliveries, interval=300, first=120)
         if AUTO_UPDATE_ENABLED:
             app.job_queue.run_repeating(selfupdate_job, interval=AUTO_UPDATE_INTERVAL, first=120)
-        if os.path.exists(_selfupdate_state_file()):
-            app.job_queue.run_once(selfupdate_confirm_health, 60)
+        # Health confirmation is scheduled by Application.post_init, independently
+        # of JobQueue availability. Keep only recurring business jobs here.
     else:
         log.warning("JobQueue unavailable; expiry, reminders and delivery retries are disabled.")
     return app

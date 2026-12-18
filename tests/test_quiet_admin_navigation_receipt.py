@@ -20,7 +20,7 @@ class QuietAdminNavigationAndReceiptTests(unittest.TestCase):
         target = next(
             node for node in ast.walk(self.callbacks)
             if isinstance(node, ast.If)
-            and "target_menu == \"admin\" or target_menu == \"content\"" in ast.unparse(node.test)
+            and "target_menu == 'admin' or target_menu == 'content'" in ast.unparse(node.test).replace('"', "'")
         )
         block = ast.get_source_segment(self.source, target)
         self.assertNotIn("منوی مدیریت و راهبری", block)

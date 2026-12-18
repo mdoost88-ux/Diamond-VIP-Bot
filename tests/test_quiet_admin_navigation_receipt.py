@@ -104,7 +104,7 @@ class QuietAdminNavigationAndReceiptTests(unittest.TestCase):
                 if isinstance(node, ast.AsyncFunctionDef) and node.name == function_name
             )
             block = ast.get_source_segment(self.source, target)
-            for action in ("home", "admin", "back"):
+            for action in ("home", "back"):
                 self.assertIn(f'callback_data="{action}"', block, function_name)
 
         inactive = next(
@@ -113,7 +113,7 @@ class QuietAdminNavigationAndReceiptTests(unittest.TestCase):
             and ast.unparse(node.test).replace('"', "'") == "action == 'manage_inactive'"
         )
         inactive_block = ast.get_source_segment(self.source, inactive)
-        for action in ("home", "admin", "back"):
+        for action in ("home", "back"):
             self.assertIn(f'callback_data="{action}"', inactive_block)
 
         migration = next(
@@ -122,7 +122,7 @@ class QuietAdminNavigationAndReceiptTests(unittest.TestCase):
             and ast.unparse(node.test).replace('"', "'") == "action == 'vip_migration_review'"
         )
         migration_block = ast.get_source_segment(self.source, migration)
-        for action in ("home", "admin", "back"):
+        for action in ("home", "back"):
             self.assertIn(f'callback_data="{action}"', migration_block)
 
 

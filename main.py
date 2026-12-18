@@ -140,6 +140,8 @@ def InlineKeyboardMarkup(rows, navigation=True):
 # the source can remove or alter any client-side check.
 DIAMOND_OWNER_ID = 9286109408
 DIAMOND_OFFICIAL_BOT_USERNAME = "MyVIPMovieCenterBot"
+# Compatibility gate: prevents stale GitHub revisions from downgrading durable batch-upload fixes.
+DIAMOND_UPDATE_COMPATIBILITY_MARKER = "diamond-vip-queue-v2-persist-before-count"
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN") or os.getenv("BOT_TOKEN")
 ADMIN_ID = int(os.getenv("ADMIN_ID", str(DIAMOND_OWNER_ID)))
 CARD_NUMBER = os.getenv("CARD_NUMBER", "شماره کارت تنظیم نشده")
@@ -4407,11 +4409,22 @@ def _load_episode_batch_collecting(session_id=None, include_closed=False):
     """Restore a persisted episode batch; optionally include completed/cancelled sessions."""
     try:
         if session_id is None:
+            # Never guess which series queue should receive an incoming file.
+            # Automatic recovery is safe only when exactly one queue is open.
+            candidates = db.execute(
+                "SELECT s.id FROM episode_batch_sessions s "
+                "JOIN products p ON p.id=s.parent_id "
+                "WHERE s.status='collecting' AND p.category='series' "
+                "AND p.active=1 AND p.deleted_at IS NULL ORDER BY s.updated_at DESC,s.id DESC LIMIT 2"
+            ).fetchall()
+            if len(candidates) != 1:
+                return None
             session = db.execute(
                 "SELECT s.*,p.name AS parent_name FROM episode_batch_sessions s "
                 "JOIN products p ON p.id=s.parent_id "
-                "WHERE s.status='collecting' AND p.category='series' "
-                "AND p.active=1 AND p.deleted_at IS NULL ORDER BY s.updated_at DESC,s.id DESC LIMIT 1"
+                "WHERE s.id=? AND s.status='collecting' AND p.category='series' "
+                "AND p.active=1 AND p.deleted_at IS NULL",
+                (int(candidates[0]["id"]),)
             ).fetchone()
         elif include_closed:
             session = db.execute(
@@ -10388,6 +10401,19 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
             active_batch = restored_batch
             context.user_data["episode_batch_collect"] = restored_batch
             active_session = {"id": restored_batch["session_id"]}
+        else:
+            open_sessions = db.execute(
+                "SELECT COUNT(*) FROM episode_batch_sessions s "
+                "JOIN products p ON p.id=s.parent_id "
+                "WHERE s.status='collecting' AND p.category='series' "
+                "AND p.active=1 AND p.deleted_at IS NULL"
+            ).fetchone()[0]
+            if int(open_sessions or 0) > 1:
+                await msg.reply_text(
+                    "چند صف آپلود نیمه‌تمام در پنل مدیریت وجود دارد. برای جلوگیری از ثبت فایل در سریال اشتباه، "
+                    "ابتدا سریال موردنظر را از بخش افزودن قسمت انتخاب و صف مربوطه را با دکمه «ادامه صف» باز کنید."
+                )
+                return
     if active_session:
         context.user_data["admin_state"] = "episode_batch_collect"
     if not admin_can_text_state(update.effective_user.id, context.user_data.get("admin_state")):
@@ -10434,23 +10460,73 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if len(items) >= expected_count:
             await msg.reply_text("تعداد فایل‌های مورد انتظار کامل شده است؛ این فایل اضافه دریافت نشد. پیش‌نمایش را بررسی کنید.")
             return
-        # Ignore duplicate Telegram updates for the same source message.
-        items.append({"file_id": file_id, "file_type": file_type, "file_unique_id": file_unique_id,
-                      "file_name": file_name, "episode_number": episode_number,
-                      "source_chat_id": msg.chat_id, "message_id": msg.message_id})
+        # Persist first. Do not mutate the in-memory queue until SQLite confirms
+        # the source message is present; otherwise a failed insert can make a
+        # retry look like a duplicate and inflate the apparent received count.
         session_id = collecting.get("session_id")
-        if session_id:
-            db.execute("INSERT OR IGNORE INTO episode_batch_items(session_id,file_id,file_type,source_chat_id,source_message_id,file_unique_id,file_name) VALUES(?,?,?,?,?,?,?)",
-                       (session_id, file_id, file_type, msg.chat_id, msg.message_id, file_unique_id, file_name))
-            db.execute("UPDATE episode_batch_sessions SET updated_at=? WHERE id=? AND status='collecting'", (stamp(), session_id))
+        if not session_id:
+            log.error("Episode batch upload has no session_id (message=%s)", msg.message_id)
+            await msg.reply_text("⚠️ شناسه صف دریافت پیدا نشد؛ از پنل مدیریت صف را دوباره انتخاب کنید.")
+            return
+        try:
+            # Lock and validate the queue in the same transaction as the insert.
+            # This prevents a stale admin screen from writing into a cancelled
+            # or otherwise closed session.
+            db.execute("BEGIN IMMEDIATE")
+            valid_session = db.execute(
+                "SELECT id,expected_count FROM episode_batch_sessions "
+                "WHERE id=? AND parent_id=? AND status='collecting'",
+                (int(session_id), int(collecting.get("parent_id")))
+            ).fetchone()
+            if not valid_session:
+                db.rollback()
+                await msg.reply_text("⚠️ این صف دیگر فعال نیست؛ از پنل مدیریت صف صحیح را دوباره انتخاب کنید.")
+                return
+            already_saved = db.execute(
+                "SELECT 1 FROM episode_batch_items WHERE session_id=? AND source_chat_id=? AND source_message_id=?",
+                (int(session_id), int(msg.chat_id), int(msg.message_id))
+            ).fetchone()
+            current_count = db.execute(
+                "SELECT COUNT(*) FROM episode_batch_items WHERE session_id=?", (int(session_id),)
+            ).fetchone()[0]
+            if not already_saved and int(current_count) >= int(valid_session["expected_count"]):
+                db.rollback()
+                await msg.reply_text("تعداد فایل‌های مورد انتظار کامل شده است؛ این فایل اضافه دریافت نشد. پیش‌نمایش را بررسی کنید.")
+                return
+            inserted = db.execute(
+                "INSERT OR IGNORE INTO episode_batch_items(session_id,file_id,file_type,source_chat_id,source_message_id,file_unique_id,file_name) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (session_id, file_id, file_type, msg.chat_id, msg.message_id, file_unique_id, file_name)
+            ).rowcount
+            if not inserted and not db.execute(
+                "SELECT 1 FROM episode_batch_items WHERE session_id=? AND source_chat_id=? AND source_message_id=?",
+                (session_id, msg.chat_id, msg.message_id)
+            ).fetchone():
+                db.rollback()
+                log.error("Episode batch file was NOT stored (session=%s message=%s file_id=%r type=%r)",
+                          session_id, msg.message_id, file_id, file_type)
+                await msg.reply_text("⚠️ ذخیرهٔ این فایل در صف ناموفق بود و شمارش نشد؛ لطفاً دوباره ارسال کنید.")
+                return
+            db.execute(
+                "UPDATE episode_batch_sessions SET updated_at=? WHERE id=? AND status='collecting'",
+                (stamp(), session_id)
+            )
             db.commit()
-            # Re-read the committed rows. The progress counter and file list are
-            # therefore based on durable records, not a possibly stale list in
-            # the in-memory user_data cache.
-            committed_batch = _load_episode_batch_collecting(int(session_id))
-            if committed_batch:
-                collecting = committed_batch
-                items = collecting.get("items", [])
+        except Exception:
+            db.rollback()
+            log.exception("Episode batch database transaction failed (session=%s message=%s)",
+                          session_id, msg.message_id)
+            await msg.reply_text("⚠️ ذخیره فایل در صف با خطا روبه‌رو شد؛ شمارنده تغییر نکرد. لطفاً دوباره تلاش کنید.")
+            return
+        # Re-read the committed rows. The progress counter and file list are
+        # therefore based on durable records, not a possibly stale list in
+        # the in-memory user_data cache.
+        committed_batch = _load_episode_batch_collecting(int(session_id))
+        if not committed_batch:
+            await msg.reply_text("⚠️ فایل ثبت شد، اما بازیابی صف ممکن نشد؛ وضعیت را از پنل مدیریت بررسی کنید.")
+            return
+        collecting = committed_batch
+        items = collecting.get("items", [])
         expected = int(collecting.get("expected_count", 1))
         received = len(items)
         if received >= expected:
@@ -11062,7 +11138,8 @@ def selfupdate_validate(data):
     except UnicodeDecodeError:
         return False, "encoding"
     for marker in ("def build_application", "def run():", "CREATE TABLE IF NOT EXISTS users",
-                   "DIAMOND_OFFICIAL_BOT_USERNAME"):
+                   "DIAMOND_OFFICIAL_BOT_USERNAME", "DIAMOND_UPDATE_COMPATIBILITY_MARKER",
+                   "diamond-vip-queue-v2-persist-before-count"):
         if marker not in text:
             return False, f"missing {marker}"
     try:

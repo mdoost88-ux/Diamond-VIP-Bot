@@ -8594,7 +8594,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         try:
             series_rows = db.execute(
                 """SELECT s.id, s.name, s.price, s.active,
-                          COALESCE(ep.episode_count, 0) AS episode_count,
+                          COALESCE(s.planned_episode_count, 0) AS planned_episode_count,
+                          COALESCE(ep.episode_count, 0) AS actual_episode_count,
                           COALESCE(s.price_mode, 'auto') AS price_mode
                    FROM products AS s
                    LEFT JOIN (
@@ -8617,7 +8618,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         active_series = sum(1 for row in series_rows if int(row["active"] or 0) == 1)
         inactive_series = len(series_rows) - active_series
-        total_episodes = sum(int(row["episode_count"] or 0) for row in series_rows)
+        total_episodes = sum(
+            series_episode_count_from_counts(row["planned_episode_count"], row["actual_episode_count"])
+            for row in series_rows
+        )
         context.user_data["bottom_menu"] = "admin"
         lines = [
             "📚 گزارش سریال‌ها",
@@ -8632,7 +8636,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             name = " ".join(str(row["name"] or "بدون نام").split())
             manual_mark = "☑ " if str(row["price_mode"] or "auto") == "manual" else ""
             lines.append(
-                f"{manual_mark}{name} | {int(row['episode_count'] or 0)} | "
+                f"{manual_mark}{name} | "
+                f"{series_episode_count_from_counts(row['planned_episode_count'], row['actual_episode_count'])} | "
                 f"{money(row['price'] or 0)} | {status} | {row['id']}"
             )
         if not series_rows:

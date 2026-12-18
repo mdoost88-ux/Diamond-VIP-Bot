@@ -35,6 +35,13 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('_MenuMessageProxy(update.message, context)', dispatch_body)
         self.assertIn('edit_menu_text', dispatch_body)
 
+        reset = next(n for n in self.tree.body
+                     if isinstance(n, ast.FunctionDef) and n.name == "_clear_user_data_preserving_menu")
+        reset_body = ast.get_source_segment(self.source, reset)
+        self.assertIn('menu_message_id', reset_body)
+        self.assertIn('context.user_data.clear()', reset_body)
+        self.assertIn('_clear_user_data_preserving_menu(context)', self.source)
+
         start = next(n for n in self.tree.body
                      if isinstance(n, ast.AsyncFunctionDef) and n.name == "start")
         start_body = ast.get_source_segment(self.source, start)

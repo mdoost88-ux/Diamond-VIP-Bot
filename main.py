@@ -1170,6 +1170,45 @@ def archive_action_from_text(text):
     return None
 
 
+async def _edit_or_send_menu_message(context, chat_id, fallback_message, text, reply_markup=None, parse_mode=None):
+    """Edit the saved navigation message; send one replacement only when editing is impossible."""
+    data = context.user_data
+    target_chat_id = data.get("menu_message_chat_id") or chat_id
+    message_id = data.get("menu_message_id")
+    kwargs = {
+        "chat_id": target_chat_id,
+        "message_id": message_id,
+        "text": clean_user_message_text(text),
+    }
+    if parse_mode:
+        kwargs["parse_mode"] = parse_mode
+    if isinstance(reply_markup, _TelegramInlineKeyboardMarkup):
+        kwargs["reply_markup"] = reply_markup
+    try:
+        if message_id:
+            result = await context.bot.edit_message_text(**kwargs)
+            if isinstance(reply_markup, ReplyKeyboardMarkup):
+                try:
+                    await context.bot.edit_message_reply_markup(
+                        chat_id=target_chat_id, message_id=message_id, reply_markup=None
+                    )
+                except Exception:
+                    log.debug("Could not clear previous inline menu markup", exc_info=True)
+            return result
+    except Exception as exc:
+        if "message is not modified" in str(exc).lower():
+            return None
+        log.warning("Saved menu edit failed; creating one replacement: %s", exc)
+
+    send_kwargs = {"reply_markup": reply_markup} if reply_markup is not None else {}
+    if parse_mode:
+        send_kwargs["parse_mode"] = parse_mode
+    sent = await fallback_message.reply_text(clean_user_message_text(text), **send_kwargs)
+    data["menu_message_chat_id"] = getattr(sent, "chat_id", chat_id)
+    data["menu_message_id"] = getattr(sent, "message_id", None)
+    return sent
+
+
 async def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Route taps on the bottom keyboard to the existing callback actions."""
     if update.effective_user:
@@ -1343,17 +1382,21 @@ async def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYP
         await update.message.reply_text("⛔ دسترسی به این بخش ندارید.")
         return
     if action == "home":
+        menu_ref = {key: context.user_data.get(key) for key in ("menu_message_chat_id", "menu_message_id")}
         context.user_data.clear()
+        context.user_data.update({key: value for key, value in menu_ref.items() if value is not None})
         context.user_data["bottom_menu"] = "main"
         context.user_data["nav_history"] = []
         context.user_data["current_page"] = "home"
         context.user_data["nav_keyboard"] = "home"
         if is_admin(update.effective_user.id):
-            await update.message.reply_text("💎 منوی اصلی:", reply_markup=persistent_home_keyboard(True))
+            await _edit_or_send_menu_message(context, update.effective_chat.id, update.message,
+                                             "💎 منوی اصلی:", persistent_home_keyboard(True))
         else:
             context.user_data["nav_keyboard"] = "page"
-            await update.message.reply_text("💎 منوی اصلی؛ یکی از بخش‌ها را انتخاب کنید.",
-                                            reply_markup=persistent_main_keyboard(False))
+            await _edit_or_send_menu_message(context, update.effective_chat.id, update.message,
+                                             "💎 منوی اصلی؛ یکی از بخش‌ها را انتخاب کنید.",
+                                             persistent_main_keyboard(False))
         return
     # The Admin panel is a navigation root: its own Back button must always
     # return to the customer Home menu. Do this explicitly instead of relying
@@ -1363,14 +1406,16 @@ async def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYP
     if action == "back" and is_admin(update.effective_user.id):
         current_page = context.user_data.get("current_page")
         if current_page == "admin":
+            menu_ref = {key: context.user_data.get(key) for key in ("menu_message_chat_id", "menu_message_id")}
             context.user_data.clear()
+            context.user_data.update({key: value for key, value in menu_ref.items() if value is not None})
             context.user_data["bottom_menu"] = "main"
             context.user_data["nav_history"] = []
             context.user_data["current_page"] = "home"
             context.user_data["nav_keyboard"] = "home"
-            await update.message.reply_text(
-                "💎 منوی اصلی:",
-                reply_markup=persistent_home_keyboard(True),
+            await _edit_or_send_menu_message(
+                context, update.effective_chat.id, update.message,
+                "💎 منوی اصلی:", persistent_home_keyboard(True),
             )
             return
 
@@ -1391,12 +1436,29 @@ async def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYP
 async def dispatch_bottom_action(update, context, action):
     """Reuse the bot's established callback handler for bottom-keyboard actions."""
     from types import SimpleNamespace
+    async def edit_saved_menu(text=None, *args, **kwargs):
+        return await _edit_or_send_menu_message(
+            context, update.effective_chat.id, update.message, text,
+            reply_markup=kwargs.get("reply_markup"), parse_mode=kwargs.get("parse_mode")
+        )
+
+    async def clear_saved_menu_markup(*args, **kwargs):
+        message_id = context.user_data.get("menu_message_id")
+        chat_id = context.user_data.get("menu_message_chat_id") or update.effective_chat.id
+        if message_id:
+            return await context.bot.edit_message_reply_markup(
+                chat_id=chat_id, message_id=message_id, reply_markup=None
+            )
+        return None
+
     fake_query = SimpleNamespace(
         answer=lambda *args, **kwargs: asyncio.sleep(0),
         from_user=update.effective_user,
         data=action,
         message=update.message,
-        edit_message_text=lambda *a, **k: update.message.reply_text(*a, **k),
+        edit_message_text=edit_saved_menu,
+        edit_message_reply_markup=clear_saved_menu_markup,
+        _from_persistent_menu=True,
     )
     fake_update = SimpleNamespace(callback_query=fake_query, effective_user=update.effective_user,
                                   effective_chat=update.effective_chat, message=update.message)
@@ -1439,11 +1501,13 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         welcome_markup = persistent_main_keyboard(False)
         welcome_note = "برای شروع، یکی از بخش‌ها را از دکمه‌های پایین انتخاب کنید"
         context.user_data["nav_keyboard"] = "page"
-    await update.message.reply_text(
+    welcome_message = await update.message.reply_text(
         card_message("💎 به مرکز خرید DIAMONDAI26 خوش آمدید", note=welcome_note),
         parse_mode="HTML",
         reply_markup=welcome_markup
     )
+    context.user_data["menu_message_chat_id"] = welcome_message.chat_id
+    context.user_data["menu_message_id"] = welcome_message.message_id
     if context.args and context.args[0].startswith("dl_"):
         await open_secure_access(update, context, context.args[0][3:])
 
@@ -4643,14 +4707,28 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # Inline pages (catalogs, pagination, reports, confirmations) are edited
         # in place. Reply keyboards are sent as a new message because Telegram
         # does not allow them on editMessageText.
-        if markup is None or isinstance(markup, _TelegramInlineKeyboardMarkup):
+        if markup is not None and not isinstance(markup, _TelegramInlineKeyboardMarkup):
+            # Reply keyboards live at the chat level; they cannot be attached to
+            # editMessageText. Keep the existing persistent keyboard and clear
+            # only any old inline buttons from the navigation message.
+            kwargs.pop("reply_markup", None)
             try:
-                return await raw_q.edit_message_text(text=clean_user_message_text(text), *args, **kwargs)
+                result = await raw_q.edit_message_text(text=clean_user_message_text(text), *args, **kwargs)
+                if hasattr(raw_q, "edit_message_reply_markup"):
+                    await raw_q.edit_message_reply_markup(reply_markup=None)
+                return result
             except Exception as exc:
                 if "message is not modified" in str(exc).lower():
                     return None
-                log.warning("Inline page edit failed; sending replacement message: %s", exc)
-        return await raw_q.message.reply_text(clean_user_message_text(text), *args, **kwargs)
+                log.warning("Menu edit failed; sending one replacement message: %s", exc)
+                return await raw_q.message.reply_text(clean_user_message_text(text), *args, **kwargs)
+        try:
+            return await raw_q.edit_message_text(text=clean_user_message_text(text), *args, **kwargs)
+        except Exception as exc:
+            if "message is not modified" in str(exc).lower():
+                return None
+            log.warning("Inline page edit failed; sending replacement message: %s", exc)
+            return await raw_q.message.reply_text(clean_user_message_text(text), *args, **kwargs)
     q = SimpleNamespace(answer=raw_q.answer, from_user=raw_q.from_user, data=raw_q.data,
                         message=raw_q.message, edit_message_text=bottom_reply)
     uid, action = q.from_user.id, q.data
@@ -5482,17 +5560,19 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif is_admin(uid) and context.user_data.get("bottom_menu") in ("admin", "content"):
         target_menu = context.user_data.get("bottom_menu")
     if action == "home":
+        menu_ref = {key: context.user_data.get(key) for key in ("menu_message_chat_id", "menu_message_id")}
         context.user_data.clear()
+        context.user_data.update({key: value for key, value in menu_ref.items() if value is not None})
         context.user_data["nav_keyboard"] = "home"
         context.user_data["nav_history"] = []
         context.user_data["current_page"] = "home"
         context.user_data["bottom_menu"] = "main"
         if is_admin(uid):
-            await q.message.reply_text("💎 منوی اصلی:", reply_markup=persistent_home_keyboard(True))
+            await q.edit_message_text("💎 منوی اصلی:", reply_markup=persistent_home_keyboard(True))
         else:
             context.user_data["nav_keyboard"] = "page"
-            await q.message.reply_text("💎 منوی اصلی؛ یکی از بخش‌ها را انتخاب کنید.",
-                                       reply_markup=persistent_main_keyboard(False))
+            await q.edit_message_text("💎 منوی اصلی؛ یکی از بخش‌ها را انتخاب کنید.",
+                                      reply_markup=persistent_main_keyboard(False))
         return
     elif target_menu == "vip":
         # VIP purchase is a dedicated page/flow. A single Back button is
@@ -5503,7 +5583,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["nav_keyboard"] = "vip_page"
         context.user_data["bottom_menu"] = "vip"
         if menu_changed or keyboard_changed or is_back or action == "vip" or action.startswith("plan_"):
-            await q.message.reply_text(
+            await q.edit_message_text(
                 "👑 بخش اشتراک VIP",
                 reply_markup=persistent_main_keyboard(is_admin(uid)),
             )
@@ -5526,7 +5606,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         is_archive_context = action.startswith(archive_context_actions)
         if (menu_changed or keyboard_changed or is_back or action == "admin") and not is_archive_context:
-            await q.message.reply_text("⚙️ منوی مدیریت و راهبری:", reply_markup=persistent_admin_keyboard(target_menu or "admin"))
+            await q.edit_message_text("⚙️ منوی مدیریت و راهبری:", reply_markup=persistent_admin_keyboard(target_menu or "admin"))
     elif action != "user_panel" and context.user_data.get("nav_keyboard") != "page":
         context.user_data["nav_keyboard"] = "page"
         await q.message.reply_text("🧭 برای رفتن به بخش‌های دیگر از دکمه‌های پایین استفاده کنید.",

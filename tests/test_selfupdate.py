@@ -88,6 +88,32 @@ CHILD = textwrap.dedent(r'''
     out["jobs_default"] = jobs(m.build_application())
     m.AUTO_UPDATE_ENABLED = True
     out["jobs_enabled"] = jobs(m.build_application())
+    out["post_init_configured"] = getattr(m.build_application(), "post_init", None) is m.selfupdate_post_init
+
+    # Health confirmation must still be scheduled when JobQueue is unavailable.
+    scheduled = []
+    class FakeLoop:
+        def call_later(self, delay, callback): scheduled.append((delay, callback))
+    class FakeApp:
+        bot = Bot()
+    state_path = os.path.join(tmp, "post-init-main.py")
+    open(m._selfupdate_state_file(state_path), "w", encoding="utf-8").write("{}")
+    confirmed = []
+    original_confirm = m.selfupdate_confirm_health
+    async def fake_confirm(context, path=None): confirmed.append((context.bot, path))
+    m.selfupdate_confirm_health = fake_confirm
+    async def exercise_post_init():
+        from unittest.mock import patch
+        with patch("asyncio.get_running_loop", return_value=FakeLoop()):
+            await m.selfupdate_post_init(FakeApp(), path=state_path)
+        scheduled[0][1]()
+        await asyncio.sleep(0)
+    asyncio.run(exercise_post_init())
+    out["post_init_delay"] = scheduled[0][0]
+    out["post_init_confirmed"] = len(confirmed)
+    out["post_init_uses_bot"] = bool(confirmed and confirmed[0][0] is FakeApp.bot)
+    out["post_init_path"] = confirmed[0][1] if confirmed else None
+    m.selfupdate_confirm_health = original_confirm
     m.AUTO_UPDATE_ENABLED = False
     # owner-only /update
     replies = []
@@ -157,6 +183,14 @@ class SelfUpdateTests(unittest.TestCase):
 
     def test_real_main_py_is_never_touched_by_tests(self):
         self.assertTrue(self.out["real_main_untouched"])
+
+    def test_health_confirmation_is_scheduled_without_job_queue(self):
+        o = self.out
+        self.assertTrue(o["post_init_configured"])
+        self.assertEqual(o["post_init_delay"], 60)
+        self.assertEqual(o["post_init_confirmed"], 1)
+        self.assertTrue(o["post_init_uses_bot"])
+        self.assertTrue(o["post_init_path"].endswith("post-init-main.py"))
 
     def test_disabled_by_default_and_owner_only_command(self):
         o = self.out

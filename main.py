@@ -939,7 +939,7 @@ def clear_transient_flow_state(context, preserve_keys=()):
     transient_keys = (
         "admin_state", "new_kind", "new_product_name", "bulk_category",
         "price_selection", "price_category", "pending_price_ids",
-        "pending_price_value", "selected_series_price_id", "selected_series_price_name",
+        "pending_price_value", "pending_series_episode_base_price", "selected_series_price_id", "selected_series_price_name",
         "pending_series_price_id", "pending_series_price_value", "manual_user_id", "vip_months",
         "parent_series", "pending_parent_series", "pending_file_product", "pending_episode_number",
         "archive_product_id", "archive_edit_episode_id", "price_months", "waiting_receipt", "customer_lookup_query",
@@ -7768,9 +7768,12 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 (str(int(value)),),
             )
+            db.execute(
+                "INSERT INTO admin_logs(admin_id,action,details,created) VALUES(?,?,?,?)",
+                (int(uid), "series_episode_base_price_change",
+                 f"base_price={int(value)}; updated_series={changed}; skipped_without_count={skipped}", stamp()),
+            )
             db.commit()
-            log_admin(uid, "series_episode_base_price_change",
-                      f"base_price={int(value)}; updated_series={changed}; skipped_without_count={skipped}")
         except Exception:
             db.rollback()
             log.exception("Series episode base-price update failed")
@@ -10021,7 +10024,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             else:
                 eligible.append((row, episode_count, episode_count * value))
         context.user_data["pending_series_episode_base_price"] = value
-        context.user_data["admin_state"] = "confirm_series_episode_base_price"
+        context.user_data["admin_state"] = None
         lines = [
             "⚠️ پیش‌نمایش تغییر قیمت پایه هر قسمت",
             f"قیمت پایه فعلی: {money(get_series_episode_base_price())}",

@@ -87,6 +87,16 @@ async def _render_menu_message(context, chat_id, text, *args, **kwargs):
     return sent
 
 
+def _clear_user_data_preserving_menu(context):
+    """Reset navigation state without losing the ID of the one editable menu message."""
+    menu_chat_id = context.user_data.get("menu_message_chat_id")
+    menu_message_id = context.user_data.get("menu_message_id")
+    context.user_data.clear()
+    if menu_chat_id is not None and menu_message_id is not None:
+        context.user_data["menu_message_chat_id"] = menu_chat_id
+        context.user_data["menu_message_id"] = menu_message_id
+
+
 class _MenuMessageProxy:
     """Route text replies from a persistent-menu action into the single menu message."""
     def __init__(self, message, context):
@@ -1407,7 +1417,7 @@ async def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYP
         await update.message.reply_text("⛔ دسترسی به این بخش ندارید.")
         return
     if action == "home":
-        context.user_data.clear()
+        _clear_user_data_preserving_menu(context)
         context.user_data["bottom_menu"] = "main"
         context.user_data["nav_history"] = []
         context.user_data["current_page"] = "home"
@@ -1431,7 +1441,7 @@ async def persistent_menu_text(update: Update, context: ContextTypes.DEFAULT_TYP
     if action == "back" and is_admin(update.effective_user.id):
         current_page = context.user_data.get("current_page")
         if current_page == "admin":
-            context.user_data.clear()
+            _clear_user_data_preserving_menu(context)
             context.user_data["bottom_menu"] = "main"
             context.user_data["nav_history"] = []
             context.user_data["current_page"] = "home"
@@ -5575,7 +5585,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif is_admin(uid) and context.user_data.get("bottom_menu") in ("admin", "content"):
         target_menu = context.user_data.get("bottom_menu")
     if action == "home":
-        context.user_data.clear()
+        _clear_user_data_preserving_menu(context)
         context.user_data["nav_keyboard"] = "home"
         context.user_data["nav_history"] = []
         context.user_data["current_page"] = "home"

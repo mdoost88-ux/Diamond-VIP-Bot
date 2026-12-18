@@ -79,5 +79,19 @@ class QuietAdminNavigationAndReceiptTests(unittest.TestCase):
         self.assertLessEqual(error_reply_calls[0].lineno, missing_receipt.end_lineno)
 
 
+    def test_receipt_archive_keeps_home_admin_and_back_navigation(self):
+        target = next(
+            node for node in self.tree.body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "render_receipt_archive"
+        )
+        block = ast.get_source_segment(self.source, target)
+        self.assertIn("callback_data='home'", block)
+        self.assertIn("callback_data='admin'", block)
+        self.assertIn("callback_data='back'", block)
+        self.assertIn("receipt_view_", block)
+        self.assertIn("receipt_delete_", block)
+        self.assertIn("receipt_filter_customer", block)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -3695,7 +3695,11 @@ async def render_customer_history(message, user_id, offset=0):
     if nav:
         buttons.append(nav)
     buttons.append([InlineKeyboardButton("🔎 بازگشت به جست‌وجوی مشتری", callback_data="customer_lookup")])
-    buttons.append([InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")])
+    buttons.append([
+        InlineKeyboardButton("🏠 منوی اصلی", callback_data="home"),
+        InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin"),
+        InlineKeyboardButton("🔙 بازگشت", callback_data="back")
+    ])
     text_value = "\n".join(lines)
     try:
         await message.edit_text(text_value, reply_markup=TelegramInlineKeyboardMarkup(buttons))
@@ -3754,6 +3758,7 @@ async def show_failed_deliveries(update: Update, context: ContextTypes.DEFAULT_T
         await update.callback_query.edit_message_text(
             "کنترل ارسال\n\nدر حال حاضر موردی برای بررسی یا ارسال مجدد وجود ندارد.",
             reply_markup=TelegramInlineKeyboardMarkup([[
+                InlineKeyboardButton("🏠 منوی اصلی", callback_data="home"),
                 InlineKeyboardButton("🔙 بازگشت", callback_data="back")
             ]])
         )
@@ -3794,7 +3799,10 @@ async def show_failed_deliveries(update: Update, context: ContextTypes.DEFAULT_T
         buttons.append([InlineKeyboardButton(
             f"🔁 تلاش مجدد #{attempt['id']}", callback_data=f"retry_delivery_attempt_{int(attempt['id'])}"
         )])
-    buttons.append([InlineKeyboardButton("🔙 بازگشت", callback_data="back")])
+    buttons.append([
+        InlineKeyboardButton("🏠 منوی اصلی", callback_data="home"),
+        InlineKeyboardButton("🔙 بازگشت", callback_data="back")
+    ])
     await update.callback_query.edit_message_text(
         clean_user_message_text("\n".join(lines)),
         reply_markup=TelegramInlineKeyboardMarkup(buttons)
@@ -3984,7 +3992,11 @@ async def render_receipt_archive(message, context, edit=False):
         [InlineKeyboardButton('🔎 فیلتر مشتری (نام کاربری/شناسه)', callback_data='receipt_filter_customer')],
         [InlineKeyboardButton('📅 بازه تاریخ شمسی', callback_data='receipt_filter_dates'), InlineKeyboardButton('💰 فیلتر مبلغ', callback_data='receipt_filter_amount')],
         [InlineKeyboardButton('📌 وضعیت', callback_data='receipt_filter_status'), InlineKeyboardButton('♻️ پاک‌کردن فیلترها', callback_data='receipt_filter_clear')],
-        [InlineKeyboardButton('⚙️ پنل مدیریت', callback_data='admin')]
+        [
+            InlineKeyboardButton('🏠 منوی اصلی', callback_data='home'),
+            InlineKeyboardButton('⚙️ پنل مدیریت', callback_data='admin'),
+            InlineKeyboardButton('🔙 بازگشت', callback_data='back'),
+        ]
     ]
     markup=TelegramInlineKeyboardMarkup(buttons)
     if edit:
@@ -4142,9 +4154,10 @@ async def render_pending_orders(message, offset=0, edit=False):
     ).fetchall()
     if not rows:
         text = "📋 سفارش در انتظار بررسی وجود ندارد."
-        markup = TelegramInlineKeyboardMarkup([
-            [InlineKeyboardButton("🔙 بازگشت", callback_data="back")]
-        ])
+        markup = TelegramInlineKeyboardMarkup([[
+            InlineKeyboardButton("🏠 منوی اصلی", callback_data="home"),
+            InlineKeyboardButton("🔙 بازگشت", callback_data="back")
+        ]])
     else:
         page = offset // page_size + 1
         pages = max(1, (total + page_size - 1) // page_size)
@@ -4177,7 +4190,10 @@ async def render_pending_orders(message, offset=0, edit=False):
         if nav:
             keyboard.append(nav)
         keyboard.append([InlineKeyboardButton("🗑 حذف همه درخواست‌های بدون رسیدِ بیش از ۲۴ ساعت", callback_data="purge_all_orders_confirm")])
-        keyboard.append([InlineKeyboardButton("🔙 بازگشت", callback_data="back")])
+        keyboard.append([
+            InlineKeyboardButton("🏠 منوی اصلی", callback_data="home"),
+            InlineKeyboardButton("🔙 بازگشت", callback_data="back")
+        ])
         text = "".join(lines)
         markup = TelegramInlineKeyboardMarkup(keyboard)
     if edit:
@@ -6822,6 +6838,11 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"📺 {str(row['name'])[:48]}", callback_data=f"teaser_build_{int(row['id'])}"
         )] for row in teaser_rows]
         teaser_buttons.append([InlineKeyboardButton("🔙 بازگشت به آرشیو سریال‌ها", callback_data="archive_series")])
+        teaser_buttons.append([
+            InlineKeyboardButton("🏠 منوی اصلی", callback_data="home"),
+            InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin"),
+            InlineKeyboardButton("🔙 بازگشت", callback_data="back")
+        ])
         await q.message.reply_text(
             "🎬 سریال موردنظر را انتخاب کنید. این ابزار فقط برای مدیر فعال است و دیتابیس را تغییر نمی‌دهد.",
             reply_markup=TelegramInlineKeyboardMarkup(teaser_buttons)
@@ -6926,8 +6947,11 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         archive_buttons.append([InlineKeyboardButton(f"⚠️ بررسی سریال‌های قدیمیِ نامشخص ({unknown_count})", callback_data="series_status_review")])
         archive_buttons.append([InlineKeyboardButton("🎬 ساخت تیزر تبلیغاتی", callback_data="teaser_series")])
         archive_buttons.append([InlineKeyboardButton("🔎 جست‌وجوی آرشیو", callback_data="archive_search")])
-        archive_buttons.append([InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin"),
-                                InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")])
+        archive_buttons.append([
+            InlineKeyboardButton("🏠 منوی اصلی", callback_data="home"),
+            InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin"),
+            InlineKeyboardButton("🔙 بازگشت", callback_data="back")
+        ])
         title = f"📺 آرشیو سریال‌ها\nمجموع سریال‌ها: {total} | صفحه {page+1}"
         if not rows:
             title += "\nهنوز محتوایی ثبت نشده است."
@@ -8090,7 +8114,11 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not rows:
             await q.message.reply_text(
                 "مورد حل‌نشده‌ای برای بررسی اشتراک‌های قدیمی وجود ندارد.",
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("پنل مدیریت", callback_data="admin")]])
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("🏠 منوی اصلی", callback_data="home"),
+                    InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin"),
+                    InlineKeyboardButton("🔙 بازگشت", callback_data="back")
+                ]])
             )
             return
         lines = ["🧩 پرونده‌های نیازمند بررسی سوابق VIP:", "",
@@ -8104,7 +8132,11 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             buttons.append([InlineKeyboardButton(
                 f"جزئیات کاربر {target_uid}", callback_data=f"vip_migration_review_user_{target_uid}"
             )])
-        buttons.append([InlineKeyboardButton("پنل مدیریت", callback_data="admin")])
+        buttons.append([
+            InlineKeyboardButton("🏠 منوی اصلی", callback_data="home"),
+            InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin"),
+            InlineKeyboardButton("🔙 بازگشت", callback_data="back")
+        ])
         await q.message.reply_text("\n".join(lines), reply_markup=InlineKeyboardMarkup(buttons))
         return
 
@@ -9025,10 +9057,22 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         rows = db.execute("SELECT * FROM products WHERE active=0 AND category='series' AND deleted_at IS NULL ORDER BY id DESC LIMIT 50").fetchall()
         if not rows:
-            await q.message.reply_text("محتوای غیرفعالی برای فعال‌سازی وجود ندارد.")
+            await q.message.reply_text(
+                "محتوای غیرفعالی برای فعال‌سازی وجود ندارد.",
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("🏠 منوی اصلی", callback_data="home"),
+                    InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin"),
+                    InlineKeyboardButton("🔙 بازگشت", callback_data="back")
+                ]])
+            )
             return
         for p in rows:
             buttons = [[InlineKeyboardButton("✅ فعال‌سازی", callback_data=f"activate_{p['id']}")]]
+            buttons.append([
+                InlineKeyboardButton("🏠 منوی اصلی", callback_data="home"),
+                InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin"),
+                InlineKeyboardButton("🔙 بازگشت", callback_data="back")
+            ])
             await q.message.reply_text(
                 f"{p['id']} | {p['name']} | {p['category']} | {money(p['price'])} | غیرفعال",
                 reply_markup=InlineKeyboardMarkup(buttons)

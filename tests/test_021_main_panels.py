@@ -830,5 +830,26 @@ class MainPanelNavigationTests(unittest.TestCase):
         self.assertIn('_BOTTOM_NAV_ADMIN = ContextVar("diamond_bottom_nav_admin", default=False)', self.source)
 
 
+    def test_customer_text_menu_routes_to_customer_section_not_duplicate_stats_report(self):
+        self.assertIn('"👥 مشتریان": "admin_sec_customers"', self.source)
+        self.assertNotIn('"👥 مشتریان": "customers"', self.source)
+
+        callbacks = next(n for n in self.tree.body
+                         if isinstance(n, ast.AsyncFunctionDef) and n.name == "callbacks")
+        body = ast.get_source_segment(self.source, callbacks)
+        start = body.index('"customers": ("👥 مشتریان"')
+        end = body.index('"finance":', start)
+        customer_section = body[start:end]
+        for action in ("customer_lookup", "orders", "manage_subscriptions",
+                       "manualsub", "vip_migration_review"):
+            self.assertIn(f'"{action}"', customer_section)
+        self.assertEqual(customer_section.count('("'), 6)  # title plus five submenu entries
+
+        report_start = body.index('"reports": ("📊 گزارش‌ها"')
+        report_end = body.index('"settings":', report_start)
+        reports_section = body[report_start:report_end]
+        self.assertIn('("👥 آمار مشتریان", "customers")', reports_section)
+
+
 if __name__ == "__main__":
     unittest.main()

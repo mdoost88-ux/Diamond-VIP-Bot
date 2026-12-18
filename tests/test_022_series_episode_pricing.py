@@ -1,5 +1,6 @@
 """Regression tests for per-episode base pricing and the full series price report."""
 import ast
+import sqlite3
 import unittest
 from pathlib import Path
 
@@ -24,6 +25,37 @@ class SeriesEpisodeBasePricingTests(unittest.TestCase):
         self.assertIn("planned_episode_count", helper)
         self.assertIn("return actual if actual > 0 else planned", helper)
         self.assertIn("file_id IS NOT NULL", helper)
+
+    def test_pricing_query_prefers_uploaded_episodes_and_falls_back_to_plan(self):
+        names = {"series_pricing_rows", "series_pricing_count"}
+        nodes = [node for node in self.tree.body
+                 if isinstance(node, ast.FunctionDef) and node.name in names]
+        module = ast.Module(body=nodes, type_ignores=[])
+        connection = sqlite3.connect(":memory:")
+        connection.row_factory = sqlite3.Row
+        connection.executescript("""
+            CREATE TABLE products (
+                id INTEGER PRIMARY KEY, name TEXT, category TEXT, price INTEGER,
+                price_mode TEXT, active INTEGER, deleted_at TEXT, parent_id INTEGER,
+                file_id TEXT, planned_episode_count INTEGER
+            );
+            INSERT INTO products VALUES
+                (1,'Uploaded Series','series',15000,'auto',1,NULL,NULL,NULL,10),
+                (2,'Planned Series','series',12000,'auto',1,NULL,NULL,NULL,8),
+                (3,'Manual Series','series',50000,'manual',1,NULL,NULL,NULL,5),
+                (11,'Episode 1','episode',0,'auto',1,NULL,1,'file-1',0),
+                (12,'Episode 2','episode',0,'auto',1,NULL,1,'file-2',0),
+                (13,'Pending Episode','episode',0,'auto',1,NULL,1,NULL,0),
+                (14,'Deleted Episode','episode',0,'auto',1,'deleted',1,'file-4',0);
+        """)
+        namespace = {"db": connection}
+        exec(compile(module, "<pricing-helpers>", "exec"), namespace)
+        rows = namespace["series_pricing_rows"](auto_only=True)
+        by_id = {int(row["id"]): row for row in rows}
+        self.assertEqual(set(by_id), {1, 2})
+        self.assertEqual(namespace["series_pricing_count"](by_id[1]), 2)
+        self.assertEqual(namespace["series_pricing_count"](by_id[2]), 8)
+        connection.close()
 
     def test_new_auto_series_uses_configured_base_price(self):
         self.assertIn("price = count * get_series_episode_base_price()", self.source)

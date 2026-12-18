@@ -44,6 +44,16 @@ async def _render_menu_message(context, chat_id, text, *args, **kwargs):
     """Keep one visible bot menu message; replace it when Telegram requires a new reply keyboard."""
     # Keep the explicit text argument; extra positional arguments are forwarded below.
     text = clean_user_message_text(text)
+    fallback_message = kwargs.pop("_fallback_message", None)
+    if getattr(context, "bot", None) is None:
+        # Test doubles and lightweight integrations may expose only Message.reply_text.
+        if fallback_message is None:
+            return None
+        sent = await fallback_message.reply_text(text, *args, **kwargs)
+        if sent is not None and getattr(sent, "message_id", None) is not None:
+            context.user_data["menu_message_chat_id"] = chat_id
+            context.user_data["menu_message_id"] = sent.message_id
+        return sent
     markup = kwargs.get("reply_markup")
     old_chat_id = context.user_data.get("menu_message_chat_id")
     old_message_id = context.user_data.get("menu_message_id")
@@ -88,7 +98,8 @@ class _MenuMessageProxy:
 
     async def reply_text(self, text, *args, **kwargs):
         return await _render_menu_message(
-            self._context, self._message.chat_id, text, *args, **kwargs
+            self._context, self._message.chat_id, text, *args,
+            _fallback_message=self._message, **kwargs
         )
 
 
@@ -1452,7 +1463,8 @@ async def dispatch_bottom_action(update, context, action):
         text = kwargs.pop("text", args[0] if args else "")
         remaining = args[1:] if args else ()
         return await _render_menu_message(
-            context, update.effective_chat.id, text, *remaining, **kwargs
+            context, update.effective_chat.id, text, *remaining,
+            _fallback_message=update.message, **kwargs
         )
 
     fake_query = SimpleNamespace(
@@ -4725,7 +4737,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     return None
                 log.info("Inline menu edit failed; using single-message replacement: %s", exc)
         return await _render_menu_message(
-            context, raw_q.message.chat_id, clean_user_message_text(text), *args, **kwargs
+            context, raw_q.message.chat_id, clean_user_message_text(text), *args,
+            _fallback_message=raw_q.message, **kwargs
         )
     q = SimpleNamespace(answer=raw_q.answer, from_user=raw_q.from_user, data=raw_q.data,
                         message=raw_q.message, edit_message_text=bottom_reply)

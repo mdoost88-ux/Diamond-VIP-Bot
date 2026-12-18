@@ -3,7 +3,7 @@ name: Validate 021 batch upload and auto-update guard
 on:
   push:
     branches:
-      - fix/020-rebase-review
+      - fix/021-batch-upload-autoupdate-guard
   pull_request:
     branches:
       - main

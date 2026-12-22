@@ -16,11 +16,7 @@ if [[ $# -ne 1 || ! -f "$1" ]]; then
 fi
 
 SOURCE="$(realpath "$1")"
-if [[ -f /data/diamond.db || -d /data ]]; then
-  DB_PATH="/data/diamond.db"
-else
-  DB_PATH="${DIAMOND_DB_PATH:-${APP_DIR}/diamond.db}"
-fi
+DB_PATH="${DB_PATH:-${DIAMOND_DB_PATH:-$(if [[ -d /data ]]; then printf /data/diamond.db; else printf '%s/diamond.db' "${APP_DIR}"; fi)}}"
 DB_DIR="$(dirname "${DB_PATH}")"
 mkdir -p "${DB_DIR}"
 chmod 0750 "${DB_DIR}"

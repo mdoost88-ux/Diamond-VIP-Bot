@@ -5,11 +5,7 @@ umask 077
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BACKUP_DIR="${DIAMOND_BACKUP_DIR:-/var/backups/diamond-vip}"
 
-if [[ -d /data ]]; then
-  DB_PATH="/data/diamond.db"
-else
-  DB_PATH="${DIAMOND_DB_PATH:-${APP_DIR}/diamond.db}"
-fi
+DB_PATH="${DB_PATH:-${DIAMOND_DB_PATH:-$(if [[ -d /data ]]; then printf /data/diamond.db; else printf '%s/diamond.db' "${APP_DIR}"; fi)}}"
 
 if [[ ! -f "${DB_PATH}" ]]; then
   echo "Database not found at ${DB_PATH}; nothing was backed up." >&2

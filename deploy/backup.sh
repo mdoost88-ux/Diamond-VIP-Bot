@@ -5,7 +5,7 @@ umask 077
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BACKUP_DIR="${DIAMOND_BACKUP_DIR:-/var/backups/diamond-vip}"
 
-if [[ -f /data/diamond.db ]]; then
+if [[ -d /data ]]; then
   DB_PATH="/data/diamond.db"
 else
   DB_PATH="${DIAMOND_DB_PATH:-${APP_DIR}/diamond.db}"

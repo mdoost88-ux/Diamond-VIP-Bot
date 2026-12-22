@@ -1,0 +1,23 @@
+[Unit]
+Description=Diamond VIP Telegram Bot
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=diamondvip
+Group=diamondvip
+WorkingDirectory=/opt/diamond-vip
+EnvironmentFile=-/etc/diamond-vip/diamond-vip.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/diamond-vip/venv/bin/python /opt/diamond-vip/main.py
+Restart=always
+RestartSec=10
+TimeoutStopSec=30
+KillSignal=SIGINT
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

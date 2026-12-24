@@ -567,7 +567,7 @@ class TelegramManualBackupCallbackTests(unittest.IsolatedAsyncioTestCase):
         backup.assert_awaited_once()
         self.assertEqual(len(query.edits), 1)
         self.assertIn("با موفقیت", query.edits[0][0])
-        self.assertIn("2048", query.edits[0][0])
+        self.assertIn("2048", query.edits[0][0].replace(",", ""))
         self.assertIsNotNone(query.edits[0][1].get("reply_markup"))
 
     async def test_manual_backup_click_shows_failure_on_same_admin_message(self):

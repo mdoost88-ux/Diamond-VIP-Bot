@@ -5642,12 +5642,69 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         context.user_data["ind_upload_count_parent"] = parent_id
         context.user_data["ind_upload_count_selected"] = missing
+        slot_text = "، ".join(f"{number:02d}" for number in missing)
+        await q.message.reply_text(
+            f"سریال «{parent['name']}» انتخاب شد.\\n"
+            f"قسمت‌های خالی ({len(missing)}):\\n{slot_text}\\n\\n"
+            "روش تعیین تعداد فایل‌ها را انتخاب کنید:",
+            reply_markup=TelegramInlineKeyboardMarkup([
+                [InlineKeyboardButton("📥 همه", callback_data=f"ind_up_all_{parent_id}")],
+                [InlineKeyboardButton("🔢 تعداد مشخص", callback_data=f"ind_up_count_{parent_id}")],
+                [InlineKeyboardButton("↩️ بازگشت", callback_data="upload_files")],
+            ])
+        )
+        return
+
+    if action.startswith("ind_up_count_"):
+        if not is_admin(uid):
+            return
+        try:
+            parent_id = int(action.rsplit("_", 1)[1])
+        except ValueError:
+            return
+        parent = db.execute(
+            "SELECT id,name,planned_episode_count FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
+            (parent_id,),
+        ).fetchone()
+        missing = _episode_missing_slots(parent_id, parent["planned_episode_count"]) if parent else []
+        if not parent or not missing:
+            await q.message.reply_text("برای این سریال قسمت خالی وجود ندارد.")
+            return
+        context.user_data["ind_upload_count_parent"] = parent_id
+        context.user_data["ind_upload_count_selected"] = missing
         context.user_data["admin_state"] = "ind_upload_count"
         await q.message.reply_text(
-            f"سریال «{parent['name']}» انتخاب شد.\nچند فایل می‌خواهید آپلود کنید؟ فقط تعداد فایل‌ها را وارد کنید.",
+            f"چند فایل می‌خواهید آپلود کنید؟ عددی بین ۱ تا {min(100, len(missing))} وارد کنید.",
             reply_markup=persistent_back_only_keyboard()
         )
         return
+
+    if action.startswith("ind_up_all_"):
+        if not is_admin(uid):
+            return
+        try:
+            parent_id = int(action.rsplit("_", 1)[1])
+        except ValueError:
+            return
+        parent = db.execute(
+            "SELECT id,planned_episode_count FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
+            (parent_id,),
+        ).fetchone()
+        missing = _episode_missing_slots(parent_id, parent["planned_episode_count"]) if parent else []
+        if not parent or not missing:
+            await q.message.reply_text("برای این سریال قسمت خالی وجود ندارد.")
+            return
+        session_id = await _ind_upload_create_session(
+            context.bot, q.message.chat_id, uid, parent_id, len(missing), missing
+        )
+        if session_id:
+            context.user_data["ind_upload_session_id"] = session_id
+            context.user_data["admin_state"] = "ind_upload_collect"
+            for key in ("ind_upload_count_parent", "ind_upload_count_selected",
+                        "ind_upload_parent_id", "ind_upload_selected"):
+                context.user_data.pop(key, None)
+        return
+
     if action.startswith("ind_up_assign_"):
         if not is_admin(uid):
             return
@@ -10565,8 +10622,8 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             (int(parent_id or 0),),
         ).fetchone()
         selected = _episode_missing_slots(int(parent_id), parent["planned_episode_count"]) if parent else []
-        if not raw_count.isdigit() or not 1 <= int(raw_count) <= len(selected):
-            await update.message.reply_text(f"تعداد باید عددی بین ۱ تا {len(selected)} باشد.")
+        if not raw_count.isdigit() or not 1 <= int(raw_count) <= min(100, len(selected)):
+            await update.message.reply_text(f"تعداد باید عددی بین ۱ تا {min(100, len(selected))} باشد.")
             return
         session_id = await _ind_upload_create_session(
             context.bot, update.effective_chat.id, update.effective_user.id,

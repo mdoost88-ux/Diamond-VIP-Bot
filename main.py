@@ -4969,7 +4969,7 @@ async def _finish_episode_batch_job(context: ContextTypes.DEFAULT_TYPE, user_id=
     user_data.pop("episode_batch_collect", None)
     parent_id = collecting.get("parent_id")
     parent = db.execute(
-        "SELECT id,name FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
+        "SELECT id,name,planned_episode_count FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
         (parent_id,),
     ).fetchone()
     if not parent:
@@ -5020,26 +5020,29 @@ async def _finish_episode_batch_job(context: ContextTypes.DEFAULT_TYPE, user_id=
             auto_number = int(item.get("episode_number") or 0)
             combined.append({"kind": "new", "batch_index": index,
                              "episode_name": str(auto_number) if auto_number > 0 else "", **item})
-    occupied = {_episode_display_number(row) for row in existing}
+    available_slots = _episode_missing_slots(parent_id, parent["planned_episode_count"])
+    next_slot_index = 0
+    occupied = set(range(1, int(parent["planned_episode_count"] or 0) + 1)) - set(available_slots)
     for item in combined:
         if item.get("kind") == "existing":
             item["new_number"] = item["old_number"]
         elif item.get("kind") == "new":
-            number = int(item.get("episode_number") or 0)
-            if number < 1:
-                # If the filename has no episode number, assign the next free
-                # slot in upload order. Later partial batches continue from the
-                # highest published slot without shifting existing episodes.
-                number = max(occupied, default=0) + 1
-                while number in occupied:
-                    number += 1
-                item["episode_number"] = number
-                item["episode_name"] = str(number)
+            # The admin's upload order maps directly onto the next missing
+            # planned episode numbers. Filename numbers never override the
+            # explicit empty-slot sequence in this flow.
+            if next_slot_index >= len(available_slots):
+                item["kind"] = "duplicate_number"
+                item["invalid_reason"] = "برای این سریال قسمت خالی دیگری باقی نمانده است"
+                continue
+            number = int(available_slots[next_slot_index])
+            next_slot_index += 1
             if number in occupied:
                 item["kind"] = "duplicate_number"
-                item["invalid_reason"] = f"شماره قسمت {number:02d} قبلاً در آرشیو وجود دارد"
+                item["invalid_reason"] = f"شماره قسمت {number:02d} در زمان دریافت اشغال شده است"
             else:
                 occupied.add(number)
+                item["episode_number"] = number
+                item["episode_name"] = str(number)
                 item["new_number"] = number
     # Files without a reliable number, and files whose suggested number is
     # occupied, are durably kept in the selected series as inactive pending rows.
@@ -5162,6 +5165,7 @@ def _load_episode_batch_collecting(session_id=None, include_closed=False):
             "session_id": sid, "parent_id": int(session["parent_id"]),
             "parent_name": session["parent_name"],
             "expected_count": int(session["expected_count"]), "items": items,
+            "target_numbers": _episode_missing_slots(int(session["parent_id"])),
             "status": str(session["status"]),
             "status_chat_id": session["status_chat_id"],
             "status_message_id": session["status_message_id"]
@@ -5171,6 +5175,37 @@ def _load_episode_batch_collecting(session_id=None, include_closed=False):
         return None
 
 
+def _episode_missing_slots(parent_id, planned_count=None):
+    """Return planned episode numbers that do not yet have an active uploaded file."""
+    parent = db.execute(
+        "SELECT planned_episode_count FROM products WHERE id=? AND category='series' "
+        "AND active=1 AND deleted_at IS NULL",
+        (int(parent_id),)
+    ).fetchone()
+    if not parent:
+        return []
+    total = int(planned_count if planned_count is not None else parent["planned_episode_count"] or 0)
+    if total <= 0:
+        total = int(db.execute(
+            "SELECT COALESCE(MAX(episode_number),0) FROM products "
+            "WHERE parent_id=? AND category='episode' AND deleted_at IS NULL",
+            (int(parent_id),)
+        ).fetchone()[0] or 0)
+    if total <= 0:
+        return []
+    filled = {
+        int(row["episode_number"])
+        for row in db.execute(
+            "SELECT episode_number FROM products WHERE parent_id=? AND category='episode' "
+            "AND deleted_at IS NULL AND active=1 AND file_id IS NOT NULL "
+            "AND episode_number BETWEEN 1 AND ?",
+            (int(parent_id), total)
+        ).fetchall()
+        if row["episode_number"] is not None
+    }
+    return [number for number in range(1, total + 1) if number not in filled]
+
+
 def _episode_batch_queue_view(collecting, confirming=False):
     """Build a compact live upload status using the persisted received-file count."""
     received = len(collecting.get("items", []))
@@ -5178,9 +5213,21 @@ def _episode_batch_queue_view(collecting, confirming=False):
     waiting = max(0, expected - received)
     counted = min(received, expected)
 
+    target_numbers = collecting.get("target_numbers")
+    if not target_numbers:
+        parent_row = db.execute(
+            "SELECT planned_episode_count FROM products WHERE id=? AND category='series'",
+            (int(collecting.get("parent_id") or 0),)
+        ).fetchone()
+        target_numbers = _episode_missing_slots(
+            int(collecting.get("parent_id") or 0),
+            parent_row["planned_episode_count"] if parent_row else None
+        )
+    remaining_numbers = list(target_numbers)[received:]
+    slot_line = "، ".join(f"{int(number):02d}" for number in remaining_numbers) or "ندارد"
     lines = [
-        f"تعداد کل فایل‌ها: {expected}",
-        f"دریافتی: {received}",
+        f"همه قسمت‌های خالی در صف: {slot_line}",
+        f"دریافت‌شده: {received}",
         f"باقی‌مانده: {waiting}",
     ]
 
@@ -5637,29 +5684,40 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                                    reply_markup=persistent_back_only_keyboard())
         return
 
-    if action.startswith("episode_batch_count_"):
+    if action.startswith("episode_batch_start_all_"):
         if not is_admin(uid):
             return
         try:
-            expected = int(action.rsplit("_", 1)[1])
+            parent_id = int(action.rsplit("_", 1)[1])
         except (TypeError, ValueError):
             return
-        if not 1 <= expected <= 100:
-            return
-        parent_id = context.user_data.get("pending_parent_series")
-        parent = db.execute("SELECT id,name FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL", (parent_id,)).fetchone()
+        parent = db.execute(
+            "SELECT id,name,planned_episode_count FROM products "
+            "WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
+            (parent_id,)
+        ).fetchone()
         if not parent:
             await q.message.reply_text("سریال انتخاب‌شده در دسترس نیست؛ دوباره انتخاب کنید.")
             return
-        cur = db.execute("INSERT INTO episode_batch_sessions(parent_id,expected_count,status,created_at,updated_at) VALUES(?,?,'collecting',?,?)", (int(parent_id), expected, stamp(), stamp()))
+        missing_slots = _episode_missing_slots(parent_id, parent["planned_episode_count"])
+        if not missing_slots:
+            await q.message.reply_text("قسمت خالی برای دریافت وجود ندارد.")
+            return
+        cur = db.execute(
+            "INSERT INTO episode_batch_sessions(parent_id,expected_count,status,created_at,updated_at) "
+            "VALUES(?,?,'collecting',?,?)",
+            (parent_id, len(missing_slots), stamp(), stamp())
+        )
         db.commit()
-        context.user_data["episode_batch_collect"] = {"session_id": int(cur.lastrowid), "parent_id": int(parent_id), "parent_name": parent["name"], "items": [], "expected_count": expected}
+        collecting = {
+            "session_id": int(cur.lastrowid), "parent_id": parent_id,
+            "parent_name": parent["name"], "items": [],
+            "expected_count": len(missing_slots), "target_numbers": missing_slots
+        }
+        context.user_data["episode_batch_collect"] = collecting
         context.user_data["admin_state"] = "episode_batch_collect"
-        collecting = context.user_data["episode_batch_collect"]
         status_text, status_markup = _episode_batch_queue_view(collecting)
-        status_message = await q.message.reply_text(
-            status_text,
-            reply_markup=status_markup)
+        status_message = await q.message.reply_text(status_text, reply_markup=status_markup)
         collecting["status_message_id"] = status_message.message_id
         collecting["status_chat_id"] = status_message.chat_id
         _save_episode_batch_status_reference(collecting)
@@ -5675,6 +5733,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         saved = db.execute("SELECT file_id,file_type,source_chat_id,source_message_id,file_unique_id,file_name FROM episode_batch_items WHERE session_id=? ORDER BY source_message_id", (session_id,)).fetchall()
         collecting = {"session_id": session_id, "parent_id": int(session["parent_id"]), "parent_name": session["parent_name"], "expected_count": int(session["expected_count"]),
+                      "target_numbers": _episode_missing_slots(int(session["parent_id"])),
                       "items": [{"file_id": r["file_id"], "file_type": r["file_type"],
                                  "file_unique_id": r["file_unique_id"], "file_name": r["file_name"],
                                  "episode_number": _episode_filename_number(r["file_name"]),
@@ -8280,6 +8339,14 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data.pop("episode_batch_state", None)
         context.user_data.pop("episode_batch_collect", None)
         context.user_data["pending_parent_series"] = series_id
+        parent = db.execute(
+            "SELECT id,name,planned_episode_count FROM products "
+            "WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
+            (series_id,)
+        ).fetchone()
+        if not parent:
+            await q.message.reply_text("سریال انتخاب‌شده در دسترس نیست؛ دوباره انتخاب کنید.")
+            return
         unfinished = db.execute(
             "SELECT id,expected_count,(SELECT COUNT(*) FROM episode_batch_items i WHERE i.session_id=s.id) AS received "
             "FROM episode_batch_sessions s WHERE parent_id=? AND status='collecting' ORDER BY id DESC",
@@ -8291,12 +8358,28 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 f"▶️ ادامه صف #{pending_session['id']} ({pending_session['received']} از {pending_session['expected_count']})",
                 callback_data=f"episode_batch_resume_{pending_session['id']}"
             )])
+        missing_slots = _episode_missing_slots(series_id, parent["planned_episode_count"])
+        if missing_slots:
+            buttons.insert(0, [InlineKeyboardButton(
+                f"📥 همه قسمت‌های خالی ({len(missing_slots)})",
+                callback_data=f"episode_batch_start_all_{series_id}"
+            )])
+            slot_text = "، ".join(f"{number:02d}" for number in missing_slots)
+            prompt_text = (
+                f"سریال انتخاب شد: «{parent['name']}».\n\n"
+                f"قسمت‌های خالی: {slot_text}\n\n"
+                "با انتخاب «همه قسمت‌های خالی»، ارسال فایل‌ها آغاز می‌شود. "
+                "هر فایل به‌ترتیب روی شماره خالی بعدی قرار می‌گیرد؛ هر تعداد فایل خواستید بفرستید."
+            )
+        else:
+            prompt_text = (
+                f"سریال انتخاب شد: «{parent['name']}».\n\n"
+                "قسمت خالیِ مشخصی برای این سریال پیدا نشد. تعداد کل قسمت‌های سریال را در تنظیمات آرشیو بررسی کنید."
+            )
         buttons.append([InlineKeyboardButton("🔙 بازگشت", callback_data="back")])
-        context.user_data["admin_state"] = "episode_batch_count_input"
+        context.user_data["admin_state"] = None
         await q.message.reply_text(
-            f"سریال انتخاب شد: «{db.execute('SELECT name FROM products WHERE id=?', (series_id,)).fetchone()['name']}».\n\n"
-            "چند قسمت می‌خواهید به‌صورت گروهی اضافه کنید؟ فقط عددی بین ۱ تا ۱۰۰ بفرستید.\n"
-            "پس از دریافت عدد، ربات مرحله ارسال فایل‌ها را باز می‌کند.",
+            prompt_text,
             reply_markup=TelegramInlineKeyboardMarkup(buttons),
         )
         return

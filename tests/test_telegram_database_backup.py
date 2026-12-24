@@ -550,10 +550,12 @@ class TelegramManualBackupCallbackTests(unittest.IsolatedAsyncioTestCase):
         )
         context = SimpleNamespace(user_data={}, bot=object())
         backup = AsyncMock(return_value=backup_result, side_effect=backup_side_effect)
-        with patch.object(main, "is_admin", return_value=True), \\
-             patch.object(main, "admin_can_callback", return_value=True), \\
-             patch.object(main, "log_admin"), \\
-             patch.object(main, "_create_telegram_database_backup", backup):
+        with (
+            patch.object(main, "is_admin", return_value=True),
+            patch.object(main, "admin_can_callback", return_value=True),
+            patch.object(main, "log_admin"),
+            patch.object(main, "_create_telegram_database_backup", backup),
+        ):
             await main.callbacks(update, context)
         return query, backup
 

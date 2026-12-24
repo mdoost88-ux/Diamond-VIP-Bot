@@ -5201,7 +5201,7 @@ def _episode_missing_slots(parent_id, planned_count=None):
             "AND episode_number BETWEEN 1 AND ?",
             (int(parent_id), total)
         ).fetchall()
-        if row["episode_number"] is not None
+        if row[0] is not None
     }
     return [number for number in range(1, total + 1) if number not in filled]
 
@@ -5214,22 +5214,25 @@ def _episode_batch_queue_view(collecting, confirming=False):
     counted = min(received, expected)
 
     target_numbers = collecting.get("target_numbers")
-    if not target_numbers:
+    if target_numbers is None and collecting.get("parent_id"):
         parent_row = db.execute(
             "SELECT planned_episode_count FROM products WHERE id=? AND category='series'",
             (int(collecting.get("parent_id") or 0),)
         ).fetchone()
         target_numbers = _episode_missing_slots(
             int(collecting.get("parent_id") or 0),
-            parent_row["planned_episode_count"] if parent_row else None
+            parent_row[0] if parent_row else None
         )
-    remaining_numbers = list(target_numbers)[received:]
-    slot_line = "، ".join(f"{int(number):02d}" for number in remaining_numbers) or "ندارد"
-    lines = [
-        f"همه قسمت‌های خالی در صف: {slot_line}",
-        f"دریافت‌شده: {received}",
+    remaining_numbers = list(target_numbers or [])[received:]
+    slot_line = "، ".join(f"{int(number):02d}" for number in remaining_numbers) or "همه قسمت‌ها دریافت شده"
+    lines = []
+    if target_numbers:
+        lines.append(f"همه قسمت‌های خالی در صف: {slot_line}")
+    lines.extend([
+        f"تعداد کل فایل‌ها: {expected}",
+        f"دریافتی: {received}",
         f"باقی‌مانده: {waiting}",
-    ]
+    ])
 
     session_id = collecting.get("session_id")
     refresh_action = (f"episode_batch_queue_status_{int(session_id)}"

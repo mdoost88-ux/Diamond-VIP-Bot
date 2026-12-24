@@ -319,9 +319,9 @@ assert state["revision"] == before
 '''
         self.run_isolated(script)
 
-    def test_verified_automatic_backup_rotates_only_after_new_pin_is_confirmed(self):
+    def test_verified_automatic_backup_edits_the_existing_pinned_message(self):
         script = r'''
-import asyncio
+import asyncio, os
 from types import SimpleNamespace
 import main
 
@@ -329,31 +329,36 @@ main.DB_BACKUP_CHANNEL_ID = -1001234567890
 
 class FakeBot:
     def __init__(self):
-        self.old = SimpleNamespace(
+        self.pinned = SimpleNamespace(
             message_id=41,
             caption=f"{main.DB_BACKUP_MARKER} sha256={'a' * 64} bytes=123",
-            document=SimpleNamespace(file_size=123),
+            document=SimpleNamespace(file_name="diamond-db-old.sqlite3", file_size=123),
         )
-        self.pinned = self.old
-        self.uploaded = None
+        self.sent = 0
+        self.pins = 0
         self.deleted = []
-        self.payload = None
 
     async def get_chat(self, chat_id):
         assert chat_id == main.DB_BACKUP_CHANNEL_ID
         return SimpleNamespace(pinned_message=self.pinned)
 
-    async def send_document(self, **kwargs):
-        self.payload = kwargs["document"].read()
-        self.uploaded = SimpleNamespace(
-            message_id=42,
-            caption=kwargs["caption"],
-            document=SimpleNamespace(file_size=len(self.payload)),
+    async def edit_message_media(self, **kwargs):
+        assert kwargs["message_id"] == 41
+        media = kwargs["media"]
+        self.pinned = SimpleNamespace(
+            message_id=41,
+            caption=media.caption,
+            document=SimpleNamespace(file_size=os.path.getsize(main.DB_PATH)),
         )
-        return self.uploaded
+        return self.pinned
+
+    async def send_document(self, **kwargs):
+        self.sent += 1
+        raise AssertionError("routine backup must edit the existing message")
 
     async def pin_chat_message(self, **kwargs):
-        self.pinned = self.uploaded
+        self.pins += 1
+        raise AssertionError("routine backup must not pin again")
 
     async def delete_message(self, **kwargs):
         self.deleted.append(kwargs["message_id"])
@@ -363,18 +368,18 @@ async def run():
     main.db.execute("INSERT INTO settings(key,value) VALUES('backup_rotation_test','yes')")
     main.db.commit()
     result = await main._create_telegram_database_backup(bot, reason="test")
-    assert result["message_id"] == 42
-    assert bot.pinned.message_id == 42
-    assert bot.deleted == [41]
-    assert len(bot.payload) == result["bytes"]
-    assert f"sha256={result['sha256']}" in bot.uploaded.caption
+    assert result["message_id"] == 41
+    assert bot.pinned.message_id == 41
+    assert bot.sent == 0 and bot.pins == 0 and bot.deleted == []
+    assert f"sha256={result['sha256']}" in bot.pinned.caption
+    assert f"bytes={result['bytes']}" in bot.pinned.caption
     assert main._DB_CHANGE_TRACKING["backed_up_revision"] >= result["revision"]
 
 asyncio.run(run())
 '''
         self.run_isolated(script)
 
-    def test_failed_pin_verification_preserves_previous_backup(self):
+    def test_failed_edit_preserves_the_existing_pinned_backup(self):
         script = r'''
 import asyncio
 from types import SimpleNamespace
@@ -387,31 +392,25 @@ class FakeBot:
         self.old = SimpleNamespace(
             message_id=51,
             caption=f"{main.DB_BACKUP_MARKER} sha256={'b' * 64} bytes=123",
-            document=SimpleNamespace(file_size=123),
+            document=SimpleNamespace(file_name="diamond-db-old.sqlite3", file_size=123),
         )
         self.pinned = self.old
-        self.uploaded = None
+        self.sent = 0
+        self.pins = 0
         self.deleted = []
-        self.unpinned = []
 
     async def get_chat(self, chat_id):
-        return SimpleNamespace(pinned_message=self.old)
+        return SimpleNamespace(pinned_message=self.pinned)
+
+    async def edit_message_media(self, **kwargs):
+        raise RuntimeError("simulated Telegram edit failure")
 
     async def send_document(self, **kwargs):
-        kwargs["document"].seek(0, 2)
-        size = kwargs["document"].tell()
-        self.uploaded = SimpleNamespace(
-            message_id=52, caption=kwargs["caption"],
-            document=SimpleNamespace(file_size=size),
-        )
-        return self.uploaded
+        self.sent += 1
+        raise AssertionError("must not create a replacement message when edit fails")
 
     async def pin_chat_message(self, **kwargs):
-        if kwargs["message_id"] == 51:
-            self.pinned = self.old
-
-    async def unpin_chat_message(self, **kwargs):
-        self.unpinned.append(kwargs["message_id"])
+        self.pins += 1
 
     async def delete_message(self, **kwargs):
         self.deleted.append(kwargs["message_id"])
@@ -421,13 +420,43 @@ async def run():
     try:
         await main._create_telegram_database_backup(bot, reason="test")
     except RuntimeError as exc:
-        assert "verification failed" in str(exc)
+        assert "simulated Telegram edit failure" in str(exc)
     else:
-        raise AssertionError("an unverified pin must fail")
-    assert bot.unpinned == [52]
-    assert bot.deleted == []
+        raise AssertionError("a failed edit must fail the backup")
     assert bot.pinned.message_id == 51
+    assert bot.sent == 0 and bot.pins == 0 and bot.deleted == []
 
+asyncio.run(run())
+'''
+        self.run_isolated(script)
+
+    def test_non_backup_pinned_message_is_never_overwritten(self):
+        script = r'''
+import asyncio
+from types import SimpleNamespace
+import main
+main.DB_BACKUP_CHANNEL_ID = -1001234567890
+class FakeBot:
+    def __init__(self):
+        self.pinned = SimpleNamespace(
+            message_id=61, caption="Important channel notice",
+            document=SimpleNamespace(file_name="notice.pdf", file_size=10),
+        )
+    async def get_chat(self, chat_id):
+        return SimpleNamespace(pinned_message=self.pinned)
+    async def edit_message_media(self, **kwargs):
+        raise AssertionError("unrelated pinned content must not be edited")
+    async def send_document(self, **kwargs):
+        raise AssertionError("must not create another message over an unrelated pin")
+async def run():
+    bot = FakeBot()
+    try:
+        await main._create_telegram_database_backup(bot, reason="test")
+    except RuntimeError as exc:
+        assert "not a recognized SQLite backup" in str(exc)
+    else:
+        raise AssertionError("unrelated pinned message was accepted")
+    assert bot.pinned.message_id == 61
 asyncio.run(run())
 '''
         self.run_isolated(script)

@@ -16,6 +16,17 @@ CHILD = textwrap.dedent(r'''
     sys.path.insert(0, sys.argv[1])
     import main as m
     def view(c, conf=False):
+        sid = int(c["session_id"])
+        m.db.execute(
+            "INSERT INTO episode_batch_sessions (id,parent_id,expected_count,created_at,updated_at) VALUES (?,?,?,?,?)",
+            (sid, 0, int(c["expected_count"]), "test", "test")
+        )
+        for idx, _item in enumerate(c.get("items", [])):
+            m.db.execute(
+                "INSERT INTO episode_batch_items (session_id,file_id,file_type,source_chat_id,source_message_id) VALUES (?,?,?,?,?)",
+                (sid, f"file-{sid}-{idx}", "document", 1, sid * 1000 + idx + 1)
+            )
+        m.db.commit()
         text, markup = m._episode_batch_queue_view(c, conf)
         rows = getattr(markup, "inline_keyboard", None) or markup.args[0]
         buttons = [(getattr(b, "text", None) or b.args[0], getattr(b, "callback_data", None) or b.kwargs.get("callback_data"))
@@ -24,13 +35,13 @@ CHILD = textwrap.dedent(r'''
     it = lambda n, name: {"file_name": name, "episode_number": n}
     out = {
         "empty": view({"session_id": 5, "parent_name": "سریال الف", "expected_count": 10, "items": []}),
-        "partial": view({"session_id": 5, "parent_name": "سریال الف", "expected_count": 10,
+        "partial": view({"session_id": 6, "parent_name": "سریال الف", "expected_count": 10,
                          "items": [it(1, "Episode_01.mp4"), it(2, "Episode_02.mp4"), it(2, "copy.mp4"), it(0, "video.mp4")]}),
-        "full": view({"session_id": 5, "parent_name": "x", "expected_count": 2,
+        "full": view({"session_id": 7, "parent_name": "x", "expected_count": 2,
                       "items": [it(1, "a.mp4"), it(2, "b.mp4"), it(3, "c.mp4")]}),
-        "many": view({"session_id": 5, "parent_name": "x", "expected_count": 30,
+        "many": view({"session_id": 8, "parent_name": "x", "expected_count": 30,
                       "items": [it(i, f"Episode_{i:02d}.mp4") for i in range(1, 21)]}),
-        "confirm": view({"session_id": 5, "parent_name": "x", "expected_count": 3, "items": [it(1, "a.mp4")]}, True),
+        "confirm": view({"session_id": 9, "parent_name": "x", "expected_count": 3, "items": [it(1, "a.mp4")]}, True),
     }
     print("JSON:" + json.dumps(out, ensure_ascii=False))
 ''')
@@ -57,7 +68,7 @@ class EpisodeQueueViewTests(unittest.TestCase):
             "باقی‌مانده: 10",
         ])
 
-    def test_partial_queue_lists_files_with_episode_numbers_and_duplicate_warning(self):
+    def test_partial_queue_reports_persisted_received_file_count(self):
         text, _ = self.out["partial"]
         self.assertEqual(text.splitlines(), [
             "تعداد کل فایل‌ها: 10",
@@ -88,17 +99,17 @@ class EpisodeQueueViewTests(unittest.TestCase):
         callbacks = {cb for _, cb in buttons}
         self.assertTrue({
             "episode_batch_finish_received",
-            "episode_batch_queue_status_5",
+            "episode_batch_queue_status_6",
             "episode_batch_cancel_waiting",
             "episode_batch_cancel_all_confirm",
-        }.issubset(callbacks))
+        }.issubset(callbacks), f"missing callbacks: {sorted({"episode_batch_finish_received", "episode_batch_queue_status_6", "episode_batch_cancel_waiting", "episode_batch_cancel_all_confirm"} - callbacks)}; actual: {sorted(callbacks)}")
         self.assertTrue({"home", "back"}.issubset(callbacks))
 
         _, confirm = self.out["confirm"]
         confirm_callbacks = {cb for _, cb in confirm}
         self.assertTrue({
             "episode_batch_cancel_waiting_yes",
-            "episode_batch_queue_status_5",
+            "episode_batch_queue_status_9",
         }.issubset(confirm_callbacks))
         self.assertTrue({"home", "back"}.issubset(confirm_callbacks))
 

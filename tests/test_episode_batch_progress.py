@@ -759,6 +759,81 @@ class RefreshCallbackAcknowledgementTests(unittest.TestCase):
         ))
 
 
+
+class PendingSingleEpisodeDeleteTests(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript("""
+            CREATE TABLE products (
+                id INTEGER PRIMARY KEY, parent_id INTEGER, category TEXT,
+                deleted_at TEXT, active INTEGER, episode_number INTEGER,
+                source_chat_id INTEGER, source_message_id INTEGER
+            );
+        """)
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        function = next(node for node in tree.body
+                        if isinstance(node, ast.FunctionDef)
+                        and node.name == "_delete_pending_single_episode")
+        namespace = {"db": self.db}
+        exec(compile(ast.fix_missing_locations(ast.Module(
+            body=[function], type_ignores=[])), str(SOURCE), "exec"), namespace)
+        self.delete_pending = namespace["_delete_pending_single_episode"]
+
+    def tearDown(self):
+        self.db.close()
+
+    def _add_row(self, product_id, parent_id=7, category="episode",
+                 deleted_at=None, active=0, episode_number=-1,
+                 source_chat_id=100, source_message_id=500):
+        self.db.execute(
+            "INSERT INTO products VALUES (?,?,?,?,?,?,?,?)",
+            (product_id, parent_id, category, deleted_at, active,
+             episode_number, source_chat_id, source_message_id),
+        )
+        self.db.commit()
+
+    def test_deletes_only_new_inactive_unnumbered_pending_file(self):
+        self._add_row(1)
+        result = self.delete_pending({
+            "can_delete": True, "pending_product_id": 1, "parent_id": 7
+        })
+        self.assertEqual(result, {
+            "product_id": 1, "source_chat_id": 100, "source_message_id": 500
+        })
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM products").fetchone()[0], 0)
+
+    def test_refuses_to_delete_active_or_numbered_archive_episode(self):
+        for product_id, active, number in ((1, 1, -1), (2, 0, 8), (3, 1, 8)):
+            self._add_row(product_id, active=active, episode_number=number)
+            self.assertIsNone(self.delete_pending({
+                "can_delete": True, "pending_product_id": product_id, "parent_id": 7
+            }))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM products").fetchone()[0], 3)
+
+    def test_refuses_to_delete_preexisting_duplicate_or_other_parent(self):
+        self._add_row(1)
+        self.assertIsNone(self.delete_pending({
+            "can_delete": False, "pending_product_id": 1, "parent_id": 7
+        }))
+        self.assertIsNone(self.delete_pending({
+            "can_delete": True, "pending_product_id": 1, "parent_id": 8
+        }))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM products").fetchone()[0], 1)
+
+    def test_non_episode_records_cannot_be_deleted_by_pending_file_action(self):
+        self._add_row(1, category="series")
+        self.assertIsNone(self.delete_pending({
+            "can_delete": True, "pending_product_id": 1, "parent_id": 7
+        }))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM products").fetchone()[0], 1)
+
+    def test_archive_duplicate_menu_is_not_rendered(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertNotIn("🧹 بررسی قسمت‌های تکراری", source)
+        self.assertIn("episode_single_delete_confirm", source)
+
+
 if __name__ == "__main__":
     unittest.main()
 

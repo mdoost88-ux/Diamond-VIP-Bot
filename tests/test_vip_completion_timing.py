@@ -1,4 +1,4 @@
-"""Regression tests for VIP auto-delivery eligibility at subscription/completion boundaries."""
+"""Regression tests for VIP auto-entitlement and post-expiry series grace."""
 import ast
 import sqlite3
 import unittest
@@ -6,9 +6,11 @@ from datetime import datetime
 from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parents[1] / "main.py"
+PERIOD_START = "2026-12-08T10:00:00+00:00"
+TEST_NOW = "2026-12-08T12:00:00+00:00"
 
 
-def load_helper(db, status):
+def load_helper(db):
     tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
     node = next(
         item for item in tree.body
@@ -16,49 +18,89 @@ def load_helper(db, status):
     )
     namespace = {
         "db": db,
-        "now": lambda: datetime.fromisoformat("2026-12-08T12:00:00+00:00"),
+        "now": lambda: datetime.fromisoformat(TEST_NOW),
+        "stamp": lambda value: value.isoformat(),
         "current_vip_period": lambda user_id, at_time=None: {
-            "start_date": "2026-12-08T10:00:00+00:00"
+            "start_date": PERIOD_START
         },
-        "parse_date": datetime.fromisoformat,
-        "get_series_status": lambda series_id: status,
+        "subscription_is_valid": lambda user_id, at_time=None: True,
     }
     exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), namespace)
     return namespace["vip_series_auto_eligible"]
 
 
-class VipCompletionTimingTests(unittest.TestCase):
+class VipNewSeriesEntitlementTests(unittest.TestCase):
     def setUp(self):
         self.db = sqlite3.connect(":memory:")
         self.db.row_factory = sqlite3.Row
         self.db.execute(
-            "CREATE TABLE series_completion(series_id INTEGER PRIMARY KEY, completed_at TEXT)"
+            "CREATE TABLE products (id INTEGER PRIMARY KEY, category TEXT, active INTEGER, "
+            "deleted_at TEXT, published_at TEXT)"
         )
 
     def tearDown(self):
         self.db.close()
 
-    def eligible(self, completed_at):
-        self.db.execute("DELETE FROM series_completion")
+    def publish(self, published_at):
+        self.db.execute("DELETE FROM products")
         self.db.execute(
-            "INSERT INTO series_completion(series_id,completed_at) VALUES(7,?)",
-            (completed_at,),
+            "INSERT INTO products(id,category,active,deleted_at,published_at) "
+            "VALUES(7,'series',1,NULL,?)",
+            (published_at,),
         )
         self.db.commit()
-        return load_helper(self.db, "completed")(42, 7)
+        return load_helper(self.db)(42, 7)
 
-    def test_completed_before_subscription_start_is_not_auto_delivered(self):
-        self.assertFalse(self.eligible("2026-12-08T09:59:59+00:00"))
+    def test_series_published_before_subscription_start_is_not_auto_entitled(self):
+        self.assertFalse(self.publish("2026-12-08T09:59:59+00:00"))
 
-    def test_completion_at_exact_subscription_start_is_not_auto_delivered(self):
-        self.assertFalse(self.eligible("2026-12-08T10:00:00+00:00"))
+    def test_series_published_at_subscription_start_is_auto_entitled(self):
+        self.assertTrue(self.publish(PERIOD_START))
 
-    def test_completion_after_subscription_start_still_requires_explicit_quota_selection(self):
-        self.assertFalse(self.eligible("2026-12-08T10:00:01+00:00"))
+    def test_series_published_during_subscription_is_auto_entitled(self):
+        self.assertTrue(self.publish("2026-12-08T10:00:01+00:00"))
 
-    def test_ongoing_series_still_requires_explicit_quota_selection(self):
-        helper = load_helper(self.db, "ongoing")
-        self.assertFalse(helper(42, 7))
+    def test_series_published_after_evaluation_time_is_not_auto_entitled(self):
+        self.assertFalse(self.publish("2026-12-08T12:00:01+00:00"))
+
+    def test_new_episode_does_not_auto_entitle_an_older_series(self):
+        self.assertFalse(self.publish("2026-12-08T09:00:00+00:00"))
+
+    def test_inactive_or_deleted_series_is_not_auto_entitled(self):
+        self.db.execute(
+            "INSERT INTO products(id,category,active,deleted_at,published_at) "
+            "VALUES(8,'series',0,NULL,?)",
+            ("2026-12-08T11:00:00+00:00",),
+        )
+        self.db.commit()
+        self.assertFalse(load_helper(self.db)(42, 8))
+        self.db.execute("UPDATE products SET active=1,deleted_at='2026-12-08T11:30:00+00:00' WHERE id=8")
+        self.db.commit()
+        self.assertFalse(load_helper(self.db)(42, 8)
+
+
+class VipSeriesGraceTests(unittest.TestCase):
+    def test_period_progress_preserves_auto_earned_series_without_manual_selection(self):
+        db = sqlite3.connect(":memory:")
+        try:
+            db.execute(
+                "CREATE TABLE vip_series_period_progress "
+                "(user_id INTEGER, series_id INTEGER, period_id INTEGER)"
+            )
+            db.execute(
+                "INSERT INTO vip_series_period_progress VALUES(42,7,3)"
+            )
+            tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+            node = next(
+                item for item in tree.body
+                if isinstance(item, ast.FunctionDef) and item.name == "has_vip_series_grace"
+            )
+            namespace = {"db": db}
+            exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), namespace)
+            self.assertTrue(namespace["has_vip_series_grace"](42, 7))
+            self.assertFalse(namespace["has_vip_series_grace"](42, 8))
+        finally:
+            db.close()
 
 
 

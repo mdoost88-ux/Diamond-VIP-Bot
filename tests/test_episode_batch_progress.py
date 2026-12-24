@@ -551,6 +551,7 @@ class AdminMediaUploadIntegrationTests(unittest.TestCase):
         self.assertEqual(len(self.bot.edits), 1)
         self.assertEqual(self.bot.edits[-1]["message_id"], 200)
         self.assertEqual(self.bot.edits[-1]["text"].splitlines(), [
+            "همه قسمت‌های خالی در صف: 02، 03",
             "تعداد کل فایل‌ها: 3",
             "دریافتی: 1",
             "باقی‌مانده: 2",
@@ -569,6 +570,7 @@ class AdminMediaUploadIntegrationTests(unittest.TestCase):
             [200, 200],
         )
         self.assertEqual(self.bot.edits[-1]["text"].splitlines(), [
+            "همه قسمت‌های خالی در صف: 03",
             "تعداد کل فایل‌ها: 3",
             "دریافتی: 2",
             "باقی‌مانده: 1",
@@ -608,6 +610,7 @@ class AdminMediaUploadIntegrationTests(unittest.TestCase):
             [200, 200, 200],
         )
         self.assertEqual(self.bot.edits[-1]["text"].splitlines(), [
+            "همه قسمت‌های خالی در صف: همه قسمت‌ها دریافت شده",
             "تعداد کل فایل‌ها: 3",
             "دریافتی: 3",
             "باقی‌مانده: 0",
@@ -975,6 +978,7 @@ class AutomaticEpisodeBatchRefreshTests(unittest.TestCase):
         self.assertEqual(bot.edits[0]["chat_id"], 100)
         self.assertEqual(bot.edits[0]["message_id"], 200)
         self.assertEqual(bot.edits[0]["text"].splitlines(), [
+            "همه قسمت‌های خالی در صف: 02، 03",
             "تعداد کل فایل‌ها: 3", "دریافتی: 1", "باقی‌مانده: 2"
         ])
         self.assertEqual(

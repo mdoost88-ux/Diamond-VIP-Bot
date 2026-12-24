@@ -5184,7 +5184,7 @@ def _episode_missing_slots(parent_id, planned_count=None):
     ).fetchone()
     if not parent:
         return []
-    total = int(planned_count if planned_count is not None else parent["planned_episode_count"] or 0)
+    total = int(planned_count if planned_count is not None else parent[0] or 0)
     if total <= 0:
         total = int(db.execute(
             "SELECT COALESCE(MAX(episode_number),0) FROM products "
@@ -5194,7 +5194,7 @@ def _episode_missing_slots(parent_id, planned_count=None):
     if total <= 0:
         return []
     filled = {
-        int(row["episode_number"])
+        int(row[0])
         for row in db.execute(
             "SELECT episode_number FROM products WHERE parent_id=? AND category='episode' "
             "AND deleted_at IS NULL AND active=1 AND file_id IS NOT NULL "

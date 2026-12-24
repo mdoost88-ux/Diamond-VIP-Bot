@@ -82,13 +82,31 @@ class IndependentUploadIsolationTests(unittest.TestCase):
         )
         self.assertLess(independent_line, legacy_recovery_line)
 
+    def test_series_selection_asks_only_for_file_count(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        series_flow = source.split('if action.startswith("ind_up_series_"):', 1)[1].split(
+            'if action.startswith("ind_up_assign_"):', 1
+        )[0]
+        self.assertIn('context.user_data["admin_state"] = "ind_upload_count"', series_flow)
+        self.assertIn("چند فایل می‌خواهید آپلود کنید؟", series_flow)
+        self.assertNotIn("ind_up_toggle_", source)
+        self.assertNotIn("ind_up_all_", source)
+
+    def test_count_is_limited_by_currently_empty_episode_slots(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        count_flow = source.split('if state == "ind_upload_count":', 1)[1].split(
+            'if state == "admin_role_user_id":', 1
+        )[0]
+        self.assertIn("_episode_missing_slots(int(parent_id), parent", count_flow)
+        self.assertIn("int(raw_count) <= len(selected)", count_flow)
+
     def test_legacy_upload_routes_remain_present(self):
         source = SOURCE.read_text(encoding="utf-8")
         for marker in (
-            '"episode_batch_collect"',
-            '"product_file"',
-            '"episode_batch_start_all_"',
-            '"episode_batch_resume_"',
+            "episode_batch_collect",
+            "product_file",
+            "episode_batch_start_all_",
+            "episode_batch_resume_",
         ):
             self.assertIn(marker, source)
 

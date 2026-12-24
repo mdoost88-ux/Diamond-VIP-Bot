@@ -76,7 +76,7 @@ class VipNewSeriesEntitlementTests(unittest.TestCase):
         self.assertFalse(load_helper(self.db)(42, 8))
         self.db.execute("UPDATE products SET active=1,deleted_at='2026-12-08T11:30:00+00:00' WHERE id=8")
         self.db.commit()
-        self.assertFalse(load_helper(self.db)(42, 8)
+        self.assertFalse(load_helper(self.db)(42, 8))
 
 
 class VipSeriesGraceTests(unittest.TestCase):

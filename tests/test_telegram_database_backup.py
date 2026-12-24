@@ -87,6 +87,7 @@ with tempfile.TemporaryDirectory() as d:
             target = Path(tmp) / "restored.sqlite3"
             script = rf'''
 import shutil, main, sqlite3
+from pathlib import Path
 source = {str(source)!r}
 target = {str(target)!r}
 caption = "DIAMOND_DB_BACKUP:v1 sha256={digest} bytes={len(payload)}"
@@ -119,6 +120,7 @@ c.close()
             target = Path(tmp) / "restored.sqlite3"
             script = rf'''
 import shutil, main, sqlite3
+from pathlib import Path
 source = {str(source)!r}
 target = {str(target)!r}
 def api(method, data):

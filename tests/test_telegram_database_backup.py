@@ -312,14 +312,14 @@ assert state["revision"] == before + 1
 before = state["revision"]
 main.db.execute("SELECT value FROM settings WHERE key='backup_tracking_test'").fetchall()
 main.db.commit()
-assert state["revision"] == before, "read-only commits must not schedule backups"
+assert state["revision"] == before
 main.db.execute("UPDATE settings SET value='rolled-back' WHERE key='backup_tracking_test'")
 main.db.rollback()
 assert state["revision"] == before
 '''
         self.run_isolated(script)
 
-    def test_verified_automatic_backup_rotates_only_after_new_pin_is_confirmed(self):
+    def test_existing_backup_is_replaced_on_the_same_pinned_message(self):
         script = r'''
 import asyncio
 from types import SimpleNamespace
@@ -332,49 +332,57 @@ class FakeBot:
         self.old = SimpleNamespace(
             message_id=41,
             caption=f"{main.DB_BACKUP_MARKER} sha256={'a' * 64} bytes=123",
-            document=SimpleNamespace(file_size=123),
+            document=SimpleNamespace(file_size=123, file_name="previous.sqlite3"),
         )
         self.pinned = self.old
-        self.uploaded = None
+        self.edited = None
+        self.sent = 0
+        self.pinned_calls = 0
         self.deleted = []
-        self.payload = None
 
     async def get_chat(self, chat_id):
-        assert chat_id == main.DB_BACKUP_CHANNEL_ID
         return SimpleNamespace(pinned_message=self.pinned)
 
-    async def send_document(self, **kwargs):
-        self.payload = kwargs["document"].read()
-        self.uploaded = SimpleNamespace(
-            message_id=42,
-            caption=kwargs["caption"],
-            document=SimpleNamespace(file_size=len(self.payload)),
+    async def edit_message_media(self, **kwargs):
+        assert kwargs["message_id"] == 41
+        media = kwargs["media"]
+        assert main.DB_BACKUP_MARKER in media.caption
+        assert media.media.filename.endswith(".sqlite3")
+        size = len(media.media.input_file_content)
+        self.edited = SimpleNamespace(
+            message_id=41, caption=media.caption,
+            document=SimpleNamespace(file_size=size, file_name=media.media.filename),
         )
-        return self.uploaded
+        self.pinned = self.edited
+        return self.edited
+
+    async def send_document(self, **kwargs):
+        self.sent += 1
+        raise AssertionError("routine backups must edit the existing message")
 
     async def pin_chat_message(self, **kwargs):
-        self.pinned = self.uploaded
+        self.pinned_calls += 1
+        raise AssertionError("routine backups must not pin again")
 
     async def delete_message(self, **kwargs):
         self.deleted.append(kwargs["message_id"])
 
 async def run():
     bot = FakeBot()
-    main.db.execute("INSERT INTO settings(key,value) VALUES('backup_rotation_test','yes')")
+    main.db.execute("INSERT INTO settings(key,value) VALUES('backup_edit_test','yes')")
     main.db.commit()
     result = await main._create_telegram_database_backup(bot, reason="test")
-    assert result["message_id"] == 42
-    assert bot.pinned.message_id == 42
-    assert bot.deleted == [41]
-    assert len(bot.payload) == result["bytes"]
-    assert f"sha256={result['sha256']}" in bot.uploaded.caption
-    assert main._DB_CHANGE_TRACKING["backed_up_revision"] >= result["revision"]
+    assert result["message_id"] == 41
+    assert bot.pinned.message_id == 41
+    assert bot.edited.document.file_size == result["bytes"]
+    assert f"sha256={result['sha256']}" in bot.edited.caption
+    assert bot.sent == 0 and bot.pinned_calls == 0 and bot.deleted == []
 
 asyncio.run(run())
 '''
         self.run_isolated(script)
 
-    def test_failed_pin_verification_preserves_previous_backup(self):
+    def test_non_backup_pinned_message_is_never_overwritten(self):
         script = r'''
 import asyncio
 from types import SimpleNamespace
@@ -384,49 +392,96 @@ main.DB_BACKUP_CHANNEL_ID = -1001234567890
 
 class FakeBot:
     def __init__(self):
-        self.old = SimpleNamespace(
-            message_id=51,
-            caption=f"{main.DB_BACKUP_MARKER} sha256={'b' * 64} bytes=123",
-            document=SimpleNamespace(file_size=123),
+        self.pinned = SimpleNamespace(
+            message_id=61, caption="An unrelated channel post",
+            document=None,
         )
-        self.pinned = self.old
-        self.uploaded = None
-        self.deleted = []
-        self.unpinned = []
+        self.edits = 0
+        self.sent = 0
 
-    async def get_chat(self, chat_id):
-        return SimpleNamespace(pinned_message=self.old)
+    async def get_chat(self, **kwargs):
+        return SimpleNamespace(pinned_message=self.pinned)
+
+    async def edit_message_media(self, **kwargs):
+        self.edits += 1
 
     async def send_document(self, **kwargs):
-        kwargs["document"].seek(0, 2)
-        size = kwargs["document"].tell()
-        self.uploaded = SimpleNamespace(
-            message_id=52, caption=kwargs["caption"],
-            document=SimpleNamespace(file_size=size),
-        )
-        return self.uploaded
-
-    async def pin_chat_message(self, **kwargs):
-        if kwargs["message_id"] == 51:
-            self.pinned = self.old
-
-    async def unpin_chat_message(self, **kwargs):
-        self.unpinned.append(kwargs["message_id"])
-
-    async def delete_message(self, **kwargs):
-        self.deleted.append(kwargs["message_id"])
+        self.sent += 1
 
 async def run():
     bot = FakeBot()
     try:
         await main._create_telegram_database_backup(bot, reason="test")
     except RuntimeError as exc:
-        assert "verification failed" in str(exc)
+        assert "not a recognized database backup" in str(exc)
     else:
-        raise AssertionError("an unverified pin must fail")
-    assert bot.unpinned == [52]
-    assert bot.deleted == []
-    assert bot.pinned.message_id == 51
+        raise AssertionError("an unrelated pinned message must not be overwritten")
+    assert bot.edits == 0 and bot.sent == 0
+
+asyncio.run(run())
+'''
+        self.run_isolated(script)
+
+    def test_first_backup_is_sent_and_pinned_once_when_channel_has_no_pin(self):
+        script = r'''
+import asyncio
+from types import SimpleNamespace
+import main
+
+main.DB_BACKUP_CHANNEL_ID = -1001234567890
+
+class FakeBot:
+    def __init__(self):
+        self.pinned = None
+        self.sent = 0
+        self.pin_calls = 0
+
+    async def get_chat(self, **kwargs):
+        return SimpleNamespace(pinned_message=self.pinned)
+
+    async def send_document(self, **kwargs):
+        self.sent += 1
+        payload = kwargs["document"].read()
+        self.uploaded = SimpleNamespace(
+            message_id=71, caption=kwargs["caption"],
+            document=SimpleNamespace(file_size=len(payload)),
+        )
+        return self.uploaded
+
+    async def pin_chat_message(self, **kwargs):
+        self.pin_calls += 1
+        self.pinned = self.uploaded
+
+async def run():
+    bot = FakeBot()
+    result = await main._create_telegram_database_backup(bot, reason="first")
+    assert result["message_id"] == 71
+    assert bot.pinned.message_id == 71
+    assert bot.sent == 1 and bot.pin_calls == 1
+
+asyncio.run(run())
+'''
+        self.run_isolated(script)
+
+    def test_auto_refresh_failure_does_not_send_admin_message(self):
+        script = r'''
+import asyncio
+from types import SimpleNamespace
+import main
+
+main._DB_CHANGE_TRACKING["revision"] = 2
+main._DB_CHANGE_TRACKING["backed_up_revision"] = 1
+main._DB_CHANGE_TRACKING["last_change_monotonic"] = 0
+
+class FakeBot:
+    def __init__(self): self.messages = 0
+    async def get_chat(self, **kwargs): raise RuntimeError("test backup failure")
+    async def send_message(self, *args, **kwargs): self.messages += 1
+
+async def run():
+    bot = FakeBot()
+    await main.refresh_telegram_database_backup(SimpleNamespace(bot=bot))
+    assert bot.messages == 0
 
 asyncio.run(run())
 '''
@@ -449,7 +504,7 @@ async def run():
     main.db.execute("INSERT INTO settings(key,value) VALUES('backup_pending_test','uncommitted')")
     assert main.db.in_transaction
     await main.refresh_telegram_database_backup(SimpleNamespace(bot=FakeBot()))
-    assert main.db.in_transaction, "the backup worker must not commit another handler's transaction"
+    assert main.db.in_transaction
     assert main._DB_CHANGE_TRACKING["revision"] == before_revision
     main.db.rollback()
 

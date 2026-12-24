@@ -11738,6 +11738,11 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # file, including the final slot, so the tick and remaining count stay exact.
         status_text, status_markup = _episode_batch_queue_view(collecting)
         await _edit_episode_batch_status(context.bot, collecting, msg.chat_id, status_text, status_markup)
+        # Telegram delivers album members as separate updates. Leave a short
+        # render window after each intermediate edit so the next member does
+        # not immediately overwrite it before the admin's client displays it.
+        if getattr(msg, "media_group_id", None):
+            await asyncio.sleep(0.75)
         # Keep the completed count visible until the admin explicitly opens
         # the preview; otherwise the final status can disappear immediately.
         return

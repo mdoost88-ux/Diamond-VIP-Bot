@@ -532,7 +532,7 @@ async def _create_telegram_database_backup(bot, reason="automatic", skip_if_clea
             old_caption = str(getattr(old_pinned, "caption", "") or "") if old_pinned else ""
             old_filename = str(getattr(old_document, "file_name", "") or "") if old_document else ""
             caption = (
-                f"{DB_BACKUP_MARKER} sha256={checksum} bytes={backup_size}\\n"
+                f"{DB_BACKUP_MARKER} sha256={checksum} bytes={backup_size}\n"
                 f"Diamond VIP verified SQLite backup; reason={reason}"
             )
             filename = (

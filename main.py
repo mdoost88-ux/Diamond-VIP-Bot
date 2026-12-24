@@ -5453,6 +5453,59 @@ def _ind_upload_classify_number(filename, selected_numbers, used_numbers, expect
     return number, "accepted", None
 
 
+def _ind_upload_recover_stale_duplicates(session_id):
+    """Promote legacy filename-only duplicate rows when their selected slot is truly free."""
+    session = db.execute(
+        "SELECT parent_id,selected_numbers,expected_count FROM independent_upload_sessions "
+        "WHERE id=? AND status='collecting'",
+        (int(session_id),),
+    ).fetchone()
+    if not session:
+        return
+    selected = set(_ind_upload_parse_numbers(session["selected_numbers"]))
+    accepted_rows = db.execute(
+        "SELECT episode_number FROM independent_upload_items WHERE session_id=? AND status='accepted'",
+        (int(session_id),),
+    ).fetchall()
+    used = {int(row[0]) for row in accepted_rows if row[0] is not None}
+    accepted_count = len(used)
+    pending = db.execute(
+        "SELECT id,file_id,file_unique_id,file_name FROM independent_upload_items "
+        "WHERE session_id=? AND status='duplicate' ORDER BY id",
+        (int(session_id),),
+    ).fetchall()
+    for item in pending:
+        if accepted_count >= int(session["expected_count"]):
+            break
+        number = _episode_filename_number(item["file_name"])
+        if number is None or number not in selected or number in used:
+            continue
+        occupied = db.execute(
+            "SELECT 1 FROM products WHERE parent_id=? AND category='episode' "
+            "AND deleted_at IS NULL AND active=1 AND file_id IS NOT NULL AND episode_number=? LIMIT 1",
+            (int(session["parent_id"]), number),
+        ).fetchone()
+        if occupied:
+            continue
+        same_file = db.execute(
+            "SELECT 1 FROM products WHERE parent_id=? AND category='episode' "
+            "AND deleted_at IS NULL AND active=1 AND file_id IS NOT NULL AND "
+            "((? IS NOT NULL AND file_unique_id=?) OR (? IS NOT NULL AND file_id=?)) LIMIT 1",
+            (int(session["parent_id"]), item["file_unique_id"], item["file_unique_id"],
+             item["file_id"], item["file_id"]),
+        ).fetchone()
+        if same_file:
+            continue
+        db.execute(
+            "UPDATE independent_upload_items SET episode_number=?,status='accepted',note=NULL "
+            "WHERE id=? AND session_id=? AND status='duplicate'",
+            (number, int(item["id"]), int(session_id)),
+        )
+        used.add(number)
+        accepted_count += 1
+    db.commit()
+
+
 def _ind_upload_status_data(session_id):
     session = db.execute(
         "SELECT s.*,p.name AS parent_name FROM independent_upload_sessions s "
@@ -5469,6 +5522,7 @@ def _ind_upload_status_data(session_id):
 
 
 async def _ind_upload_render_status(bot, session_id):
+    _ind_upload_recover_stale_duplicates(session_id)
     data = _ind_upload_status_data(session_id)
     if not data:
         return

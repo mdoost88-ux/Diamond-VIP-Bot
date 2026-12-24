@@ -527,7 +527,7 @@ async def _create_telegram_database_backup(bot, reason="automatic", skip_if_clea
             old_chat = await bot.get_chat(DB_BACKUP_CHANNEL_ID)
             old_pinned = old_chat.pinned_message
             caption = (
-                f"{DB_BACKUP_MARKER} sha256={checksum} bytes={backup_size}\\n"
+                f"{DB_BACKUP_MARKER} sha256={checksum} bytes={backup_size}\n"
                 f"Diamond VIP verified SQLite backup; reason={reason}"
             )
             with open(backup_path, "rb") as backup_file:
@@ -683,7 +683,11 @@ _DB_BACKUP_LOCK = asyncio.Lock()
 
 
 class _TrackedSQLiteConnection(sqlite3.Connection):
-    """Track every successfully committed runtime database mutation."""
+    """Track committed data changes without treating read-only commits as mutations."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._tracked_total_changes = self.total_changes
 
     def _mark_committed_change(self):
         if _DB_CHANGE_TRACKING["enabled"]:
@@ -693,12 +697,22 @@ class _TrackedSQLiteConnection(sqlite3.Connection):
     def commit(self):
         had_transaction = self.in_transaction
         super().commit()
-        if had_transaction:
+        current_changes = self.total_changes
+        if had_transaction and current_changes > self._tracked_total_changes:
             self._mark_committed_change()
+        self._tracked_total_changes = current_changes
+
+    def rollback(self):
+        super().rollback()
+        self._tracked_total_changes = self.total_changes
 
     def executescript(self, sql_script):
+        previous_changes = self.total_changes
         result = super().executescript(sql_script)
-        self._mark_committed_change()
+        current_changes = self.total_changes
+        if current_changes > previous_changes:
+            self._mark_committed_change()
+        self._tracked_total_changes = current_changes
         return result
 
 

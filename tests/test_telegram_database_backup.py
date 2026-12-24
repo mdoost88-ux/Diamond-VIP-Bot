@@ -281,10 +281,6 @@ class TelegramPinRollbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([name for name, _ in bot.calls], ["unpin"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class AutomaticDatabaseBackupTests(unittest.TestCase):
     def run_isolated(self, script):
         with tempfile.TemporaryDirectory() as tmp:
@@ -314,6 +310,9 @@ main.db.execute("INSERT INTO settings(key,value) VALUES('backup_tracking_test','
 main.db.commit()
 assert state["revision"] == before + 1
 before = state["revision"]
+main.db.execute("SELECT value FROM settings WHERE key='backup_tracking_test'").fetchall()
+main.db.commit()
+assert state["revision"] == before, "read-only commits must not schedule backups"
 main.db.execute("UPDATE settings SET value='rolled-back' WHERE key='backup_tracking_test'")
 main.db.rollback()
 assert state["revision"] == before
@@ -455,3 +454,7 @@ async def run():
 asyncio.run(run())
 '''
         self.run_isolated(script)
+
+
+if __name__ == "__main__":
+    unittest.main()

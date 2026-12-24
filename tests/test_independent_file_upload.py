@@ -82,23 +82,32 @@ class IndependentUploadIsolationTests(unittest.TestCase):
         )
         self.assertLess(independent_line, legacy_recovery_line)
 
-    def test_series_selection_asks_only_for_file_count(self):
+    def test_series_selection_shows_empty_slots_and_two_count_modes(self):
         source = SOURCE.read_text(encoding="utf-8")
         series_flow = source.split('if action.startswith("ind_up_series_"):', 1)[1].split(
+            'if action.startswith("ind_up_count_"):', 1
+        )[0]
+        self.assertIn("قسمت‌های خالی", series_flow)
+        self.assertIn('callback_data=f"ind_up_all_{parent_id}"', series_flow)
+        self.assertIn('callback_data=f"ind_up_count_{parent_id}"', series_flow)
+
+    def test_all_mode_uses_current_empty_slot_count_without_manual_prompt(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        all_flow = source.split('if action.startswith("ind_up_all_"):', 1)[1].split(
             'if action.startswith("ind_up_assign_"):', 1
         )[0]
-        self.assertIn('context.user_data["admin_state"] = "ind_upload_count"', series_flow)
-        self.assertIn("چند فایل می‌خواهید آپلود کنید؟", series_flow)
-        self.assertNotIn("ind_up_toggle_", source)
-        self.assertNotIn("ind_up_all_", source)
+        self.assertIn("_ind_upload_create_session(", all_flow)
+        self.assertIn("parent_id, len(missing), missing", all_flow)
+        self.assertNotIn('context.user_data["admin_state"] = "ind_upload_count"', all_flow)
 
-    def test_count_is_limited_by_currently_empty_episode_slots(self):
+    def test_manual_count_mode_uses_entered_count_and_all_empty_slots_as_targets(self):
         source = SOURCE.read_text(encoding="utf-8")
         count_flow = source.split('if state == "ind_upload_count":', 1)[1].split(
             'if state == "admin_role_user_id":', 1
         )[0]
         self.assertIn("_episode_missing_slots(int(parent_id), parent", count_flow)
-        self.assertIn("int(raw_count) <= len(selected)", count_flow)
+        self.assertIn("int(raw_count) <= min(100, len(selected))", count_flow)
+        self.assertIn("parent_id, int(raw_count), selected", count_flow)
 
     def test_legacy_upload_routes_remain_present(self):
         source = SOURCE.read_text(encoding="utf-8")

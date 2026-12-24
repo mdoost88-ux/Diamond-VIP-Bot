@@ -551,7 +551,6 @@ class AdminMediaUploadIntegrationTests(unittest.TestCase):
         self.assertEqual(len(self.bot.edits), 1)
         self.assertEqual(self.bot.edits[-1]["message_id"], 200)
         self.assertEqual(self.bot.edits[-1]["text"].splitlines(), [
-            "همه قسمت‌های خالی در صف: 02، 03",
             "تعداد کل فایل‌ها: 3",
             "دریافتی: 1",
             "باقی‌مانده: 2",
@@ -570,7 +569,6 @@ class AdminMediaUploadIntegrationTests(unittest.TestCase):
             [200, 200],
         )
         self.assertEqual(self.bot.edits[-1]["text"].splitlines(), [
-            "همه قسمت‌های خالی در صف: 03",
             "تعداد کل فایل‌ها: 3",
             "دریافتی: 2",
             "باقی‌مانده: 1",
@@ -610,7 +608,6 @@ class AdminMediaUploadIntegrationTests(unittest.TestCase):
             [200, 200, 200],
         )
         self.assertEqual(self.bot.edits[-1]["text"].splitlines(), [
-            "همه قسمت‌های خالی در صف: همه قسمت‌ها دریافت شده",
             "تعداد کل فایل‌ها: 3",
             "دریافتی: 3",
             "باقی‌مانده: 0",
@@ -978,7 +975,6 @@ class AutomaticEpisodeBatchRefreshTests(unittest.TestCase):
         self.assertEqual(bot.edits[0]["chat_id"], 100)
         self.assertEqual(bot.edits[0]["message_id"], 200)
         self.assertEqual(bot.edits[0]["text"].splitlines(), [
-            "همه قسمت‌های خالی در صف: 02، 03",
             "تعداد کل فایل‌ها: 3", "دریافتی: 1", "باقی‌مانده: 2"
         ])
         self.assertEqual(
@@ -1032,3 +1028,69 @@ class AutomaticEpisodeBatchRefreshTests(unittest.TestCase):
         kwargs = {kw.arg: kw.value for kw in calls[0].keywords}
         self.assertEqual(ast.literal_eval(kwargs["interval"]), 15)
         self.assertEqual(ast.literal_eval(kwargs["first"]), 15)
+
+class EpisodeBatchPreviewSafetyTests(unittest.TestCase):
+    def setUp(self):
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        preview = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "_episode_batch_preview"
+        )
+        namespace = {
+            "InlineKeyboardButton": FakeButton,
+            "TelegramInlineKeyboardMarkup": FakeMarkup,
+        }
+        exec(compile(ast.fix_missing_locations(ast.Module(
+            body=[preview], type_ignores=[]
+        )), str(SOURCE), "exec"), namespace)
+        self.preview = namespace["_episode_batch_preview"]
+
+    def test_pending_only_preview_has_no_confirm_button(self):
+        text, markup = self.preview({
+            "parent_id": 7,
+            "parent_name": "سریال آزمایشی",
+            "combined": [{
+                "kind": "pending_saved",
+                "batch_index": 0,
+                "file_name": "unknown-file.mp4",
+                "invalid_reason": "شماره نامشخص",
+                "pending_product_id": 42,
+                "pending_created": True,
+            }],
+        })
+        callbacks = [button.callback_data for row in markup.inline_keyboard for button in row]
+        self.assertIn("episode_batch_delete_pending_0", callbacks)
+        self.assertNotIn("episode_batch_confirm", callbacks)
+        self.assertNotIn("گروهی", text)
+
+    def test_preexisting_pending_archive_row_has_no_direct_delete_button(self):
+        _text, markup = self.preview({
+            "parent_id": 7,
+            "parent_name": "سریال آزمایشی",
+            "combined": [{
+                "kind": "pending_saved",
+                "batch_index": 1,
+                "file_name": "already-saved.mp4",
+                "invalid_reason": "شماره اشغال است",
+                "pending_product_id": 42,
+                "pending_created": False,
+            }],
+        })
+        callbacks = [button.callback_data for row in markup.inline_keyboard for button in row]
+        self.assertNotIn("episode_batch_delete_pending_1", callbacks)
+        self.assertNotIn("episode_batch_confirm", callbacks)
+
+    def test_confirm_button_is_shown_when_there_are_new_files_to_save(self):
+        _text, markup = self.preview({
+            "parent_id": 7,
+            "parent_name": "سریال آزمایشی",
+            "combined": [{
+                "kind": "new",
+                "batch_index": 0,
+                "episode_name": "12",
+                "new_number": 12,
+            }],
+        })
+        callbacks = [button.callback_data for row in markup.inline_keyboard for button in row]
+        self.assertIn("episode_batch_confirm", callbacks)
+

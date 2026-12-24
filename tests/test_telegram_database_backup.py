@@ -178,7 +178,7 @@ else:
     raise AssertionError("invalid legacy backup was accepted")
 assert open(target, "rb").read() == {original!r}
 '''
-
+            self.run_isolated(script)
 
     def test_valid_existing_database_is_not_replaced_or_downloaded(self):
         script = r'''

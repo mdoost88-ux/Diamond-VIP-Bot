@@ -548,7 +548,7 @@ class TelegramManualBackupCallbackTests(unittest.IsolatedAsyncioTestCase):
             effective_user=SimpleNamespace(id=9286109408),
             callback_query=query,
         )
-        context = SimpleNamespace(user_data={}, bot=object())
+        context = SimpleNamespace(user_data={"nav_keyboard": "page", "bottom_menu": "admin"}, bot=object())
         backup = AsyncMock(return_value=backup_result, side_effect=backup_side_effect)
         with (
             patch.object(main, "is_admin", return_value=True),

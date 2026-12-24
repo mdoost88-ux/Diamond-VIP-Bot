@@ -144,5 +144,49 @@ assert open(target, "rb").read() == {original!r}
             self.run_isolated(script)
 
 
+class TelegramPinRollbackTests(unittest.IsolatedAsyncioTestCase):
+    async def test_unverified_new_pin_is_removed_and_previous_pin_restored(self):
+        import main
+
+        class FakeBot:
+            def __init__(self):
+                self.calls = []
+
+            async def unpin_chat_message(self, **kwargs):
+                self.calls.append(("unpin", kwargs))
+
+            async def pin_chat_message(self, **kwargs):
+                self.calls.append(("pin", kwargs))
+
+        class Previous:
+            message_id = 42
+
+        bot = FakeBot()
+        await main._db_restore_previous_pin(bot, -1001234567890, 99, Previous())
+        self.assertEqual(
+            [name for name, _ in bot.calls],
+            ["unpin", "pin"],
+        )
+        self.assertEqual(bot.calls[0][1]["message_id"], 99)
+        self.assertEqual(bot.calls[1][1]["message_id"], 42)
+
+    async def test_unverified_new_pin_is_removed_when_no_previous_pin_existed(self):
+        import main
+
+        class FakeBot:
+            def __init__(self):
+                self.calls = []
+
+            async def unpin_chat_message(self, **kwargs):
+                self.calls.append(("unpin", kwargs))
+
+            async def pin_chat_message(self, **kwargs):
+                self.calls.append(("pin", kwargs))
+
+        bot = FakeBot()
+        await main._db_restore_previous_pin(bot, -1001234567890, 99, None)
+        self.assertEqual([name for name, _ in bot.calls], ["unpin"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -445,6 +445,24 @@ def _restore_database_from_telegram_backup(target_path=None, channel_id=None,
             log.warning("Could not remove temporary Telegram database restore file")
 
 
+
+
+async def _db_restore_previous_pin(bot, channel_id, new_message_id, old_pinned):
+    """Undo an unverified pin and restore whatever was pinned before rotation."""
+    try:
+        await bot.unpin_chat_message(chat_id=channel_id, message_id=new_message_id)
+    except Exception:
+        log.warning("Could not unpin unverified Telegram database backup")
+    old_message_id = getattr(old_pinned, "message_id", None) if old_pinned else None
+    if old_message_id:
+        try:
+            await bot.pin_chat_message(
+                chat_id=channel_id, message_id=old_message_id, disable_notification=True
+            )
+        except Exception:
+            log.exception("Could not restore the previous pinned Telegram channel message")
+
+
 def _ensure_database_available():
     """Recover a missing/corrupt production DB before sqlite3.connect can create an empty one."""
     valid, reason = _db_validate_file(DB_PATH) if os.path.isfile(DB_PATH) else (False, "database file missing")
@@ -6128,12 +6146,18 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 message_id=uploaded.message_id,
                 disable_notification=True,
             )
-            verified_chat = await context.bot.get_chat(DB_BACKUP_CHANNEL_ID)
-            verified_pin = verified_chat.pinned_message
-            if (not verified_pin or verified_pin.message_id != uploaded.message_id
-                    or DB_BACKUP_MARKER not in (verified_pin.caption or "")
-                    or f"sha256={checksum}" not in (verified_pin.caption or "")):
-                raise RuntimeError("نسخه جدید در کانال پین و تأیید نشد؛ نسخه قبلی حذف نشد.")
+            try:
+                verified_chat = await context.bot.get_chat(DB_BACKUP_CHANNEL_ID)
+                verified_pin = verified_chat.pinned_message
+                if (not verified_pin or verified_pin.message_id != uploaded.message_id
+                        or DB_BACKUP_MARKER not in (verified_pin.caption or "")
+                        or f"sha256={checksum}" not in (verified_pin.caption or "")):
+                    raise RuntimeError("نسخه جدید در کانال پین و تأیید نشد.")
+            except Exception:
+                await _db_restore_previous_pin(
+                    context.bot, DB_BACKUP_CHANNEL_ID, uploaded.message_id, old_pinned
+                )
+                raise RuntimeError("تأیید نسخه جدید ناموفق بود؛ پیام سنجاق‌شده قبلی بازیابی شد.") from None
             if (old_pinned and old_pinned.message_id != uploaded.message_id
                     and DB_BACKUP_MARKER in (old_pinned.caption or "")):
                 try:
@@ -11787,8 +11811,16 @@ def _selfupdate_blocked_file(path=None):
 
 
 def _selfupdate_clear_state(path=None):
+    state_path = _selfupdate_state_file(path)
+    state = _selfupdate_read_json(state_path) or {}
+    db_backup = state.get("db_backup")
+    if db_backup:
+        try:
+            os.remove(db_backup)
+        except OSError:
+            pass
     try:
-        os.remove(_selfupdate_state_file(path))
+        os.remove(state_path)
     except OSError:
         pass
 

@@ -862,6 +862,7 @@ ensure_column("episode_batch_items", "file_name", "TEXT")
 # This prevents status updates from becoming detached after user_data is rebuilt.
 ensure_column("episode_batch_sessions", "status_chat_id", "INTEGER")
 ensure_column("episode_batch_sessions", "status_message_id", "INTEGER")
+ensure_column("episode_batch_sessions", "status_received_count", "INTEGER NOT NULL DEFAULT -1")
 # One-time, non-destructive backfill: preserve the current ID-based episode order.
 for _ep in db.execute(
     "SELECT id,parent_id FROM products WHERE category='episode' AND episode_number IS NULL ORDER BY parent_id,id"
@@ -1072,7 +1073,7 @@ def parse_date(value):
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 # Monthly selection quota: 3 series per month (1–12 months = 3–36); quota resets independently each period.
-def record_vip_subscription_period(user_id, start_date, end_date, months, source="purchase", order_id=None):
+def record_vip_subscription_period(user_id, start_date, end_date, months, source="purchase_v2", order_id=None):
     """Create an independent, non-carrying quota ledger for one subscription purchase."""
     months = max(1, min(12, int(months)))
     db.execute(
@@ -2764,49 +2765,67 @@ def record_vip_series_start(user_id, series_id, episode_id=None, at_time=None):
 
 
 def vip_series_earned_in_active_period(user_id, series_id, at_time=None):
-    """True when the series or any available episode was published during this active subscription."""
+    """Check when the series itself (or, for migrated legacy contracts, an episode) was published.
+
+    Periods migrated from the previous subscription system retain their former
+    publication rule. New-policy periods earn automatic access only when the
+    series itself is published during that period; a new episode of an older
+    series does not create a new automatic series entitlement.
+    """
     at_time = at_time or now()
     period = current_vip_period(user_id, at_time)
-    sub = db.execute("SELECT start_date FROM subscriptions WHERE user_id=? AND status='active'", (int(user_id),)).fetchone()
+    sub = db.execute(
+        "SELECT start_date FROM subscriptions WHERE user_id=? AND status='active'",
+        (int(user_id),)
+    ).fetchone()
     if not period and not subscription_is_valid(user_id, at_time):
         return False
     if period:
         start = period["start_date"]
+        # The migration and manual-review sources represent contracts created
+        # under the previous program; do not silently change their entitlement rules.
+        preserve_legacy_rule = str(period["source"] or "migration") not in ("purchase_v2", "manual_v2")
     elif sub:
+        # Accounts without a period ledger are also legacy contracts.
         start = sub["start_date"]
+        preserve_legacy_rule = True
     else:
         return False
+
     end = stamp(at_time)
-    row = db.execute("""SELECT 1 FROM products s
-        WHERE s.id=? AND s.category='series' AND s.active=1 AND s.deleted_at IS NULL
-        AND s.published_at IS NOT NULL AND s.published_at>=? AND s.published_at<=?
-        UNION ALL
-        SELECT 1 FROM products e WHERE e.parent_id=? AND e.category='episode'
-        AND e.active=1 AND e.deleted_at IS NULL AND e.file_id IS NOT NULL
-        AND e.published_at IS NOT NULL AND e.published_at>=? AND e.published_at<=?
-        LIMIT 1""", (int(series_id), start, end, int(series_id), start, end)).fetchone()
+    if preserve_legacy_rule:
+        row = db.execute("""SELECT 1 FROM products s
+            WHERE s.id=? AND s.category='series' AND s.active=1 AND s.deleted_at IS NULL
+            AND s.published_at IS NOT NULL AND s.published_at>=? AND s.published_at<=?
+            UNION ALL
+            SELECT 1 FROM products e WHERE e.parent_id=? AND e.category='episode'
+            AND e.active=1 AND e.deleted_at IS NULL AND e.file_id IS NOT NULL
+            AND e.published_at IS NOT NULL AND e.published_at>=? AND e.published_at<=?
+            LIMIT 1""", (int(series_id), start, end, int(series_id), start, end)).fetchone()
+    else:
+        row = db.execute("""SELECT 1 FROM products s
+            WHERE s.id=? AND s.category='series' AND s.active=1 AND s.deleted_at IS NULL
+            AND s.published_at IS NOT NULL AND s.published_at>=? AND s.published_at<=?
+            LIMIT 1""", (int(series_id), start, end)).fetchone()
     return bool(row)
 
 
 def vip_series_auto_eligible(user_id, series_id, at_time=None):
-    """VIP content is never auto-entitled: every series consumes an explicit quota selection.
-
-    New series remain visible in the catalog. A subscriber must select one during
-    an active period; the resulting period-linked entitlement then survives expiry.
-    """
-    return False
+    """Apply the publication rule belonging to this user's active subscription period."""
+    return vip_series_earned_in_active_period(user_id, series_id, at_time)
 
 
 def has_vip_series_grace(user_id, series_id):
-    """Keep post-expiry access only when a specific subscription period earned it.
+    """Continue only period-scoped entitlements that were recorded while access was valid.
 
-    Unscoped legacy progress is not an authorization source; unmatched legacy
-    rows must be reviewed/migrated before they can grant post-expiry access.
+    A period-progress row is written only after a quota selection or a qualifying
+    automatic entitlement. Requiring the parent period (rather than a selection
+    row) also preserves automatic entitlements earned by new series during a
+    subscription, including after that subscription expires.
     """
     return bool(db.execute(
         "SELECT 1 FROM vip_series_period_progress v "
-        "JOIN vip_period_selections s ON s.user_id=v.user_id "
-        "AND s.period_id=v.period_id AND s.series_id=v.series_id "
+        "JOIN vip_subscription_periods p ON p.id=v.period_id AND p.user_id=v.user_id "
         "WHERE v.user_id=? AND v.series_id=? LIMIT 1",
         (int(user_id), int(series_id))
     ).fetchone())
@@ -4932,19 +4951,28 @@ def _episode_batch_queue_view(collecting, confirming=False):
     return "\n".join(lines), TelegramInlineKeyboardMarkup(keyboard)
 
 
-def _save_episode_batch_status_reference(collecting):
-    """Persist the Telegram message used for the live upload progress report."""
+def _save_episode_batch_status_reference(collecting, mark_received=False):
+    """Persist the status message reference and optionally its successfully rendered count."""
     session_id = collecting.get("session_id")
     chat_id = collecting.get("status_chat_id")
     message_id = collecting.get("status_message_id")
     if not session_id or not chat_id or not message_id:
         return
     try:
-        db.execute(
-            "UPDATE episode_batch_sessions SET status_chat_id=?,status_message_id=?,updated_at=? "
-            "WHERE id=? AND status='collecting'",
-            (int(chat_id), int(message_id), stamp(), int(session_id))
-        )
+        if mark_received:
+            db.execute(
+                "UPDATE episode_batch_sessions SET status_chat_id=?,status_message_id=?,"
+                "status_received_count=MAX(COALESCE(status_received_count,-1),?),updated_at=? "
+                "WHERE id=? AND status='collecting'",
+                (int(chat_id), int(message_id), len(collecting.get("items", [])),
+                 stamp(), int(session_id))
+            )
+        else:
+            db.execute(
+                "UPDATE episode_batch_sessions SET status_chat_id=?,status_message_id=?,updated_at=? "
+                "WHERE id=? AND status='collecting'",
+                (int(chat_id), int(message_id), stamp(), int(session_id))
+            )
         db.commit()
     except Exception:
         log.exception("Could not persist episode batch status message reference (session_id=%s)", session_id)
@@ -4971,7 +4999,7 @@ async def _edit_episode_batch_status(bot, collecting, chat_id, text_value, marku
             )
             collecting["status_chat_id"] = target_chat_id
             collecting["status_message_id"] = message_id
-            _save_episode_batch_status_reference(collecting)
+            _save_episode_batch_status_reference(collecting, mark_received=True)
             log.debug(
                 "Episode batch status updated successfully "
                 "(chat_id=%s, message_id=%s, attempt=%s)",
@@ -4993,7 +5021,7 @@ async def _edit_episode_batch_status(bot, collecting, chat_id, text_value, marku
             if "message is not modified" in str(exc).lower():
                 collecting["status_chat_id"] = target_chat_id
                 collecting["status_message_id"] = message_id
-                _save_episode_batch_status_reference(collecting)
+                _save_episode_batch_status_reference(collecting, mark_received=True)
                 log.debug(
                     "Episode batch status already had the requested content "
                     "(chat_id=%s, message_id=%s)",
@@ -5016,6 +5044,35 @@ async def _edit_episode_batch_status(bot, collecting, chat_id, text_value, marku
         target_chat_id, message_id
     )
     return None
+
+
+async def refresh_episode_batch_statuses(context: ContextTypes.DEFAULT_TYPE):
+    """Retry status edits from SQLite when the persisted received count has advanced."""
+    try:
+        rows = db.execute(
+            "SELECT s.id FROM episode_batch_sessions s "
+            "JOIN products p ON p.id=s.parent_id "
+            "LEFT JOIN episode_batch_items i ON i.session_id=s.id "
+            "WHERE s.status='collecting' AND p.category='series' "
+            "AND p.active=1 AND p.deleted_at IS NULL "
+            "AND s.status_chat_id IS NOT NULL AND s.status_message_id IS NOT NULL "
+            "GROUP BY s.id,s.status_received_count "
+            "HAVING COUNT(i.id)>COALESCE(s.status_received_count,-1) "
+            "ORDER BY s.updated_at,s.id LIMIT 20"
+        ).fetchall()
+    except Exception:
+        log.exception("Could not find episode batch sessions needing a status refresh")
+        return
+
+    for row in rows:
+        collecting = _load_episode_batch_collecting(int(row["id"]))
+        if not collecting:
+            continue
+        text_value, markup = _episode_batch_queue_view(collecting)
+        await _edit_episode_batch_status(
+            context.bot, collecting, collecting.get("status_chat_id"),
+            text_value, markup
+        )
 
 
 async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -9555,7 +9612,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 (order["user_id"], stamp(start_date), stamp(end_date))
             )
             quota_period_start = parse_date(existing["end_date"]) if existing and parse_date(existing["end_date"]) > current_time else start_date
-            record_vip_subscription_period(order["user_id"], quota_period_start, end_date, months, "purchase", order_id=oid)
+            record_vip_subscription_period(order["user_id"], quota_period_start, end_date, months, "purchase_v2", order_id=oid)
             db.execute("UPDATE orders SET status='approved' WHERE id=?", (oid,))
             db.execute("UPDATE payment_receipts SET status='approved' WHERE order_id=?", (oid,))
             db.commit()
@@ -10715,7 +10772,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             start=current; end=add_calendar_months(start,months)
         db.execute("INSERT INTO subscriptions(user_id,start_date,end_date,status) VALUES(?,?,?,'active') ON CONFLICT(user_id) DO UPDATE SET start_date=excluded.start_date,end_date=excluded.end_date,status='active'",(user_id,stamp(start),stamp(end)))
         quota_period_start = parse_date(sub["end_date"]) if sub and parse_date(sub["end_date"]) > current else start
-        record_vip_subscription_period(user_id, quota_period_start, end, months, "manual")
+        record_vip_subscription_period(user_id, quota_period_start, end, months, "manual_v2")
         log_admin(update.effective_user.id,"manual_vip_grant",f"user={user_id}, months={months}, end={stamp(end)}"); db.commit(); clear_transient_flow_state(context)
         invite_text=''
         if CHANNEL_ID:
@@ -12021,6 +12078,17 @@ async def selfupdate_check(context, manual=False, path=None, fetch=None, restart
         data, etag = await asyncio.to_thread(
             fetch, AUTO_UPDATE_REPO, AUTO_UPDATE_BRANCH, AUTO_UPDATE_TOKEN,
             None if manual else _SELFUPDATE_ETAG["value"])
+    except _urlerror.HTTPError as exc:
+        status = int(getattr(exc, "code", 0) or 0)
+        log.warning(
+            "Self-update GitHub HTTP failure: status=%s repo=%s branch=%s token_configured=%s",
+            status, AUTO_UPDATE_REPO, AUTO_UPDATE_BRANCH, bool(AUTO_UPDATE_TOKEN)
+        )
+        if status == 404:
+            return "fetch_not_found"
+        if status in (401, 403):
+            return "fetch_forbidden"
+        return "fetch_failed"
     except Exception as exc:
         log.warning("Self-update fetch failed: %s", exc)
         return "fetch_failed"
@@ -12054,8 +12122,36 @@ async def selfupdate_check(context, manual=False, path=None, fetch=None, restart
     return "restarting"
 
 
+_SELFUPDATE_LAST_ERROR = {"value": None}
+
+
 async def selfupdate_job(context: ContextTypes.DEFAULT_TYPE):
-    await selfupdate_check(context)
+    """Notify the owner once when automatic GitHub updates are blocked or fail."""
+    result = await selfupdate_check(context)
+    notices = {
+        "fetch_not_found": (
+            "⛔ GitHub پاسخ ۴۰۴ داد. نام مخزن/شاخه را بررسی کنید؛ برای مخزن خصوصی "
+            "توکن AUTO_UPDATE_TOKEN باید دسترسی Contents: Read داشته باشد. مقدار توکن را ارسال نکنید."
+        ),
+        "fetch_forbidden": (
+            "⛔ GitHub دسترسی ۴۰۱/۴۰۳ داد. اعتبار توکن و مجوز Contents: Read را در تنظیمات هاست بررسی کنید؛ "
+            "مقدار توکن را در گفتگو نفرستید."
+        ),
+        "fetch_failed": "⚠️ دریافت خودکار از GitHub به‌دلیل خطای شبکه یا سرور ناموفق بود؛ در نوبت بعد دوباره تلاش می‌شود.",
+        "blocked": "⛔ نسخه‌ای که قبلاً در راه‌اندازی ناموفق بوده دوباره نصب نشد؛ نسخهٔ اصلاح‌شده باید در شاخهٔ اصلی قرار گیرد.",
+        "invalid": "⛔ فایل دریافت‌شده از GitHub از بررسی ساختار عبور نکرد؛ نسخهٔ فعلی حفظ شد.",
+        "smoke_failed": "⛔ آزمون راه‌اندازی نسخهٔ جدید ناموفق بود؛ نسخهٔ فعلی و پایگاه داده حفظ شدند.",
+        "install_failed": "⛔ نصب خودکار نسخهٔ جدید ناموفق بود؛ نسخهٔ فعلی و پایگاه داده حفظ شدند.",
+    }
+    if result in notices:
+        if _SELFUPDATE_LAST_ERROR["value"] != result:
+            try:
+                await context.bot.send_message(ADMIN_ID, notices[result])
+            except Exception:
+                log.warning("Could not notify the owner about automatic self-update failure")
+        _SELFUPDATE_LAST_ERROR["value"] = result
+    elif result in ("up_to_date", "restarting"):
+        _SELFUPDATE_LAST_ERROR["value"] = None
 
 
 async def selfupdate_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -12069,7 +12165,9 @@ async def selfupdate_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     result = await selfupdate_check(context, manual=True)
     messages = {
         "up_to_date": "✅ ربات همین حالا با آخرین نسخهٔ GitHub یکی است.",
-        "fetch_failed": "❌ دریافت از GitHub ناموفق بود؛ آدرس مخزن، شاخه، توکن یا شبکهٔ هاست را بررسی کنید.",
+        "fetch_failed": "❌ دریافت از GitHub به‌دلیل خطای شبکه یا سرور ناموفق بود.",
+        "fetch_not_found": "❌ GitHub پاسخ ۴۰۴ داد؛ نام مخزن/شاخه و دسترسی Contents: Read توکن AUTO_UPDATE_TOKEN را بررسی کنید.",
+        "fetch_forbidden": "❌ GitHub دسترسی ۴۰۱/۴۰۳ داد؛ اعتبار توکن و دسترسی Contents: Read را بررسی کنید.",
         "blocked": "⛔ این نسخه قبلاً مشکل داشته و نصب نمی‌شود؛ نسخهٔ اصلاح‌شده را در GitHub بگذارید.",
         "invalid": "❌ فایل GitHub ساختار معتبر ندارد و نصب نشد.",
         "smoke_failed": "❌ فایل GitHub در آزمون راه‌اندازی رد شد و نصب نشد؛ نسخهٔ فعلی دست‌نخورده است.",
@@ -12121,6 +12219,7 @@ def build_application():
         app.job_queue.run_repeating(send_subscription_reminders, interval=3600, first=90)
         app.job_queue.run_repeating(send_vip_selection_reminders, interval=3600, first=150)
         app.job_queue.run_repeating(retry_vip_deliveries, interval=300, first=120)
+        app.job_queue.run_repeating(refresh_episode_batch_statuses, interval=15, first=15)
         if AUTO_UPDATE_ENABLED:
             app.job_queue.run_repeating(selfupdate_job, interval=AUTO_UPDATE_INTERVAL, first=120)
         # Health confirmation is scheduled by Application.post_init, independently

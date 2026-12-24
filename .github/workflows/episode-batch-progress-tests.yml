@@ -1,11 +1,16 @@
-name: Episode batch progress regression tests
-# Regression coverage includes invalid manual-refresh callback handling.
+name: VIP, episode batch and self-update regression tests
 
 on:
   push:
     branches:
-      - fix/episode-batch-progress-20261216
-      - fix/compact-live-episode-batch-progress
+      - fix/combined-vip-upload-autoupdate-20261224
+    paths:
+      - "main.py"
+      - "tests/**"
+      - ".github/workflows/episode-batch-progress-tests.yml"
+  pull_request:
+    branches:
+      - main
     paths:
       - "main.py"
       - "tests/**"
@@ -13,7 +18,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  episode-batch-progress:
+  focused-regressions:
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
@@ -22,5 +27,11 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+      - name: Install runtime dependencies
+        run: pip install -r requirements.txt
       - name: Run episode batch progress tests
         run: python -m unittest discover -s tests -p "test_episode_batch_progress.py" -v
+      - name: Run self-update safety tests
+        run: python -m unittest discover -s tests -p "test_selfupdate.py" -v
+      - name: Run VIP legacy-contract tests
+        run: python -m unittest discover -s tests -p "test_vip_completion_timing.py" -v

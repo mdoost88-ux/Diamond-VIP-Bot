@@ -6675,14 +6675,29 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if action == "admin_backup":
         if not is_admin(uid):
             return
+        feedback_markup = TelegramInlineKeyboardMarkup([
+            [InlineKeyboardButton("🔙 بازگشت به پشتیبان‌گیری", callback_data="admin_sec_maintenance")],
+            [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
+        ])
         try:
             # Record the request before the snapshot so this audit row is included.
             log_admin(uid, "database_backup_requested", "manual")
-            await _create_telegram_database_backup(context.bot, reason="manual")
-            await q.answer()
-        except Exception:
+            result = await _create_telegram_database_backup(context.bot, reason="manual")
+            if result:
+                feedback = (
+                    "✅ نسخهٔ پشتیبان با موفقیت ایجاد و در همان پیام سنجاق‌شده به‌روزرسانی شد.\n"
+                    f"حجم فایل: {result['bytes']:,} بایت"
+                )
+            else:
+                feedback = "✅ نسخهٔ پشتیبان از قبل به‌روز است؛ عملیات جدیدی لازم نبود."
+            await q.edit_message_text(feedback, reply_markup=feedback_markup)
+        except Exception as exc:
             log.exception("Telegram database backup failed")
-            await q.answer()
+            await q.edit_message_text(
+                "❌ ایجاد نسخهٔ پشتیبان انجام نشد. خطا در گزارش ربات ثبت شد؛ "
+                f"نوع خطا: {type(exc).__name__}",
+                reply_markup=feedback_markup,
+            )
         return
 
     if action == "admin_restore_prompt":

@@ -4936,8 +4936,13 @@ def _episode_batch_preview(state):
             else:
                 lines.append(f"فایل {item['batch_index'] + 1}: از قبل قسمت {item['existing_number']:02d} آرشیو است؛ ثبت مجدد نمی‌شود.")
     lines += [f"فایل‌های جدید قابل ثبت: {len(new_items)}",
-              f"فایل‌های نیازمند نام‌گذاری دستی: {len(unnamed)}",
-              "شماره قسمت و نام نمایشی به‌صورت پیش‌فرض از عدد نام فایل تعیین می‌شود؛ در صورت نیاز مدیر می‌تواند نام هر قسمت را دستی ویرایش کند."]
+              f"فایل‌های نیازمند تعیین شماره: {len(pending_items)}"]
+    if pending_items:
+        lines.append("فایل‌های زیر شماره قابل تشخیص ندارند یا شماره‌شان اشغال است؛ پس از دریافت کامل، از آرشیو برای تعیین شماره یا حذف آن‌ها اقدام کنید:")
+        for item in pending_items:
+            file_label = item.get("file_name") or f"فایل شماره {int(item.get('batch_index', 0)) + 1}"
+            lines.append(f"• {file_label} — {item.get('invalid_reason') or 'نیازمند بررسی مدیر'}")
+    lines.append("شماره فایل‌های قابل تشخیص فقط از نام همان فایل خوانده می‌شود؛ ترتیب آپلود در شماره‌گذاری دخالتی ندارد.")
     keyboard = []
     for item in new_items:
         idx = int(item["batch_index"])

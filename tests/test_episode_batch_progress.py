@@ -1094,3 +1094,60 @@ class EpisodeBatchPreviewSafetyTests(unittest.TestCase):
         callbacks = [button.callback_data for row in markup.inline_keyboard for button in row]
         self.assertIn("episode_batch_confirm", callbacks)
 
+
+
+class AlbumProgressVisibilityRegressionTests(unittest.TestCase):
+    def test_album_member_progress_has_render_window_before_next_update(self):
+        """Do not let the next album member immediately replace the visible count."""
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        admin_media = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "admin_media"
+        )
+        upload_branch = next(
+            node for node in ast.walk(admin_media)
+            if isinstance(node, ast.If)
+            and isinstance(node.test, ast.Compare)
+            and isinstance(node.test.left, ast.Call)
+            and isinstance(node.test.left.func, ast.Attribute)
+            and node.test.left.func.attr == "get"
+            and any(
+                isinstance(value, ast.Constant)
+                and value.value == "episode_batch_collect"
+                for value in node.test.comparators
+            )
+            and any(
+                isinstance(child, ast.Call)
+                and isinstance(child.func, ast.Name)
+                and child.func.id == "_media_identity"
+                for child in ast.walk(node)
+            )
+        )
+        edit_call = next(
+            node for node in ast.walk(upload_branch)
+            if isinstance(node, ast.Await)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Name)
+            and node.value.func.id == "_edit_episode_batch_status"
+        )
+        delay_branch = next(
+            node for node in ast.walk(upload_branch)
+            if isinstance(node, ast.If)
+            and isinstance(node.test, ast.Call)
+            and isinstance(node.test.func, ast.Name)
+            and node.test.func.id == "getattr"
+            and len(node.test.args) >= 2
+            and isinstance(node.test.args[1], ast.Constant)
+            and node.test.args[1].value == "media_group_id"
+        )
+        sleep_call = next(
+            node for node in ast.walk(delay_branch)
+            if isinstance(node, ast.Await)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Attribute)
+            and isinstance(node.value.func.value, ast.Name)
+            and node.value.func.value.id == "asyncio"
+            and node.value.func.attr == "sleep"
+        )
+        self.assertGreater(delay_branch.lineno, edit_call.lineno)
+        self.assertEqual(ast.literal_eval(sleep_call.value.args[0]), 0.75)

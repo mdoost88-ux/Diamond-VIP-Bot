@@ -8,6 +8,10 @@ import hashlib
 import re
 import sys
 import unicodedata
+import json as _json
+import tempfile as _tempfile
+import urllib.request as _urllib_request
+import urllib.parse as _urllib_parse
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 
@@ -234,6 +238,10 @@ TOKEN = os.getenv("TELEGRAM_BOT_TOKEN") or os.getenv("BOT_TOKEN")
 ADMIN_ID = int(os.getenv("ADMIN_ID", str(DIAMOND_OWNER_ID)))
 CARD_NUMBER = os.getenv("CARD_NUMBER", "شماره کارت تنظیم نشده")
 CHANNEL_ID = os.getenv("VIP_CHANNEL_ID")
+DB_BACKUP_CHANNEL_ID = os.getenv("DB_BACKUP_CHANNEL_ID", "").strip()
+DB_BACKUP_MAX_BYTES = 20 * 1024 * 1024
+DB_BACKUP_MARKER = "DIAMOND_DB_BACKUP:v1"
+DB_BACKUP_REQUIRED_TABLES = {"users", "products", "orders", "subscriptions", "admin_logs"}
 def _diagnose_database_candidates(selected_path=None, enforce_selected_path=False):
     """Log database locations and inspect existing SQLite files without writing to them."""
     from pathlib import Path
@@ -315,6 +323,178 @@ def _diagnose_database_candidates(selected_path=None, enforce_selected_path=Fals
     log.info("DB_DIAGNOSTIC_END")
 
 
+def _db_backup_validate(path):
+    """Validate SQLite integrity and the minimum Diamond VIP schema without modifying it."""
+    uri = "file:" + _urllib_parse.quote(os.path.abspath(path)) + "?mode=ro"
+    connection = sqlite3.connect(uri, uri=True, timeout=10)
+    try:
+        integrity = connection.execute("PRAGMA integrity_check").fetchone()
+        tables = {
+            row[0] for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        if not integrity or integrity[0] != "ok":
+            raise ValueError("SQLite integrity check failed")
+        if not DB_BACKUP_REQUIRED_TABLES.issubset(tables):
+            raise ValueError("Database does not contain the required Diamond VIP tables")
+        return tables
+    finally:
+        connection.close()
+
+
+def _telegram_backup_api(method, payload):
+    """Call Telegram Bot API without exposing the bot token in logs or exceptions."""
+    if not TOKEN:
+        raise RuntimeError("Telegram bot token is unavailable")
+    url = f"https://api.telegram.org/bot{TOKEN}/{method}"
+    request = _urllib_request.Request(
+        url, data=_json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"}, method="POST"
+    )
+    try:
+        with _urllib_request.urlopen(request, timeout=30) as response:
+            result = _json.loads(response.read().decode("utf-8"))
+    except Exception:
+        raise RuntimeError(f"Telegram backup API request failed: {method}") from None
+    if not result.get("ok"):
+        raise RuntimeError(f"Telegram backup API rejected request: {method}")
+    return result.get("result") or {}
+
+
+def _telegram_backup_download(file_path, destination):
+    """Download a Telegram file to a temporary path."""
+    if not TOKEN or not file_path:
+        raise RuntimeError("Telegram backup file information is incomplete")
+    url = f"https://api.telegram.org/file/bot{TOKEN}/{file_path}"
+    try:
+        with _urllib_request.urlopen(url, timeout=60) as response, open(destination, "wb") as output:
+            while True:
+                chunk = response.read(1024 * 1024)
+                if not chunk:
+                    break
+                output.write(chunk)
+    except Exception:
+        raise RuntimeError("Telegram backup download failed") from None
+
+
+def _restore_database_from_telegram(target_path, api_call=None, downloader=None):
+    """Restore only the verified, pinned Diamond VIP backup; never replace an existing DB."""
+    if os.path.isfile(target_path):
+        return False
+    channel_id = DB_BACKUP_CHANNEL_ID
+    if not channel_id:
+        raise RuntimeError("DB_BACKUP_CHANNEL_ID is not configured; refusing to create an empty production database")
+    api_call = api_call or _telegram_backup_api
+    downloader = downloader or _telegram_backup_download
+    chat = api_call("getChat", {"chat_id": channel_id})
+    pinned = chat.get("pinned_message") or {}
+    document = pinned.get("document") or {}
+    caption = str(pinned.get("caption") or "")
+    match = re.search(
+        r"DIAMOND_DB_BACKUP:v1\\s+sha256=([0-9a-f]{64})\\s+bytes=(\\d+)",
+        caption
+    )
+    if not match or not document.get("file_id"):
+        raise RuntimeError("The private Telegram channel has no valid pinned Diamond VIP backup")
+    expected_hash, expected_size = match.group(1), int(match.group(2))
+    if expected_size <= 0 or expected_size > DB_BACKUP_MAX_BYTES:
+        raise RuntimeError("The pinned Telegram backup exceeds the supported recovery size")
+    file_info = api_call("getFile", {"file_id": document["file_id"]})
+    remote_size = file_info.get("file_size")
+    if remote_size is not None and int(remote_size) != expected_size:
+        raise RuntimeError("Telegram backup size metadata does not match its caption")
+    file_path = file_info.get("file_path")
+    if not file_path:
+        raise RuntimeError("Telegram did not return a backup download path")
+    fd, temporary_path = _tempfile.mkstemp(prefix="diamond-db-recovery-", suffix=".sqlite3", dir="/tmp")
+    os.close(fd)
+    try:
+        downloader(file_path, temporary_path)
+        actual_size = os.path.getsize(temporary_path)
+        if actual_size != expected_size or actual_size > DB_BACKUP_MAX_BYTES:
+            raise RuntimeError("Downloaded Telegram backup size verification failed")
+        digest = hashlib.sha256()
+        with open(temporary_path, "rb") as backup_file:
+            for chunk in iter(lambda: backup_file.read(1024 * 1024), b""):
+                digest.update(chunk)
+        if digest.hexdigest() != expected_hash:
+            raise RuntimeError("Downloaded Telegram backup SHA-256 verification failed")
+        _db_backup_validate(temporary_path)
+        os.replace(temporary_path, target_path)
+        log.info("DB_BACKUP_RECOVERY_SUCCESS channel=%s bytes=%s", channel_id, actual_size)
+        return True
+    finally:
+        try:
+            if os.path.exists(temporary_path):
+                os.remove(temporary_path)
+        except OSError:
+            log.warning("Could not remove temporary Telegram database recovery file")
+
+
+async def _publish_database_backup(context, owner_id):
+    """Create a consistent SQLite snapshot and rotate the pinned Telegram backup safely."""
+    if not DB_BACKUP_CHANNEL_ID:
+        raise RuntimeError("برای پشتیبان‌گیری خودکار، متغیر DB_BACKUP_CHANNEL_ID در گردو تنظیم نشده است.")
+    channel_id = int(DB_BACKUP_CHANNEL_ID) if DB_BACKUP_CHANNEL_ID.lstrip("-").isdigit() else DB_BACKUP_CHANNEL_ID
+    old_chat = await context.bot.get_chat(channel_id)
+    old_pinned = getattr(old_chat, "pinned_message", None)
+    old_caption = str(getattr(old_pinned, "caption", "") or "")
+    old_message_id = getattr(old_pinned, "message_id", None)
+    with _tempfile.TemporaryDirectory(prefix="diamond-db-backup-", dir="/tmp") as temporary_dir:
+        backup_path = os.path.join(temporary_dir, "diamond.db")
+        db.commit()
+        destination = sqlite3.connect(backup_path)
+        try:
+            db.backup(destination)
+            destination.commit()
+        finally:
+            destination.close()
+        _db_backup_validate(backup_path)
+        backup_size = os.path.getsize(backup_path)
+        if backup_size <= 0 or backup_size > DB_BACKUP_MAX_BYTES:
+            raise RuntimeError("حجم دیتابیس از سقف ۲۰ مگابایت بازیابی Bot API بیشتر است؛ نسخه قبلی حفظ شد.")
+        digest = hashlib.sha256()
+        with open(backup_path, "rb") as backup_file:
+            for chunk in iter(lambda: backup_file.read(1024 * 1024), b""):
+                digest.update(chunk)
+        caption = f"{DB_BACKUP_MARKER} sha256={digest.hexdigest()} bytes={backup_size}"
+        with open(backup_path, "rb") as backup_file:
+            uploaded = await context.bot.send_document(
+                chat_id=channel_id, document=backup_file,
+                filename="diamond-vip-database.sqlite3", caption=caption
+            )
+        uploaded_id = getattr(uploaded, "message_id", None)
+        uploaded_document = getattr(uploaded, "document", None)
+        if not uploaded_id or not uploaded_document:
+            raise RuntimeError("Telegram did not confirm the uploaded database document")
+        await context.bot.pin_chat_message(
+            chat_id=channel_id, message_id=uploaded_id, disable_notification=True
+        )
+        verified_chat = await context.bot.get_chat(channel_id)
+        verified_pin = getattr(verified_chat, "pinned_message", None)
+        verified_caption = str(getattr(verified_pin, "caption", "") or "")
+        if (getattr(verified_pin, "message_id", None) != uploaded_id
+                or not verified_caption.startswith(DB_BACKUP_MARKER)
+                or digest.hexdigest() not in verified_caption):
+            raise RuntimeError("Telegram did not verify the new pinned database backup; previous backup was preserved")
+        if (old_message_id and old_message_id != uploaded_id
+                and old_caption.startswith(DB_BACKUP_MARKER)):
+            try:
+                await context.bot.delete_message(chat_id=channel_id, message_id=old_message_id)
+            except Exception:
+                log.warning("Previous verified database backup could not be deleted; new backup remains verified")
+        try:
+            await context.bot.send_document(
+                chat_id=owner_id, document=uploaded_document.file_id,
+                filename="diamond-vip-database.sqlite3",
+                caption="✅ نسخه پشتیبان سالم در کانال خصوصی ذخیره و سنجاق شد."
+            )
+        except Exception:
+            log.warning("Verified database backup was stored in Telegram channel but owner copy could not be sent")
+        return {"message_id": uploaded_id, "size": backup_size, "sha256": digest.hexdigest()}
+
+
 DB_PATH = os.getenv("DB_PATH", "/data/diamond.db" if os.path.isdir("/data") else "diamond.db")
 os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
 if CHANNEL_ID and CHANNEL_ID.lstrip("-").isdigit():
@@ -325,6 +505,12 @@ logging.basicConfig(
     level=logging.INFO
 )
 log = logging.getLogger("diamond")
+
+# Production volumes must never be initialized as empty databases after a redeploy.
+if not os.path.isfile(DB_PATH):
+    production_database = os.path.abspath(DB_PATH).startswith(("/data/", "/app/data/")) or os.getenv("DB_BACKUP_REQUIRE_RECOVERY") == "1"
+    if production_database:
+        _restore_database_from_telegram(DB_PATH)
 
 _diagnose_database_candidates(DB_PATH, enforce_selected_path=True)
 db = sqlite3.connect(DB_PATH, check_same_thread=False)
@@ -5938,39 +6124,14 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if action == "admin_backup":
         if not is_admin(uid):
             return
-        backup_path = f"{DB_PATH}.backup-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(3)}.sqlite3"
-        backup_db = None
         try:
-            db.commit()
-            backup_db = sqlite3.connect(backup_path)
-            db.backup(backup_db)
-            backup_db.close()
-            backup_db = None
-            check_db = sqlite3.connect(backup_path)
-            integrity = check_db.execute("PRAGMA integrity_check").fetchone()
-            check_db.close()
-            if not integrity or integrity[0] != "ok":
-                raise RuntimeError("نسخه پشتیبان از آزمون سلامت SQLite عبور نکرد.")
-            with open(backup_path, "rb") as backup_file:
-                await context.bot.send_document(
-                    chat_id=uid, document=backup_file,
-                    filename=os.path.basename(backup_path),
-                    caption="🛟 نسخه پشتیبان پایگاه داده Diamond VIP\nاین فایل را در محل امن نگهداری کنید."
-                )
-            log_admin(uid, "database_backup_created", f"file={os.path.basename(backup_path)}")
-            await q.answer("نسخه پشتیبان سالم تهیه و برای مدیر ارسال شد.")
-        except Exception as backup_error:
-            log.exception("Database backup failed")
-            await q.answer("تهیه نسخه پشتیبان ناموفق بود؛ گزارش خطا ثبت شد.", show_alert=True)
-        finally:
-            if backup_db is not None:
-                backup_db.close()
-            try:
-                if os.path.exists(backup_path):
-                    os.remove(backup_path)
-            except OSError:
-                log.warning("Could not remove temporary database backup file")
-
+            backup_info = await _publish_database_backup(context, uid)
+            log_admin(uid, "database_backup_created",
+                      f"telegram_message_id={backup_info['message_id']};bytes={backup_info['size']};sha256={backup_info['sha256']}")
+            await q.answer("نسخه پشتیبان سالم در کانال خصوصی ذخیره و بررسی شد.")
+        except Exception:
+            log.exception("Database backup publication failed")
+            await q.answer("پشتیبان‌گیری ناموفق بود؛ نسخه قبلی حذف نشده است. تنظیمات کانال و گزارش خطا را بررسی کنید.", show_alert=True)
         return
 
     if action == "admin_restore_prompt":
@@ -5996,7 +6157,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.answer("فایل بازیابی پیدا نشد؛ دوباره آن را ارسال کنید.", show_alert=True)
             return
         candidate = None
-        safety_path = f"{DB_PATH}.pre-restore-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(3)}.sqlite3"
+        safety_path = os.path.join("/tmp", f"diamond-db-pre-restore-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{secrets.token_hex(3)}.sqlite3")
         safety_db = None
         try:
             candidate = sqlite3.connect(restore_path)
@@ -6019,7 +6180,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             log_admin(uid, "database_backup_restored", f"source={os.path.basename(restore_path)}; safety={os.path.basename(safety_path)}")
             context.user_data.pop("pending_db_restore_path", None)
             await q.edit_message_text(
-                "✅ نسخه پشتیبان بازیابی شد. یک نسخه ایمنی از پایگاه داده قبلی نیز در مسیر داده‌های ربات نگهداری شد.",
+                "✅ نسخه پشتیبان بازیابی شد. نسخه ایمنی موقت فقط تا پایان این عملیات در فضای موقت نگهداری شد.",
                 reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")]])
             )
         except Exception as restore_error:
@@ -6038,11 +6199,12 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 candidate.close()
             if safety_db is not None:
                 safety_db.close()
-            try:
-                if os.path.exists(restore_path):
-                    os.remove(restore_path)
-            except OSError:
-                pass
+            for temporary_path in (restore_path, safety_path):
+                try:
+                    if temporary_path and os.path.exists(temporary_path):
+                        os.remove(temporary_path)
+                except OSError:
+                    pass
         return
 
     if action.startswith("delivery_round_ack_"):
@@ -10848,7 +11010,8 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not file_name.endswith((".db", ".sqlite", ".sqlite3")) or int(msg.document.file_size or 0) > 50 * 1024 * 1024:
             await msg.reply_text("فایل باید با پسوند .db، .sqlite یا .sqlite3 باشد و حداکثر ۵۰ مگابایت حجم داشته باشد.")
             return
-        restore_path = f"{DB_PATH}.restore-{secrets.token_hex(8)}.sqlite3"
+        restore_fd, restore_path = _tempfile.mkstemp(prefix="diamond-db-upload-", suffix=".sqlite3", dir="/tmp")
+        os.close(restore_fd)
         try:
             telegram_file = await context.bot.get_file(msg.document.file_id)
             await telegram_file.download_to_drive(custom_path=restore_path)
@@ -11599,8 +11762,16 @@ def _selfupdate_blocked_file(path=None):
 
 
 def _selfupdate_clear_state(path=None):
+    state_path = _selfupdate_state_file(path)
+    state = _selfupdate_read_json(state_path) or {}
+    db_backup = state.get("db_backup")
+    if db_backup:
+        try:
+            os.remove(db_backup)
+        except OSError:
+            pass
     try:
-        os.remove(_selfupdate_state_file(path))
+        os.remove(state_path)
     except OSError:
         pass
 
@@ -11663,19 +11834,26 @@ def selfupdate_smoke_test(data):
 
 
 def selfupdate_backup_db(keep=3):
-    import glob
-    target = f"{DB_PATH}.pre-update-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
-    destination = sqlite3.connect(target)
+    """Create an ephemeral update safety snapshot outside the persistent data volume."""
+    fd, target = _tempfile.mkstemp(prefix="diamond-db-pre-update-", suffix=".sqlite3", dir="/tmp")
+    os.close(fd)
+    destination = None
     try:
+        destination = sqlite3.connect(target)
         db.backup(destination)
-    finally:
+        destination.commit()
         destination.close()
-    for old in sorted(glob.glob(f"{DB_PATH}.pre-update-*"))[:-keep]:
+        destination = None
+        _db_backup_validate(target)
+        return target
+    except Exception:
+        if destination is not None:
+            destination.close()
         try:
-            os.remove(old)
+            os.remove(target)
         except OSError:
             pass
-    return target
+        raise
 
 
 def _selfupdate_restart():

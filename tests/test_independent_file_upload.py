@@ -136,6 +136,7 @@ class IndependentUploadIsolationTests(unittest.TestCase):
         self.assertIn("status='accepted'", recovery)
         self.assertIn("active=1 AND file_id IS NOT NULL AND episode_number=?", recovery)
         self.assertIn("_episode_filename_number(item[\"file_name\"])", recovery)
+        self.assertIn("same_session_file", recovery)
 
     def test_inactive_legacy_rows_do_not_block_empty_episode_slots(self):
         source = SOURCE.read_text(encoding="utf-8")

@@ -106,7 +106,8 @@ class IndependentUploadIsolationTests(unittest.TestCase):
             'if state == "admin_role_user_id":', 1
         )[0]
         self.assertIn("_episode_missing_slots(int(parent_id), parent", count_flow)
-        self.assertIn("int(raw_count) <= min(100, len(selected))", count_flow)
+        self.assertIn("int(raw_count) <= len(selected)", count_flow)
+        self.assertNotIn("min(100", count_flow)
         self.assertIn("parent_id, int(raw_count), selected", count_flow)
 
     def test_legacy_upload_routes_remain_present(self):

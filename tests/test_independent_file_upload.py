@@ -110,6 +110,47 @@ class IndependentUploadIsolationTests(unittest.TestCase):
         self.assertNotIn("min(100", count_flow)
         self.assertIn("parent_id, int(raw_count), selected", count_flow)
 
+
+    def test_independent_uploader_does_not_use_legacy_filename_duplicate_check(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        media = next(
+            node for node in ast.parse(source).body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "admin_media"
+        )
+        media_source = ast.get_source_segment(source, media)
+        independent = media_source.split('if context.user_data.get("admin_state") == "ind_upload_collect":', 1)[1].split(
+            'active_batch = context.user_data.get("episode_batch_collect")', 1
+        )[0]
+        self.assertNotIn("_find_episode_duplicate(", independent)
+        self.assertNotIn("_normalize_episode_filename(file_name)", independent)
+        self.assertIn("active=1 AND file_id IS NOT NULL", independent)
+        self.assertIn("file_unique_id=?) OR (? IS NOT NULL AND file_id=?", independent)
+
+    def test_existing_filename_only_duplicate_rows_are_recovered_when_slot_is_free(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn("def _ind_upload_recover_stale_duplicates(session_id):", source)
+        recovery = source.split("def _ind_upload_recover_stale_duplicates(session_id):", 1)[1].split(
+            "def _ind_upload_status_data(session_id):", 1
+        )[0]
+        self.assertIn("status='duplicate'", recovery)
+        self.assertIn("status='accepted'", recovery)
+        self.assertIn("active=1 AND file_id IS NOT NULL AND episode_number=?", recovery)
+        self.assertIn("_episode_filename_number(item[\"file_name\"])", recovery)
+        self.assertIn("same_session_file", recovery)
+
+    def test_inactive_legacy_rows_do_not_block_empty_episode_slots(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        media = next(
+            node for node in ast.parse(source).body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "admin_media"
+        )
+        media_source = ast.get_source_segment(source, media)
+        independent = media_source.split('if context.user_data.get("admin_state") == "ind_upload_collect":', 1)[1].split(
+            'active_batch = context.user_data.get("episode_batch_collect")', 1
+        )[0]
+        self.assertIn("active=1 AND file_id IS NOT NULL", independent)
+        self.assertNotIn("file_name=?)", independent)
+
     def test_legacy_upload_routes_remain_present(self):
         source = SOURCE.read_text(encoding="utf-8")
         for marker in (

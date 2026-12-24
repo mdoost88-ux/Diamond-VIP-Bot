@@ -388,6 +388,10 @@ def _restore_database_from_telegram_backup(target_path=None, channel_id=None,
     download_file = download_file or _db_download_telegram_file
     if not channel_id:
         raise RuntimeError("DB_BACKUP_CHANNEL_ID is not configured.")
+    if os.path.isfile(target_path):
+        current_valid, _ = _db_validate_file(target_path)
+        if current_valid:
+            return False
     chat = api_call("getChat", {"chat_id": channel_id})
     pinned = chat.get("pinned_message") if isinstance(chat, dict) else None
     if not pinned:

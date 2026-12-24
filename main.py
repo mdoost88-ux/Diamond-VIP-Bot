@@ -319,11 +319,7 @@ def _diagnose_database_candidates(selected_path=None, enforce_selected_path=Fals
     log.info("DB_DIAGNOSTIC_END")
 
 
-DB_PATH = os.getenv("DB_PATH") or (
-    "/app/data/diamond.db" if os.path.isdir("/app/data")
-    else "/data/diamond.db" if os.path.isdir("/data")
-    else "diamond.db"
-)
+DB_PATH = os.getenv("DB_PATH", "/data/diamond.db" if os.path.isdir("/data") else "diamond.db")
 DB_BACKUP_CHANNEL_ID = os.getenv("DB_BACKUP_CHANNEL_ID", "").strip()
 if DB_BACKUP_CHANNEL_ID and DB_BACKUP_CHANNEL_ID.lstrip("-").isdigit():
     DB_BACKUP_CHANNEL_ID = int(DB_BACKUP_CHANNEL_ID)
@@ -11941,6 +11937,13 @@ async def selfupdate_confirm_health(context, path=None):
     if not state:
         return
     _selfupdate_clear_state(path)
+    db_backup = state.get("db_backup")
+    if db_backup:
+        try:
+            if os.path.exists(db_backup):
+                os.remove(db_backup)
+        except OSError:
+            log.warning("Could not remove temporary self-update database snapshot")
     text = ("⚠️ نسخهٔ جدید بعد از نصب مشکل داشت و ربات به نسخهٔ قبلی برگشت. نسخهٔ معیوب دوباره نصب نمی‌شود."
             if state.get("rolled_back") else "✅ نسخهٔ جدید از GitHub نصب شد و ربات سالم بالا آمد.")
     try:

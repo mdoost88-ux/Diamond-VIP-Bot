@@ -5640,106 +5640,14 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not missing:
             await q.message.reply_text("برای این سریال قسمت خالی وجود ندارد.")
             return
-        context.user_data["ind_upload_parent_id"] = parent_id
-        context.user_data["ind_upload_selected"] = []
-        rows = []
-        for offset in range(0, len(missing), 5):
-            rows.append([
-                InlineKeyboardButton(
-                    f"{'☑️' if number in context.user_data['ind_upload_selected'] else '▫️'} {number:02d}",
-                    callback_data=f"ind_up_toggle_{parent_id}_{number}"
-                ) for number in missing[offset:offset + 5]
-            ])
-        rows.append([InlineKeyboardButton(f"📥 همه قسمت‌های خالی ({len(missing)})", callback_data=f"ind_up_all_{parent_id}")])
-        rows.append([InlineKeyboardButton("▶️ ادامه با قسمت‌های انتخاب‌شده", callback_data=f"ind_up_start_{parent_id}")])
-        await q.message.reply_text(
-            f"سریال «{parent['name']}» انتخاب شد.\nقسمت‌های خالی را انتخاب کنید؛ ترتیب دریافت فایل‌ها مهم نیست و شماره هر فایل از نام خودش خوانده می‌شود.",
-            reply_markup=TelegramInlineKeyboardMarkup(rows)
-        )
-        return
-
-    if action.startswith("ind_up_toggle_"):
-        if not is_admin(uid):
-            return
-        try:
-            _, _, _, parent_text, number_text = action.split("_", 4)
-            parent_id, number = int(parent_text), int(number_text)
-        except (TypeError, ValueError):
-            return
-        if int(context.user_data.get("ind_upload_parent_id") or 0) != parent_id:
-            await q.message.reply_text("این انتخاب منقضی شده است؛ دوباره سریال را انتخاب کنید.")
-            return
-        selected = set(context.user_data.get("ind_upload_selected") or [])
-        if number in selected:
-            selected.remove(number)
-        else:
-            selected.add(number)
-        context.user_data["ind_upload_selected"] = sorted(selected)
-        parent = db.execute("SELECT name,planned_episode_count FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL", (parent_id,)).fetchone()
-        missing = _episode_missing_slots(parent_id, parent["planned_episode_count"]) if parent else []
-        rows = []
-        for offset in range(0, len(missing), 5):
-            rows.append([
-                InlineKeyboardButton(
-                    f"{'☑️' if slot in selected else '▫️'} {slot:02d}",
-                    callback_data=f"ind_up_toggle_{parent_id}_{slot}"
-                ) for slot in missing[offset:offset + 5]
-            ])
-        rows.append([InlineKeyboardButton(f"📥 همه قسمت‌های خالی ({len(missing)})", callback_data=f"ind_up_all_{parent_id}")])
-        rows.append([InlineKeyboardButton("▶️ ادامه با قسمت‌های انتخاب‌شده", callback_data=f"ind_up_start_{parent_id}")])
-        try:
-            await q.edit_message_text(
-                f"سریال «{parent['name'] if parent else 'سریال'}» انتخاب شد.\nقسمت‌های انتخاب‌شده: {', '.join(f'{n:02d}' for n in sorted(selected)) or 'هیچ‌کدام'}",
-                reply_markup=TelegramInlineKeyboardMarkup(rows)
-            )
-        except Exception:
-            pass
-        return
-
-    if action.startswith("ind_up_all_"):
-        if not is_admin(uid):
-            return
-        try:
-            parent_id = int(action.rsplit("_", 1)[1])
-        except ValueError:
-            return
-        parent = db.execute("SELECT name,planned_episode_count FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL", (parent_id,)).fetchone()
-        if not parent:
-            await q.message.reply_text("سریال انتخاب‌شده در دسترس نیست.")
-            return
-        missing = _episode_missing_slots(parent_id, parent["planned_episode_count"])
-        if not missing:
-            await q.message.reply_text("قسمت خالی برای دریافت وجود ندارد.")
-            return
-        session_id = await _ind_upload_create_session(context.bot, q.message.chat_id, uid, parent_id, len(missing), missing)
-        if not session_id:
-            return
-        context.user_data["ind_upload_session_id"] = session_id
-        context.user_data["admin_state"] = "ind_upload_collect"
-        context.user_data.pop("ind_upload_parent_id", None)
-        context.user_data.pop("ind_upload_selected", None)
-        return
-
-    if action.startswith("ind_up_start_"):
-        if not is_admin(uid):
-            return
-        try:
-            parent_id = int(action.rsplit("_", 1)[1])
-        except ValueError:
-            return
-        selected = sorted(set(context.user_data.get("ind_upload_selected") or []))
-        if int(context.user_data.get("ind_upload_parent_id") or 0) != parent_id or not selected:
-            await q.answer("ابتدا حداقل یک قسمت خالی را انتخاب کنید.", show_alert=True)
-            return
         context.user_data["ind_upload_count_parent"] = parent_id
-        context.user_data["ind_upload_count_selected"] = selected
+        context.user_data["ind_upload_count_selected"] = missing
         context.user_data["admin_state"] = "ind_upload_count"
         await q.message.reply_text(
-            f"از بین {len(selected)} قسمت انتخاب‌شده، چند فایل می‌خواهید دریافت شود؟ فقط تعداد مورد انتظار را وارد کنید.",
+            f"سریال «{parent['name']}» انتخاب شد.\nچند فایل می‌خواهید آپلود کنید؟ فقط تعداد فایل‌ها را وارد کنید.",
             reply_markup=persistent_back_only_keyboard()
         )
         return
-
     if action.startswith("ind_up_assign_"):
         if not is_admin(uid):
             return
@@ -10651,8 +10559,12 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if state == "ind_upload_count":
         raw_count = text_value.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")).replace(",", "").replace("٬", "").strip()
-        selected = context.user_data.get("ind_upload_count_selected") or []
         parent_id = context.user_data.get("ind_upload_count_parent")
+        parent = db.execute(
+            "SELECT planned_episode_count FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
+            (int(parent_id or 0),),
+        ).fetchone()
+        selected = _episode_missing_slots(int(parent_id), parent["planned_episode_count"]) if parent else []
         if not raw_count.isdigit() or not 1 <= int(raw_count) <= len(selected):
             await update.message.reply_text(f"تعداد باید عددی بین ۱ تا {len(selected)} باشد.")
             return

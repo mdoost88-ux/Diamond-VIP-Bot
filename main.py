@@ -5213,17 +5213,8 @@ def _episode_batch_queue_view(collecting, confirming=False):
     waiting = max(0, expected - received)
     counted = min(received, expected)
 
-    target_numbers = collecting.get("target_numbers")
-    if target_numbers is None and collecting.get("parent_id"):
-        parent_row = db.execute(
-            "SELECT planned_episode_count FROM products WHERE id=? AND category='series'",
-            (int(collecting.get("parent_id") or 0),)
-        ).fetchone()
-        target_numbers = _episode_missing_slots(
-            int(collecting.get("parent_id") or 0),
-            parent_row[0] if parent_row else None
-        )
-    remaining_numbers = list(target_numbers or [])[received:]
+    target_numbers = collecting.get("target_numbers") or []
+    remaining_numbers = list(target_numbers)[received:]
     slot_line = "، ".join(f"{int(number):02d}" for number in remaining_numbers) or "همه قسمت‌ها دریافت شده"
     lines = []
     if target_numbers:

@@ -5750,7 +5750,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         session = db.execute("SELECT * FROM independent_upload_sessions WHERE id=? AND admin_id=? AND status='collecting'", (session_id, uid)).fetchone()
         item = db.execute("SELECT * FROM independent_upload_items WHERE id=? AND session_id=?", (item_id, session_id)).fetchone()
-        if not session or not item or number not in _ind_upload_parse_numbers(session["selected_numbers"]):
+        if not session or not item or item["status"] != "pending_number" or number not in _ind_upload_parse_numbers(session["selected_numbers"]):
             await q.answer("این فایل یا شماره دیگر قابل تغییر نیست.", show_alert=True)
             return
         used = db.execute("SELECT 1 FROM independent_upload_items WHERE session_id=? AND status='accepted' AND episode_number=?", (session_id, number)).fetchone()
@@ -5821,7 +5821,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 cur = db.execute(
                     "INSERT INTO products(name,category,price,file_id,file_type,parent_id,active,published_at,source_chat_id,source_message_id,episode_number,file_unique_id,file_name) "
                     "VALUES(?,?,?,?,?,?,1,?,?,?,?,?,?)",
-                    (f"قسمت {int(item['episode_number']):02d}", "episode",
+                    (str(int(item["episode_number"])), "episode",
                      0, item["file_id"], item["file_type"],
                      int(session["parent_id"]), stamp(), int(item["source_chat_id"]),
                      int(item["source_message_id"]), int(item["episode_number"]),

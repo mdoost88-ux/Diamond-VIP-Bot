@@ -102,7 +102,7 @@ class EpisodeQueueViewTests(unittest.TestCase):
             "episode_batch_queue_status_6",
             "episode_batch_cancel_waiting",
             "episode_batch_cancel_all_confirm",
-        }.issubset(callbacks))
+        }.issubset(callbacks), f"missing callbacks: {sorted({"episode_batch_finish_received", "episode_batch_queue_status_6", "episode_batch_cancel_waiting", "episode_batch_cancel_all_confirm"} - callbacks)}; actual: {sorted(callbacks)}")
         self.assertTrue({"home", "back"}.issubset(callbacks))
 
         _, confirm = self.out["confirm"]

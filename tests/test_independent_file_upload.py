@@ -126,6 +126,17 @@ class IndependentUploadIsolationTests(unittest.TestCase):
         self.assertIn("active=1 AND file_id IS NOT NULL", independent)
         self.assertIn("file_unique_id=?) OR (? IS NOT NULL AND file_id=?", independent)
 
+    def test_existing_filename_only_duplicate_rows_are_recovered_when_slot_is_free(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn("def _ind_upload_recover_stale_duplicates(session_id):", source)
+        recovery = source.split("def _ind_upload_recover_stale_duplicates(session_id):", 1)[1].split(
+            "def _ind_upload_status_data(session_id):", 1
+        )[0]
+        self.assertIn("status='duplicate'", recovery)
+        self.assertIn("status='accepted'", recovery)
+        self.assertIn("active=1 AND file_id IS NOT NULL AND episode_number=?", recovery)
+        self.assertIn("_episode_filename_number(item[\"file_name\"])", recovery)
+
     def test_inactive_legacy_rows_do_not_block_empty_episode_slots(self):
         source = SOURCE.read_text(encoding="utf-8")
         media = next(

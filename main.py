@@ -4687,71 +4687,101 @@ def _save_episode_batch_status_reference(collecting):
 
 
 async def _edit_episode_batch_status(bot, collecting, chat_id, text_value, markup=None):
-    """Edit only the recorded progress message; never create replacement messages."""
+    """Edit the canonical progress message, replacing it only after a permanent edit failure."""
     message_id = collecting.get("status_message_id")
     target_chat_id = collecting.get("status_chat_id") or chat_id
     safe_text = clean_user_message_text(text_value)
-
-    if not message_id:
-        log.warning(
-            "Episode batch status message ID is missing (chat_id=%s); no replacement was sent",
-            target_chat_id
-        )
-        return None
+    last_permanent_error = None
 
     for attempt in range(4):
-        try:
-            result = await bot.edit_message_text(
-                chat_id=target_chat_id, message_id=message_id,
-                text=safe_text, reply_markup=markup
-            )
-            collecting["status_chat_id"] = target_chat_id
-            collecting["status_message_id"] = message_id
-            _save_episode_batch_status_reference(collecting)
-            log.debug(
-                "Episode batch status updated successfully "
-                "(chat_id=%s, message_id=%s, attempt=%s)",
-                target_chat_id, message_id, attempt + 1
-            )
-            return result
-        except RetryAfter as exc:
-            delay = getattr(exc, "retry_after", 1)
-            if hasattr(delay, "total_seconds"):
-                delay = delay.total_seconds()
-            log.warning(
-                "Episode batch status rate-limited "
-                "(chat_id=%s, message_id=%s, attempt=%s/4, retry_after=%s)",
-                target_chat_id, message_id, attempt + 1, delay
-            )
-            if attempt < 3:
-                await asyncio.sleep(max(1, float(delay)) + 0.25)
-        except Exception as exc:
-            if "message is not modified" in str(exc).lower():
+        if message_id:
+            try:
+                result = await bot.edit_message_text(
+                    chat_id=target_chat_id, message_id=int(message_id),
+                    text=safe_text, reply_markup=markup
+                )
                 collecting["status_chat_id"] = target_chat_id
-                collecting["status_message_id"] = message_id
+                collecting["status_message_id"] = int(message_id)
                 _save_episode_batch_status_reference(collecting)
                 log.debug(
-                    "Episode batch status already had the requested content "
-                    "(chat_id=%s, message_id=%s)",
-                    target_chat_id, message_id
+                    "Episode batch status updated successfully "
+                    "(chat_id=%s, message_id=%s, attempt=%s)",
+                    target_chat_id, message_id, attempt + 1
                 )
+                return result
+            except RetryAfter as exc:
+                delay = getattr(exc, "retry_after", 1)
+                if hasattr(delay, "total_seconds"):
+                    delay = delay.total_seconds()
+                log.warning(
+                    "Episode batch status rate-limited "
+                    "(chat_id=%s, message_id=%s, attempt=%s/4, retry_after=%s)",
+                    target_chat_id, message_id, attempt + 1, delay
+                )
+                if attempt < 3:
+                    await asyncio.sleep(max(1, float(delay)) + 0.25)
+                    continue
+                # A rate limit is not evidence that the old message is unusable.
                 return None
-            transient = any(token in str(exc).lower() for token in
-                            ("timed out", "timeout", "network", "temporarily unavailable"))
-            if transient and attempt < 3:
-                await asyncio.sleep(1.0 + attempt)
-                continue
-            log.warning(
-                "Could not update episode batch status (chat_id=%s, message_id=%s): %s",
-                target_chat_id, message_id, exc
-            )
-            return None
-    log.error(
-        "Episode batch status update failed after 4 rate-limited attempts "
-        "(chat_id=%s, message_id=%s)",
-        target_chat_id, message_id
-    )
-    return None
+            except Exception as exc:
+                error_text = str(exc).lower()
+                if "message is not modified" in error_text:
+                    collecting["status_chat_id"] = target_chat_id
+                    collecting["status_message_id"] = int(message_id)
+                    _save_episode_batch_status_reference(collecting)
+                    log.debug(
+                        "Episode batch status already had the requested content "
+                        "(chat_id=%s, message_id=%s)",
+                        target_chat_id, message_id
+                    )
+                    return None
+                transient = any(token in error_text for token in
+                                ("timed out", "timeout", "network", "temporarily unavailable"))
+                if transient:
+                    if attempt < 3:
+                        await asyncio.sleep(1.0 + attempt)
+                        continue
+                    # Avoid duplicate status messages when the edit result is uncertain.
+                    log.warning(
+                        "Episode batch status edit outcome is uncertain "
+                        "(chat_id=%s, message_id=%s): %s",
+                        target_chat_id, message_id, exc
+                    )
+                    return None
+                last_permanent_error = exc
+                log.warning(
+                    "Episode batch status message cannot be edited; sending one replacement "
+                    "(chat_id=%s, message_id=%s): %s",
+                    target_chat_id, message_id, exc
+                )
+                break
+        else:
+            last_permanent_error = RuntimeError("status message ID is missing")
+            break
+
+    # Permanent failures (deleted/too-old/uneditable message) get one replacement.
+    # Its ID is persisted so subsequent uploads and refresh clicks target this message.
+    try:
+        sent = await bot.send_message(
+            chat_id=target_chat_id, text=safe_text, reply_markup=markup
+        )
+        collecting["status_chat_id"] = int(getattr(sent, "chat_id", target_chat_id) or target_chat_id)
+        collecting["status_message_id"] = int(sent.message_id)
+        _save_episode_batch_status_reference(collecting)
+        log.info(
+            "Episode batch status replacement created and persisted "
+            "(session_id=%s, chat_id=%s, message_id=%s)",
+            collecting.get("session_id"), collecting["status_chat_id"],
+            collecting["status_message_id"]
+        )
+        return sent
+    except Exception:
+        log.exception(
+            "Could not create replacement episode batch status "
+            "(session_id=%s, previous_message_id=%s, edit_error=%s)",
+            collecting.get("session_id"), message_id, last_permanent_error
+        )
+        return None
 
 
 async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -4849,10 +4879,12 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 None,
             )
             return
-        # Always edit the message containing the clicked button. For an active
-        # session, also persist it so incoming files keep editing this same message.
-        collecting["status_message_id"] = q.message.message_id
-        collecting["status_chat_id"] = q.message.chat_id
+        # Prefer the canonical message reference saved in SQLite. An old button
+        # may remain clickable after Telegram forced a replacement message; never
+        # let that stale click overwrite the newer, persisted message ID.
+        if not collecting.get("status_message_id"):
+            collecting["status_message_id"] = q.message.message_id
+            collecting["status_chat_id"] = q.message.chat_id
         status_text, status_markup = _episode_batch_queue_view(collecting)
         if collecting.get("status") != "collecting":
             # Closed sessions are read-only: retain a refresh button, but do not

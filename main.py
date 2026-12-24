@@ -1072,7 +1072,7 @@ def parse_date(value):
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 # Monthly selection quota: 3 series per month (1–12 months = 3–36); quota resets independently each period.
-def record_vip_subscription_period(user_id, start_date, end_date, months, source="purchase", order_id=None):
+def record_vip_subscription_period(user_id, start_date, end_date, months, source="purchase_v2", order_id=None):
     """Create an independent, non-carrying quota ledger for one subscription purchase."""
     months = max(1, min(12, int(months)))
     db.execute(
@@ -2783,7 +2783,7 @@ def vip_series_earned_in_active_period(user_id, series_id, at_time=None):
         start = period["start_date"]
         # The migration and manual-review sources represent contracts created
         # under the previous program; do not silently change their entitlement rules.
-        preserve_legacy_rule = str(period["source"] or "migration") != "purchase"
+        preserve_legacy_rule = str(period["source"] or "migration") not in ("purchase_v2", "manual_v2")
     elif sub:
         # Accounts without a period ledger are also legacy contracts.
         start = sub["start_date"]
@@ -9573,7 +9573,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 (order["user_id"], stamp(start_date), stamp(end_date))
             )
             quota_period_start = parse_date(existing["end_date"]) if existing and parse_date(existing["end_date"]) > current_time else start_date
-            record_vip_subscription_period(order["user_id"], quota_period_start, end_date, months, "purchase", order_id=oid)
+            record_vip_subscription_period(order["user_id"], quota_period_start, end_date, months, "purchase_v2", order_id=oid)
             db.execute("UPDATE orders SET status='approved' WHERE id=?", (oid,))
             db.execute("UPDATE payment_receipts SET status='approved' WHERE order_id=?", (oid,))
             db.commit()
@@ -10733,7 +10733,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             start=current; end=add_calendar_months(start,months)
         db.execute("INSERT INTO subscriptions(user_id,start_date,end_date,status) VALUES(?,?,?,'active') ON CONFLICT(user_id) DO UPDATE SET start_date=excluded.start_date,end_date=excluded.end_date,status='active'",(user_id,stamp(start),stamp(end)))
         quota_period_start = parse_date(sub["end_date"]) if sub and parse_date(sub["end_date"]) > current else start
-        record_vip_subscription_period(user_id, quota_period_start, end, months, "manual")
+        record_vip_subscription_period(user_id, quota_period_start, end, months, "manual_v2")
         log_admin(update.effective_user.id,"manual_vip_grant",f"user={user_id}, months={months}, end={stamp(end)}"); db.commit(); clear_transient_flow_state(context)
         invite_text=''
         if CHANNEL_ID:

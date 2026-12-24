@@ -400,15 +400,29 @@ def _restore_database_from_telegram_backup(target_path=None, channel_id=None,
     if not pinned:
         raise RuntimeError("No pinned Diamond VIP database backup was found in the private channel.")
     caption = pinned.get("caption") or ""
-    if DB_BACKUP_MARKER not in caption:
-        raise RuntimeError("The pinned channel message is not a Diamond VIP database backup.")
-    digest_match = re.search(r"\bsha256=([0-9a-f]{64})\b", caption)
-    size_match = re.search(r"\bbytes=(\d+)\b", caption)
     document = pinned.get("document") or {}
     file_id = document.get("file_id")
-    declared_size = int(size_match.group(1)) if size_match else None
-    if not digest_match or not size_match or not file_id:
-        raise RuntimeError("The pinned backup metadata is incomplete.")
+    if not file_id:
+        raise RuntimeError("The pinned backup has no downloadable document.")
+
+    # New-format backups require marker, SHA-256 and declared-size verification.
+    # Legacy SQLite archives are accepted only as explicitly named SQLite documents.
+    is_legacy = DB_BACKUP_MARKER not in caption
+    digest_match = re.search(r"\bsha256=([0-9a-f]{64})\b", caption)
+    size_match = re.search(r"\bbytes=(\d+)\b", caption)
+    if is_legacy:
+        filename = str(document.get("file_name") or "")
+        if os.path.splitext(filename)[1].lower() not in {".sqlite3", ".sqlite", ".db"}:
+            raise RuntimeError("The pinned legacy backup must have a SQLite filename.")
+        telegram_size = document.get("file_size")
+        if telegram_size is None:
+            raise RuntimeError("The pinned legacy backup has no declared file size.")
+        declared_size = int(telegram_size)
+    else:
+        declared_size = int(size_match.group(1)) if size_match else None
+        if not digest_match or not size_match:
+            raise RuntimeError("The pinned backup metadata is incomplete.")
+
     if declared_size is None or declared_size <= 0 or declared_size > DB_BACKUP_MAX_BYTES:
         raise RuntimeError("The pinned backup exceeds Telegram's supported restore size.")
     telegram_size = document.get("file_size")
@@ -431,14 +445,14 @@ def _restore_database_from_telegram_backup(target_path=None, channel_id=None,
         with open(temporary_path, "rb") as source:
             for chunk in iter(lambda: source.read(1024 * 1024), b""):
                 digest.update(chunk)
-        if digest.hexdigest() != digest_match.group(1):
+        if not is_legacy and digest.hexdigest() != digest_match.group(1):
             raise RuntimeError("Downloaded backup SHA-256 verification failed.")
         valid, reason = _db_validate_file(temporary_path)
         if not valid:
             raise RuntimeError("Downloaded backup failed SQLite/schema validation: " + reason)
         os.replace(temporary_path, target_path)
-        log.info("DB_BACKUP_RESTORED channel=%s bytes=%s sha256=%s",
-                 channel_id, actual_size, digest.hexdigest())
+        log.info("DB_BACKUP_RESTORED channel=%s bytes=%s sha256=%s legacy=%s",
+                 channel_id, actual_size, digest.hexdigest(), is_legacy)
         return True
     finally:
         try:

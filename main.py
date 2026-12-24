@@ -4883,7 +4883,7 @@ def _find_episode_duplicate(parent_id, file_id=None, file_unique_id=None, file_n
                             exclude_session_id=None):
     """Find the same upload in this series, optionally excluding the caller's own batch queue."""
     products = db.execute(
-        "SELECT id,episode_number,name,file_name,active,file_id,file_unique_id "
+        "SELECT id,episode_number,name,active,file_id,file_unique_id "
         "FROM products WHERE parent_id=? AND category='episode' AND deleted_at IS NULL ORDER BY id",
         (int(parent_id),),
     ).fetchall()
@@ -5437,6 +5437,26 @@ def _ind_upload_parse_numbers(value):
     return result
 
 
+def _ind_upload_find_active_identity_duplicate(parent_id, file_id=None, file_unique_id=None):
+    """Find only a real, active archived copy by Telegram identity.
+
+    Filename matches and legacy upload queues are intentionally excluded:
+    an inactive/deleted placeholder must not block a genuinely empty slot.
+    """
+    if not file_id and not file_unique_id:
+        return None
+    row = db.execute(
+        "SELECT id,episode_number,name,file_name,active,file_id,file_unique_id "
+        "FROM products WHERE parent_id=? AND category='episode' "
+        "AND deleted_at IS NULL AND active=1 AND ("
+        "(? IS NOT NULL AND file_id=?) OR "
+        "(? IS NOT NULL AND file_unique_id=?)) "
+        "ORDER BY id LIMIT 1",
+        (int(parent_id), file_id, file_id, file_unique_id, file_unique_id),
+    ).fetchone()
+    return dict(row) if row else None
+
+
 def _ind_upload_classify_number(filename, selected_numbers, used_numbers, expected_count, accepted_count):
     """Return (number, status, reason); never infer a slot from receive order."""
     number = _episode_filename_number(filename)
@@ -5778,8 +5798,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 ).fetchone()
                 if exists:
                     raise RuntimeError(f"Episode slot {item['episode_number']} was filled before finalization")
-                duplicate_now = _find_episode_duplicate(
-                    int(session["parent_id"]), item["file_id"], item["file_unique_id"], item["file_name"]
+                duplicate_now = _ind_upload_find_active_identity_duplicate(
+                    int(session["parent_id"]), item["file_id"], item["file_unique_id"]
                 )
                 if duplicate_now:
                     raise RuntimeError("Uploaded file became a duplicate before finalization")
@@ -12058,32 +12078,19 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ).fetchone()
         if already:
             return
-        duplicate = _find_episode_duplicate(int(session["parent_id"]), file_id, file_unique_id, file_name)
+        # Independent uploads must not consult legacy queues or filename matches.
+        # Only an active archived copy with the same Telegram identity is a duplicate.
+        duplicate = _ind_upload_find_active_identity_duplicate(
+            int(session["parent_id"]), file_id, file_unique_id
+        )
         if not duplicate:
-            normalized_name = _normalize_episode_filename(file_name)
-            duplicate_row = None
-            if file_unique_id:
-                duplicate_row = db.execute(
-                    "SELECT file_name FROM independent_upload_items WHERE session_id=? AND file_unique_id=? LIMIT 1",
-                    (int(session["id"]), file_unique_id),
-                ).fetchone()
-            if not duplicate_row and file_id:
-                duplicate_row = db.execute(
-                    "SELECT file_name FROM independent_upload_items WHERE session_id=? AND file_id=? LIMIT 1",
-                    (int(session["id"]), file_id),
-                ).fetchone()
-            if not duplicate_row and normalized_name:
-                prior_names = db.execute(
-                    "SELECT file_name FROM independent_upload_items WHERE session_id=? AND file_name IS NOT NULL",
-                    (int(session["id"]),),
-                ).fetchall()
-                duplicate_row = next(
-                    (row for row in prior_names
-                     if _normalize_episode_filename(row["file_name"]) == normalized_name),
-                    None,
-                )
+            duplicate_row = db.execute(
+                "SELECT id FROM independent_upload_items WHERE session_id=? AND "
+                "((? IS NOT NULL AND file_id=?) OR (? IS NOT NULL AND file_unique_id=?)) LIMIT 1",
+                (int(session["id"]), file_id, file_id, file_unique_id, file_unique_id),
+            ).fetchone()
             if duplicate_row:
-                duplicate = {"file_name": duplicate_row["file_name"], "name": "فایل تکراری در همین صف"}
+                duplicate = {"id": duplicate_row["id"], "name": "همین فایل قبلاً در این صف دریافت شده است"}
         selected_numbers = _ind_upload_parse_numbers(session["selected_numbers"])
         accepted_rows = db.execute(
             "SELECT episode_number FROM independent_upload_items WHERE session_id=? AND status='accepted'",
@@ -12097,7 +12104,7 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         if duplicate:
             item_status, number = "duplicate", None
-            reason = "این فایل یا نام آن قبلاً در آرشیو یا صف قدیمی همین سریال ثبت شده است."
+            reason = "همین فایل قبلاً در آرشیو فعال یا همین صف دریافت شده است."
         db.execute(
             "INSERT OR IGNORE INTO independent_upload_items(session_id,episode_number,file_id,file_type,file_unique_id,file_name,source_chat_id,source_message_id,status,note) "
             "VALUES(?,?,?,?,?,?,?,?,?,?)",

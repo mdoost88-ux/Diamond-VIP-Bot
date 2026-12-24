@@ -5480,6 +5480,14 @@ def _ind_upload_recover_stale_duplicates(session_id):
         number = _episode_filename_number(item["file_name"])
         if number is None or number not in selected or number in used:
             continue
+        same_session_file = db.execute(
+            "SELECT 1 FROM independent_upload_items WHERE session_id=? AND status='accepted' "
+            "AND ((? IS NOT NULL AND file_unique_id=?) OR (? IS NOT NULL AND file_id=?)) LIMIT 1",
+            (int(session_id), item["file_unique_id"], item["file_unique_id"],
+             item["file_id"], item["file_id"]),
+        ).fetchone()
+        if same_session_file:
+            continue
         occupied = db.execute(
             "SELECT 1 FROM products WHERE parent_id=? AND category='episode' "
             "AND deleted_at IS NULL AND active=1 AND file_id IS NOT NULL AND episode_number=? LIMIT 1",

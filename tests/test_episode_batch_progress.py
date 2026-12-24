@@ -150,8 +150,7 @@ class EpisodeBatchProgressTests(unittest.TestCase):
         })
 
         self.assertEqual(text.splitlines(), [
-            "تعداد کل فایل‌ها: 3",
-            "دریافتی: 2",
+            "دریافت‌شده: 2",
             "باقی‌مانده: 1",
         ])
         self.assertNotIn("episode_01.mp4", text)
@@ -165,8 +164,7 @@ class EpisodeBatchProgressTests(unittest.TestCase):
         })
 
         self.assertEqual(text.splitlines(), [
-            "تعداد کل فایل‌ها: 3",
-            "دریافتی: 0",
+            "دریافت‌شده: 0",
             "باقی‌مانده: 3",
         ])
 

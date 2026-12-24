@@ -41,6 +41,21 @@ class TelegramDatabaseBackupTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stdout + "\n" + result.stderr)
 
+    def test_explicit_db_path_ignores_unrelated_working_directory_database(self):
+        script = r'''
+import sqlite3, tempfile, main
+from pathlib import Path
+# Simulate an unrelated checkout/archive in cwd while DB_PATH points elsewhere.
+c = sqlite3.connect("diamond.db")
+c.execute("CREATE TABLE unrelated (value TEXT)")
+c.commit(); c.close()
+target = Path(main.DB_PATH)
+assert not target.exists()
+main._diagnose_database_candidates(target, enforce_selected_path=True)
+assert not target.exists(), "diagnostics must not create or replace the configured database"
+'''
+        self.run_isolated(script)
+
     def test_database_validator_requires_integrity_and_core_schema(self):
         script = r'''
 import sqlite3, tempfile, main

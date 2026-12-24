@@ -39,6 +39,11 @@ class LegacyEpisodeUploadRegressionTests(unittest.TestCase):
         self.assertIn('context.user_data["admin_state"] = None', self.source[retired:legacy])
         self.assertIn("return", self.source[retired:legacy])
 
+    def test_stale_independent_text_state_is_cleared(self):
+        marker = 'if state in ("ind_upload_collect", "ind_upload_count"):'
+        self.assertIn(marker, self.source)
+        self.assertIn("مسیر مستقل آپلود فایل دیگر فعال نیست.", self.source)
+
     def test_independent_database_tables_are_retained_without_deletion(self):
         self.assertIn("CREATE TABLE IF NOT EXISTS independent_upload_sessions", self.source)
         self.assertIn("CREATE TABLE IF NOT EXISTS independent_upload_items", self.source)

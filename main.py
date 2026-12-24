@@ -5800,6 +5800,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if len(items) != int(session["expected_count"]) or int(pending):
             await q.answer("ابتدا تعداد فایل‌ها را کامل و فایل‌های نامعتبر را تعیین تکلیف کنید.", show_alert=True)
             return
+        created_episodes = []
         try:
             db.execute("BEGIN IMMEDIATE")
             for item in items:
@@ -5809,26 +5810,56 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 ).fetchone()
                 if exists:
                     raise RuntimeError(f"Episode slot {item['episode_number']} was filled before finalization")
-                db.execute(
+                cur = db.execute(
                     "INSERT INTO products(name,category,price,file_id,file_type,parent_id,active,published_at,source_chat_id,source_message_id,episode_number,file_unique_id,file_name) "
                     "VALUES(?,?,?,?,?,?,1,?,?,?,?,?,?)",
                     (f"قسمت {int(item['episode_number']):02d}", "episode",
-                     int(get_series_episode_base_price()), item["file_id"], item["file_type"],
+                     0, item["file_id"], item["file_type"],
                      int(session["parent_id"]), stamp(), int(item["source_chat_id"]),
                      int(item["source_message_id"]), int(item["episode_number"]),
                      item["file_unique_id"], item["file_name"]),
                 )
+                created_episodes.append((int(cur.lastrowid), int(item["episode_number"])))
+            log_admin(uid, "independent_add_episodes",
+                      f"series_id={int(session['parent_id'])}; session_id={session_id}; "
+                      f"episodes={[number for _episode_id, number in created_episodes]}")
             db.execute("UPDATE independent_upload_sessions SET status='completed',updated_at=? WHERE id=?", (stamp(), session_id))
             db.commit()
-        except Exception as exc:
+        except Exception:
             db.rollback()
             log.exception("Independent upload finalization failed session=%s", session_id)
             await q.answer("ثبت در آرشیو انجام نشد؛ اطلاعات صف حفظ شده است.", show_alert=True)
             return
         context.user_data.pop("admin_state", None)
         context.user_data.pop("ind_upload_session_id", None)
+        buyer_sent = buyer_failed = vip_eligible = vip_sent = vip_failed = 0
+        for episode_id, episode_number in created_episodes:
+            buyers = db.execute(
+                "SELECT DISTINCT user_id FROM orders WHERE product_id=? AND status='approved'",
+                (int(session["parent_id"]),),
+            ).fetchall()
+            for buyer in buyers:
+                try:
+                    await context.bot.send_message(
+                        chat_id=buyer["user_id"],
+                        text=(f"📺 قسمت جدید سریال «{session['parent_name']}» اضافه شد: قسمت {episode_number:02d}\n"
+                              "برای دریافت این قسمت، همان لینک اختصاصی کل سریال را که هنگام خرید دریافت کردید باز کنید."),
+                        protect_content=int(buyer["user_id"]) != int(ADMIN_ID),
+                    )
+                    log_content_delivery(buyer["user_id"], episode_id, "purchase", "new_episode_notice")
+                    buyer_sent += 1
+                except Exception:
+                    buyer_failed += 1
+                    log.exception("Independent upload buyer notice failed user=%s episode=%s", buyer["user_id"], episode_id)
+            vip_stats = await deliver_new_content_to_active_vips(context, episode_id, notify_admin=False)
+            if vip_stats:
+                vip_eligible += int(vip_stats.get("eligible", 0))
+                vip_sent += int(vip_stats.get("sent", 0))
+                vip_failed += int(vip_stats.get("failed", 0))
         await q.edit_message_text(
-            f"✅ {len(items)} قسمت با شماره‌های مطابق نام فایل در آرشیو سریال «{session['parent_name']}» ثبت شد."
+            f"✅ {len(created_episodes)} قسمت با شماره‌های مطابق نام فایل در آرشیو سریال «{session['parent_name']}» ثبت شد.\n\n"
+            f"خریداران دارای خرید تأییدشده — موفق: {buyer_sent} | ناموفق: {buyer_failed}\n"
+            f"مشترکان VIP واجد شرایط — {vip_eligible} | ارسال موفق: {vip_sent} | ناموفق/در صف تلاش مجدد: {vip_failed}"
         )
         return
 

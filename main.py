@@ -5021,24 +5021,26 @@ async def _finish_episode_batch_job(context: ContextTypes.DEFAULT_TYPE, user_id=
             combined.append({"kind": "new", "batch_index": index,
                              "episode_name": str(auto_number) if auto_number > 0 else "", **item})
     available_slots = _episode_missing_slots(parent_id, parent["planned_episode_count"])
-    next_slot_index = 0
-    occupied = set(range(1, int(parent["planned_episode_count"] or 0) + 1)) - set(available_slots)
+    occupied = {
+        int(row[0]) for row in db.execute(
+            "SELECT episode_number FROM products WHERE parent_id=? AND category='episode' "
+            "AND deleted_at IS NULL AND episode_number BETWEEN 1 AND 9999",
+            (int(parent_id),)
+        ).fetchall() if row[0] is not None
+    }
     for item in combined:
         if item.get("kind") == "existing":
             item["new_number"] = item["old_number"]
         elif item.get("kind") == "new":
-            # The admin's upload order maps directly onto the next missing
-            # planned episode numbers. Filename numbers never override the
-            # explicit empty-slot sequence in this flow.
-            if next_slot_index >= len(available_slots):
+            # Use only the number extracted from this file's own filename.
+            # Upload order must never determine an episode number.
+            number = int(item.get("episode_number") or 0)
+            if number < 1:
                 item["kind"] = "duplicate_number"
-                item["invalid_reason"] = "برای این سریال قسمت خالی دیگری باقی نمانده است"
-                continue
-            number = int(available_slots[next_slot_index])
-            next_slot_index += 1
-            if number in occupied:
+                item["invalid_reason"] = "شماره قسمت از نام این فایل قابل تشخیص نیست"
+            elif number in occupied:
                 item["kind"] = "duplicate_number"
-                item["invalid_reason"] = f"شماره قسمت {number:02d} در زمان دریافت اشغال شده است"
+                item["invalid_reason"] = f"شماره قسمت {number:02d} قبلاً اشغال شده است"
             else:
                 occupied.add(number)
                 item["episode_number"] = number
@@ -5208,17 +5210,25 @@ def _episode_missing_slots(parent_id, planned_count=None):
 
 def _episode_batch_queue_view(collecting, confirming=False):
     """Build a compact live upload status using the persisted received-file count."""
+    session_id = collecting.get("session_id")
     received = len(collecting.get("items", []))
+    if session_id:
+        try:
+            received = int(db.execute(
+                "SELECT COUNT(*) FROM episode_batch_items WHERE session_id=?",
+                (int(session_id),)
+            ).fetchone()[0] or 0)
+        except Exception:
+            log.exception("Could not read persisted episode batch progress session=%s", session_id)
     expected = max(1, int(collecting.get("expected_count", received or 1)))
     waiting = max(0, expected - received)
     counted = min(received, expected)
 
     target_numbers = collecting.get("target_numbers") or []
-    remaining_numbers = list(target_numbers)[received:]
-    slot_line = "، ".join(f"{int(number):02d}" for number in remaining_numbers) or "همه قسمت‌ها دریافت شده"
+    slot_line = "، ".join(f"{int(number):02d}" for number in target_numbers)
     lines = []
     if target_numbers:
-        lines.append(f"همه قسمت‌های خالی در صف: {slot_line}")
+        lines.append(f"شماره قسمت‌های خالی: {slot_line}")
     lines.extend([
         f"تعداد کل فایل‌ها: {expected}",
         f"دریافتی: {received}",
@@ -5676,6 +5686,32 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["admin_state"] = "episode_single_number"
         await q.message.reply_text("شماره صحیح قسمت را وارد کنید (۱ تا ۹۹۹۹). پس از بررسی، دوباره تأیید می‌گیرید.",
                                    reply_markup=persistent_back_only_keyboard())
+        return
+
+    if action.startswith("episode_batch_start_count_"):
+        if not is_admin(uid):
+            return
+        try:
+            parent_id = int(action.rsplit("_", 1)[1])
+        except (TypeError, ValueError):
+            return
+        parent = db.execute(
+            "SELECT id,name,planned_episode_count FROM products "
+            "WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
+            (parent_id,)
+        ).fetchone()
+        missing_slots = _episode_missing_slots(parent_id, parent["planned_episode_count"]) if parent else []
+        if not parent or not missing_slots:
+            await q.message.reply_text("قسمت خالی برای دریافت وجود ندارد.")
+            return
+        context.user_data["pending_parent_series"] = int(parent_id)
+        context.user_data["pending_episode_batch_slots"] = missing_slots
+        context.user_data["admin_state"] = "episode_batch_count_input"
+        await q.message.reply_text(
+            f"چند فایل می‌خواهید برای سریال «{parent['name']}» دریافت کنید؟ "
+            f"از ۱ تا {len(missing_slots)} عدد وارد کنید.",
+            reply_markup=persistent_back_only_keyboard()
+        )
         return
 
     if action.startswith("episode_batch_start_all_"):
@@ -8362,13 +8398,24 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             prompt_text = (
                 f"سریال انتخاب شد: «{parent['name']}».\n\n"
                 f"قسمت‌های خالی: {slot_text}\n\n"
-                "با انتخاب «همه قسمت‌های خالی»، ارسال فایل‌ها آغاز می‌شود. "
-                "هر فایل به‌ترتیب روی شماره خالی بعدی قرار می‌گیرد؛ هر تعداد فایل خواستید بفرستید."
+                "برای دریافت همه قسمت‌های خالی، گزینه «همه قسمت‌های خالی» را بزنید؛ "
+                "یا تعداد دلخواه فایل را جداگانه مشخص کنید."
             )
         else:
             prompt_text = (
                 f"سریال انتخاب شد: «{parent['name']}».\n\n"
                 "قسمت خالیِ مشخصی برای این سریال پیدا نشد. تعداد کل قسمت‌های سریال را در تنظیمات آرشیو بررسی کنید."
+            )
+        if missing_slots:
+            buttons.insert(1, [InlineKeyboardButton(
+                "🔢 تعیین تعداد فایل دلخواه",
+                callback_data=f"episode_batch_start_count_{series_id}"
+            )])
+            prompt_text = (
+                f"سریال انتخاب شد: «{parent['name']}».\n\n"
+                f"قسمت‌های خالی: {slot_text}\n\n"
+                "اگر «همه قسمت‌های خالی» را انتخاب کنید، تعداد فایل‌ها خودکار محاسبه می‌شود. "
+                "در غیر این صورت تعداد فایل دلخواه را وارد کنید."
             )
         buttons.append([InlineKeyboardButton("🔙 بازگشت", callback_data="back")])
         context.user_data["admin_state"] = None
@@ -10358,20 +10405,21 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if state == "episode_batch_count_input":
-        raw_count = text_value.replace(",", "").replace("٬", "").strip()
-        if not raw_count.isdigit() or not 1 <= int(raw_count) <= 100:
-            await update.message.reply_text("لطفاً فقط یک عدد صحیح از ۱ تا ۱۰۰ وارد کنید. مثلاً ۵۰")
+        raw_count = text_value.strip().translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")).replace(",", "").replace("٬", "")
+        parent_id = context.user_data.get("pending_parent_series")
+        parent = db.execute("SELECT id,name,planned_episode_count FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL", (parent_id,)).fetchone()
+        missing_slots = _episode_missing_slots(int(parent_id), parent["planned_episode_count"]) if parent else []
+        if not raw_count.isdigit() or not 1 <= int(raw_count) <= min(100, len(missing_slots)):
+            await update.message.reply_text(f"لطفاً عددی از ۱ تا {min(100, len(missing_slots))} وارد کنید.")
             return
         expected = int(raw_count)
-        parent_id = context.user_data.get("pending_parent_series")
-        parent = db.execute("SELECT id,name FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL", (parent_id,)).fetchone()
         if not parent:
             context.user_data.pop("admin_state", None)
             await update.message.reply_text("سریال انتخاب‌شده در دسترس نیست؛ دوباره سریال را انتخاب کنید.")
             return
         cur = db.execute("INSERT INTO episode_batch_sessions(parent_id,expected_count,status,created_at,updated_at) VALUES(?,?,'collecting',?,?)", (int(parent_id), expected, stamp(), stamp()))
         db.commit()
-        collecting = {"session_id": int(cur.lastrowid), "parent_id": int(parent_id), "parent_name": parent["name"], "items": [], "expected_count": expected}
+        collecting = {"session_id": int(cur.lastrowid), "parent_id": int(parent_id), "parent_name": parent["name"], "items": [], "expected_count": expected, "target_numbers": missing_slots}
         context.user_data["episode_batch_collect"] = collecting
         context.user_data["admin_state"] = "episode_batch_collect"
         status_text, status_markup = _episode_batch_queue_view(collecting)

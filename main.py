@@ -5674,7 +5674,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["ind_upload_count_selected"] = missing
         context.user_data["admin_state"] = "ind_upload_count"
         await q.message.reply_text(
-            f"چند فایل می‌خواهید آپلود کنید؟ عددی بین ۱ تا {min(100, len(missing))} وارد کنید.",
+            f"چند فایل می‌خواهید آپلود کنید؟ عددی بین ۱ تا {len(missing)} وارد کنید.",
             reply_markup=persistent_back_only_keyboard()
         )
         return
@@ -10622,8 +10622,8 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             (int(parent_id or 0),),
         ).fetchone()
         selected = _episode_missing_slots(int(parent_id), parent["planned_episode_count"]) if parent else []
-        if not raw_count.isdigit() or not 1 <= int(raw_count) <= min(100, len(selected)):
-            await update.message.reply_text(f"تعداد باید عددی بین ۱ تا {min(100, len(selected))} باشد.")
+        if not raw_count.isdigit() or not 1 <= int(raw_count) <= len(selected):
+            await update.message.reply_text(f"تعداد باید عددی بین ۱ تا {len(selected)} باشد.")
             return
         session_id = await _ind_upload_create_session(
             context.bot, update.effective_chat.id, update.effective_user.id,

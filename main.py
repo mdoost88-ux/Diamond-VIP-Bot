@@ -4414,7 +4414,7 @@ def _episode_batch_preview(state):
     if pending_items:
         keyboard.append([InlineKeyboardButton("🔢 باز کردن آرشیو برای تعیین شماره فایل‌های محفوظ‌شده", callback_data=f"archive_open_{int(state['parent_id'])}")])
     keyboard.append([InlineKeyboardButton("❌ لغو گروه", callback_data="episode_batch_cancel")])
-    return "\n".join(lines), InlineKeyboardMarkup(keyboard)
+    return "\n".join(lines), TelegramInlineKeyboardMarkup(keyboard)
 
 
 async def _finish_episode_batch_job(context: ContextTypes.DEFAULT_TYPE, user_id=None, chat_id=None):
@@ -5388,21 +5388,60 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     reply_markup=queue_markup,
                 )
             except Exception as exc:
+                error_text = str(exc).lower()
                 log.exception(
                     "Could not update the existing partial-upload status message "
                     "(chat_id=%s, message_id=%s, session_id=%s)",
                     raw_q.message.chat_id, raw_q.message.message_id, session_id
                 )
+                uneditable = any(token in error_text for token in (
+                    "message can't be edited", "message to edit not found",
+                    "message identifier is not specified"
+                ))
+                if uneditable:
+                    try:
+                        sent = await context.bot.send_message(
+                            chat_id=raw_q.message.chat_id,
+                            text=final_text + "\n\n📥 آپلود هنوز باز است؛ فایل‌های ثبت‌شده در آرشیو قرار گرفتند. "
+                                 "فایل‌های باقی‌مانده را هر زمان آماده شد ارسال کنید.\n\n" + queue_text,
+                            reply_markup=queue_markup,
+                        )
+                        collecting["status_chat_id"] = sent.chat_id
+                        collecting["status_message_id"] = sent.message_id
+                        _save_episode_batch_status_reference(collecting)
+                    except Exception:
+                        log.exception(
+                            "Could not send fallback partial-upload status "
+                            "(chat_id=%s, session_id=%s)",
+                            raw_q.message.chat_id, session_id
+                        )
         else:
             try:
                 await raw_q.message.edit_text(final_text)
             except Exception as exc:
-                if "message is not modified" not in str(exc).lower():
+                error_text = str(exc).lower()
+                if "message is not modified" not in error_text:
                     log.exception(
                         "Could not update the existing bulk episode final summary "
                         "(chat_id=%s, message_id=%s)",
                         raw_q.message.chat_id, raw_q.message.message_id
                     )
+                    uneditable = any(token in error_text for token in (
+                        "message can't be edited", "message to edit not found",
+                        "message identifier is not specified"
+                    ))
+                    if uneditable:
+                        try:
+                            await context.bot.send_message(
+                                chat_id=raw_q.message.chat_id,
+                                text=final_text,
+                            )
+                        except Exception:
+                            log.exception(
+                                "Could not send fallback bulk episode final summary "
+                                "(chat_id=%s, message_id=%s)",
+                                raw_q.message.chat_id, raw_q.message.message_id
+                            )
         return
 
     # Navigation history stores only page-level actions, never payment/admin mutations.
@@ -8357,7 +8396,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                ORDER BY s.end_date DESC LIMIT 30"""
         ).fetchall()
         if not rows:
-            await q.message.reply_text("هنوز اشتراک VIP ثبت نشده است.")
+            await q.edit_message_text(text="هنوز اشتراک VIP ثبت نشده است.")
             return
         lines = ["👑 مدیریت اشتراک‌های VIP (۳۰ مورد آخر):"]
         current = now()
@@ -8426,21 +8465,23 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     delivery_date = format_jalali_date(delivery_row["sent_at"]) if delivery_row["sent_at"] else "ارسال نشده"
                     lines.append(f"  {delivery_row['name']} | {delivery_row['status']} | {delivery_date} | تکرار: {delivery_row['resend_count']}")
         report = "\n".join(lines)
+        report_chunks = []
         chunk = ""
         for report_line in report.splitlines():
             candidate = f"{chunk}\n{report_line}" if chunk else report_line
             if len(candidate) > 3500 and chunk:
-                await q.message.reply_text(chunk)
+                report_chunks.append(chunk)
                 chunk = report_line
             else:
                 chunk = candidate
         if chunk:
-            await q.message.reply_text(chunk)
-        if control_buttons:
-            await q.message.reply_text(
-                "مدیریت سریع وضعیت اشتراک‌ها:",
-                reply_markup=InlineKeyboardMarkup(control_buttons)
-            )
+            report_chunks.append(chunk)
+        # Keep earlier report sections as separate messages only when needed;
+        # render the final section and its controls in the existing menu message.
+        for report_chunk in report_chunks[:-1]:
+            await q.message.reply_text(report_chunk)
+        final_markup = TelegramInlineKeyboardMarkup(control_buttons) if control_buttons else None
+        await q.edit_message_text(text=report_chunks[-1], reply_markup=final_markup)
         return
 
     if action == "receipt_archive":

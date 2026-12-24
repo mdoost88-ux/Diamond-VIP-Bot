@@ -10226,6 +10226,17 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     state = context.user_data.get("admin_state")
     text_value = (update.message.text or "").strip()
+    if state in ("ind_upload_collect", "ind_upload_count"):
+        for key in (
+            "ind_upload_parent_id", "ind_upload_selected", "ind_upload_count_parent",
+            "ind_upload_count_selected", "ind_upload_session_id",
+        ):
+            context.user_data.pop(key, None)
+        context.user_data["admin_state"] = None
+        await update.message.reply_text(
+            "مسیر مستقل آپلود فایل دیگر فعال نیست. برای افزودن قسمت، از پنل مدیریت وارد «افزودن قسمت» شوید."
+        )
+        return
     if not admin_can_text_state(update.effective_user.id, state):
         await update.message.reply_text("سطح دسترسی شما برای این عملیات کافی نیست.")
         return

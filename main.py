@@ -528,6 +528,9 @@ async def _create_telegram_database_backup(bot, reason="automatic", skip_if_clea
 
             old_chat = await bot.get_chat(DB_BACKUP_CHANNEL_ID)
             old_pinned = old_chat.pinned_message
+            old_document = getattr(old_pinned, "document", None) if old_pinned else None
+            old_caption = str(getattr(old_pinned, "caption", "") or "") if old_pinned else ""
+            old_filename = str(getattr(old_document, "file_name", "") or "") if old_document else ""
             caption = (
                 f"{DB_BACKUP_MARKER} sha256={checksum} bytes={backup_size}\\n"
                 f"Diamond VIP verified SQLite backup; reason={reason}"
@@ -538,12 +541,9 @@ async def _create_telegram_database_backup(bot, reason="automatic", skip_if_clea
 
             if old_pinned:
                 # Keep the existing channel post and its pin; only replace its media.
-                old_document = getattr(old_pinned, "document", None)
-                old_filename = str(getattr(old_document, "file_name", "") or "").lower()
-                old_caption = str(getattr(old_pinned, "caption", "") or "")
                 if not old_document or not (
                     DB_BACKUP_MARKER in old_caption
-                    or old_filename.endswith((".sqlite3", ".sqlite", ".db"))
+                    or old_filename.lower().endswith((".sqlite3", ".sqlite", ".db"))
                 ):
                     raise RuntimeError(
                         "The pinned channel message is not a recognized SQLite backup; refusing to overwrite it."
@@ -594,8 +594,21 @@ async def _create_telegram_database_backup(bot, reason="automatic", skip_if_clea
                 or f"bytes={backup_size}" not in (verified_pin.caption or "")
                 or (verified_size is not None and int(verified_size) != backup_size)
             ):
+                if old_pinned and old_document:
+                    try:
+                        await bot.edit_message_media(
+                            chat_id=DB_BACKUP_CHANNEL_ID,
+                            message_id=old_pinned.message_id,
+                            media=InputMediaDocument(
+                                media=old_document.file_id,
+                                filename=old_filename or "database-backup.sqlite3",
+                                caption=old_caption,
+                            ),
+                        )
+                    except Exception:
+                        log.exception("Could not restore the previous media after backup verification failed")
                 raise RuntimeError(
-                    "The updated pinned database backup could not be verified; the previous message was retained."
+                    "The updated pinned database backup could not be verified; rollback was attempted."
                 )
 
             _DB_CHANGE_TRACKING["backed_up_revision"] = max(

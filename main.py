@@ -253,11 +253,10 @@ def _diagnose_database_candidates(selected_path=None, enforce_selected_path=Fals
         ("persistent_volume", Path("/app/data/diamond.db")),
         ("legacy_data", Path("/data/diamond.db")),
     ]
-    # An explicitly configured DB_PATH is authoritative. A coincidental
-    # diamond.db in the process working directory (for example, the source
-    # checkout during tests) must not be treated as a recoverable archive.
-    if not os.getenv("DB_PATH"):
-        candidates.append(("working_directory", working_dir / "diamond.db"))
+    # The working-directory database may be the only surviving archive
+    # after a redeploy. Inspect it even when DB_PATH is explicitly configured:
+    # startup must refuse to create an empty database while that archive exists.
+    candidates.append(("working_directory", working_dir / "diamond.db"))
     seen = set()
     existing_files = []
     log.info(

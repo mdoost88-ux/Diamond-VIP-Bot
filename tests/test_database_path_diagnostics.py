@@ -108,5 +108,40 @@ class DatabasePathDiagnosticsTests(unittest.TestCase):
             self.assertFalse(missing.exists())
 
 
+    def test_nested_sqlite_archive_is_discovered_and_inspected_read_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive_dir = root / "volume" / "archives"
+            archive_dir.mkdir(parents=True)
+            archive = archive_dir / "diamond.db.backup-20261224.sqlite3"
+            connection = sqlite3.connect(archive)
+            connection.execute("CREATE TABLE users (id INTEGER PRIMARY KEY)")
+            connection.execute("INSERT INTO users(id) VALUES (11)")
+            connection.commit()
+            connection.close()
+            before = archive.read_bytes()
+            env = os.environ.copy()
+            env.update({
+                "DB_PATH": str(root / "missing.db"),
+                "TELEGRAM_BOT_TOKEN": "123456:CI_DUMMY_TOKEN",
+                "ADMIN_ID": "9286109408",
+                "CARD_NUMBER": "0000000000000000",
+                "VIP_CHANNEL_ID": "",
+            })
+            script = (
+                "import main; "
+                f"main._diagnose_database_candidates({str(root / 'missing.db')!r})"
+            )
+            result = subprocess.run(
+                [sys.executable, "-c", script], cwd=root, env=env,
+                capture_output=True, text=True, timeout=45,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + "\\n" + result.stderr)
+            self.assertIn(str(archive), result.stderr)
+            self.assertIn("'users': 1", result.stderr)
+            self.assertEqual(archive.read_bytes(), before)
+
+
+
 if __name__ == "__main__":
     unittest.main()

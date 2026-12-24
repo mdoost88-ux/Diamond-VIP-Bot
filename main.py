@@ -499,8 +499,10 @@ async def _create_telegram_database_backup(bot, reason="automatic", skip_if_clea
             )
             os.close(fd)
 
-            # Flush pending writes before taking the SQLite online-backup snapshot.
-            db.commit()
+            # Never commit another handler's in-flight transaction from this background job.
+            # Wait for the owning operation to commit, then snapshot only durable state.
+            if db.in_transaction:
+                raise RuntimeError("A database transaction is still active; retry after it commits.")
             snapshot_revision = _DB_CHANGE_TRACKING["revision"]
             backup_db = sqlite3.connect(backup_path)
             db.backup(backup_db)
@@ -607,6 +609,8 @@ async def _create_telegram_database_backup(bot, reason="automatic", skip_if_clea
 
 async def refresh_telegram_database_backup(context: ContextTypes.DEFAULT_TYPE):
     """Debounce committed DB changes and retry Telegram backup failures automatically."""
+    if db.in_transaction:
+        return
     revision = _DB_CHANGE_TRACKING["revision"]
     if revision <= _DB_CHANGE_TRACKING["backed_up_revision"]:
         return

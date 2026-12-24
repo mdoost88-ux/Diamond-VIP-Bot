@@ -432,6 +432,31 @@ asyncio.run(run())
 '''
         self.run_isolated(script)
 
+    def test_backup_does_not_commit_another_handler_transaction(self):
+        script = r'''
+import asyncio
+from types import SimpleNamespace
+import main
+
+main.DB_BACKUP_CHANNEL_ID = -1001234567890
+
+class FakeBot:
+    async def get_chat(self, **kwargs):
+        raise AssertionError("backup must wait while a transaction is active")
+
+async def run():
+    before_revision = main._DB_CHANGE_TRACKING["revision"]
+    main.db.execute("INSERT INTO settings(key,value) VALUES('backup_pending_test','uncommitted')")
+    assert main.db.in_transaction
+    await main.refresh_telegram_database_backup(SimpleNamespace(bot=FakeBot()))
+    assert main.db.in_transaction, "the backup worker must not commit another handler's transaction"
+    assert main._DB_CHANGE_TRACKING["revision"] == before_revision
+    main.db.rollback()
+
+asyncio.run(run())
+'''
+        self.run_isolated(script)
+
     def test_auto_refresh_is_scheduled_and_skips_a_clean_database(self):
         source = (ROOT / "main.py").read_text(encoding="utf-8")
         self.assertIn("run_repeating(refresh_telegram_database_backup, interval=10, first=20)", source)

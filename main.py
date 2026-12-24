@@ -1072,7 +1072,7 @@ def parse_date(value):
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 # Monthly selection quota: 3 series per month (1–12 months = 3–36); quota resets independently each period.
-def record_vip_subscription_period(user_id, start_date, end_date, months, source="purchase", order_id=None):
+def record_vip_subscription_period(user_id, start_date, end_date, months, source="purchase_v2", order_id=None):
     """Create an independent, non-carrying quota ledger for one subscription purchase."""
     months = max(1, min(12, int(months)))
     db.execute(
@@ -2764,49 +2764,67 @@ def record_vip_series_start(user_id, series_id, episode_id=None, at_time=None):
 
 
 def vip_series_earned_in_active_period(user_id, series_id, at_time=None):
-    """True when the series or any available episode was published during this active subscription."""
+    """Check when the series itself (or, for migrated legacy contracts, an episode) was published.
+
+    Periods migrated from the previous subscription system retain their former
+    publication rule. New-policy periods earn automatic access only when the
+    series itself is published during that period; a new episode of an older
+    series does not create a new automatic series entitlement.
+    """
     at_time = at_time or now()
     period = current_vip_period(user_id, at_time)
-    sub = db.execute("SELECT start_date FROM subscriptions WHERE user_id=? AND status='active'", (int(user_id),)).fetchone()
+    sub = db.execute(
+        "SELECT start_date FROM subscriptions WHERE user_id=? AND status='active'",
+        (int(user_id),)
+    ).fetchone()
     if not period and not subscription_is_valid(user_id, at_time):
         return False
     if period:
         start = period["start_date"]
+        # The migration and manual-review sources represent contracts created
+        # under the previous program; do not silently change their entitlement rules.
+        preserve_legacy_rule = str(period["source"] or "migration") not in ("purchase_v2", "manual_v2")
     elif sub:
+        # Accounts without a period ledger are also legacy contracts.
         start = sub["start_date"]
+        preserve_legacy_rule = True
     else:
         return False
+
     end = stamp(at_time)
-    row = db.execute("""SELECT 1 FROM products s
-        WHERE s.id=? AND s.category='series' AND s.active=1 AND s.deleted_at IS NULL
-        AND s.published_at IS NOT NULL AND s.published_at>=? AND s.published_at<=?
-        UNION ALL
-        SELECT 1 FROM products e WHERE e.parent_id=? AND e.category='episode'
-        AND e.active=1 AND e.deleted_at IS NULL AND e.file_id IS NOT NULL
-        AND e.published_at IS NOT NULL AND e.published_at>=? AND e.published_at<=?
-        LIMIT 1""", (int(series_id), start, end, int(series_id), start, end)).fetchone()
+    if preserve_legacy_rule:
+        row = db.execute("""SELECT 1 FROM products s
+            WHERE s.id=? AND s.category='series' AND s.active=1 AND s.deleted_at IS NULL
+            AND s.published_at IS NOT NULL AND s.published_at>=? AND s.published_at<=?
+            UNION ALL
+            SELECT 1 FROM products e WHERE e.parent_id=? AND e.category='episode'
+            AND e.active=1 AND e.deleted_at IS NULL AND e.file_id IS NOT NULL
+            AND e.published_at IS NOT NULL AND e.published_at>=? AND e.published_at<=?
+            LIMIT 1""", (int(series_id), start, end, int(series_id), start, end)).fetchone()
+    else:
+        row = db.execute("""SELECT 1 FROM products s
+            WHERE s.id=? AND s.category='series' AND s.active=1 AND s.deleted_at IS NULL
+            AND s.published_at IS NOT NULL AND s.published_at>=? AND s.published_at<=?
+            LIMIT 1""", (int(series_id), start, end)).fetchone()
     return bool(row)
 
 
 def vip_series_auto_eligible(user_id, series_id, at_time=None):
-    """VIP content is never auto-entitled: every series consumes an explicit quota selection.
-
-    New series remain visible in the catalog. A subscriber must select one during
-    an active period; the resulting period-linked entitlement then survives expiry.
-    """
-    return False
+    """Apply the publication rule belonging to this user's active subscription period."""
+    return vip_series_earned_in_active_period(user_id, series_id, at_time)
 
 
 def has_vip_series_grace(user_id, series_id):
-    """Keep post-expiry access only when a specific subscription period earned it.
+    """Continue only period-scoped entitlements that were recorded while access was valid.
 
-    Unscoped legacy progress is not an authorization source; unmatched legacy
-    rows must be reviewed/migrated before they can grant post-expiry access.
+    A period-progress row is written only after a quota selection or a qualifying
+    automatic entitlement. Requiring the parent period (rather than a selection
+    row) also preserves automatic entitlements earned by new series during a
+    subscription, including after that subscription expires.
     """
     return bool(db.execute(
         "SELECT 1 FROM vip_series_period_progress v "
-        "JOIN vip_period_selections s ON s.user_id=v.user_id "
-        "AND s.period_id=v.period_id AND s.series_id=v.series_id "
+        "JOIN vip_subscription_periods p ON p.id=v.period_id AND p.user_id=v.user_id "
         "WHERE v.user_id=? AND v.series_id=? LIMIT 1",
         (int(user_id), int(series_id))
     ).fetchone())
@@ -9555,7 +9573,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 (order["user_id"], stamp(start_date), stamp(end_date))
             )
             quota_period_start = parse_date(existing["end_date"]) if existing and parse_date(existing["end_date"]) > current_time else start_date
-            record_vip_subscription_period(order["user_id"], quota_period_start, end_date, months, "purchase", order_id=oid)
+            record_vip_subscription_period(order["user_id"], quota_period_start, end_date, months, "purchase_v2", order_id=oid)
             db.execute("UPDATE orders SET status='approved' WHERE id=?", (oid,))
             db.execute("UPDATE payment_receipts SET status='approved' WHERE order_id=?", (oid,))
             db.commit()
@@ -10715,7 +10733,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             start=current; end=add_calendar_months(start,months)
         db.execute("INSERT INTO subscriptions(user_id,start_date,end_date,status) VALUES(?,?,?,'active') ON CONFLICT(user_id) DO UPDATE SET start_date=excluded.start_date,end_date=excluded.end_date,status='active'",(user_id,stamp(start),stamp(end)))
         quota_period_start = parse_date(sub["end_date"]) if sub and parse_date(sub["end_date"]) > current else start
-        record_vip_subscription_period(user_id, quota_period_start, end, months, "manual")
+        record_vip_subscription_period(user_id, quota_period_start, end, months, "manual_v2")
         log_admin(update.effective_user.id,"manual_vip_grant",f"user={user_id}, months={months}, end={stamp(end)}"); db.commit(); clear_transient_flow_state(context)
         invite_text=''
         if CHANNEL_ID:

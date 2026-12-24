@@ -78,7 +78,7 @@ class UploadDiagnosticsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             env = dict(os.environ, DB_PATH=os.path.join(tmp, "t.db"),
                        TELEGRAM_BOT_TOKEN="000:TEST", ADMIN_ID="1")
-            res = subprocess.run([sys.executable, "-c", CHILD, str(ROOT)], env=env,
+            res = subprocess.run([sys.executable, "-c", CHILD, str(ROOT)], cwd=tmp, env=env,
                                  capture_output=True, text=True, timeout=120)
         line = next((l for l in res.stdout.splitlines() if l.startswith("JSON:")), None)
         if line is None:

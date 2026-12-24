@@ -87,6 +87,7 @@ with tempfile.TemporaryDirectory() as d:
             target = Path(tmp) / "restored.sqlite3"
             script = rf'''
 import shutil, main, sqlite3
+from pathlib import Path
 source = {str(source)!r}
 target = {str(target)!r}
 caption = "DIAMOND_DB_BACKUP:v1 sha256={digest} bytes={len(payload)}"
@@ -98,6 +99,7 @@ def api(method, data):
     raise AssertionError(method)
 def download(file_path, destination):
     assert file_path == "mock/file.sqlite3"
+    assert Path(destination).parent == Path(target).parent
     shutil.copyfile(source, destination)
 assert main._restore_database_from_telegram_backup(
     target, channel_id=-1001234567890, api_call=api, download_file=download
@@ -118,6 +120,7 @@ c.close()
             target = Path(tmp) / "restored.sqlite3"
             script = rf'''
 import shutil, main, sqlite3
+from pathlib import Path
 source = {str(source)!r}
 target = {str(target)!r}
 def api(method, data):
@@ -131,6 +134,7 @@ def api(method, data):
     raise AssertionError(method)
 def download(file_path, destination):
     assert file_path == "mock/legacy.sqlite3"
+    assert Path(destination).parent == Path(target).parent
     shutil.copyfile(source, destination)
 assert main._restore_database_from_telegram_backup(
     target, channel_id=-1001234567890, api_call=api, download_file=download

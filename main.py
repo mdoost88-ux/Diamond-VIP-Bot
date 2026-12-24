@@ -434,7 +434,7 @@ def _restore_database_from_telegram_backup(target_path=None, channel_id=None,
         raise RuntimeError("Telegram did not provide a downloadable backup file.")
     parent = os.path.dirname(os.path.abspath(target_path)) or "."
     os.makedirs(parent, exist_ok=True)
-    fd, temporary_path = _db_tempfile.mkstemp(prefix="diamond-db-restore-", suffix=".sqlite3", dir="/tmp")
+    fd, temporary_path = _db_tempfile.mkstemp(prefix="diamond-db-restore-", suffix=".sqlite3", dir=parent)
     os.close(fd)
     try:
         download_file(file_path, temporary_path)

@@ -90,12 +90,34 @@ c.close()
 '''
             self.run_isolated(script)
 
+
+    def test_valid_existing_database_is_not_replaced_or_downloaded(self):
+        script = r'''
+import sqlite3, tempfile, main
+from pathlib import Path
+with tempfile.TemporaryDirectory() as d:
+    p = Path(d) / "valid.sqlite3"
+    c = sqlite3.connect(p)
+    for name in ("users", "products", "orders", "subscriptions", "admin_logs"):
+        c.execute(f"CREATE TABLE {name} (value TEXT)")
+    c.commit(); c.close()
+    before = p.read_bytes()
+    def forbidden_api(method, data):
+        raise AssertionError("Telegram must not be contacted for a valid DB")
+    assert main._restore_database_from_telegram_backup(
+        p, channel_id=-1001234567890, api_call=forbidden_api
+    ) is False
+    assert p.read_bytes() == before
+'''
+        self.run_isolated(script)
+
     def test_bad_hash_never_replaces_existing_database(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "source.sqlite3"
             payload = make_database(source, "untrusted")
             target = Path(tmp) / "existing.sqlite3"
-            original = make_database(target, "keep-me")
+            original = b"keep-me-existing-file"
+            target.write_bytes(original)
             script = rf'''
 import shutil, main
 source = {str(source)!r}

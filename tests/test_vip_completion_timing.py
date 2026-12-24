@@ -8,60 +8,173 @@ from pathlib import Path
 SOURCE = Path(__file__).resolve().parents[1] / "main.py"
 
 
-def load_helper(db, status):
+def load_helpers(db, period=None, subscription_valid=True):
     tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
-    node = next(
-        item for item in tree.body
-        if isinstance(item, ast.FunctionDef) and item.name == "vip_series_auto_eligible"
-    )
+    nodes = [
+        next(
+            item for item in tree.body
+            if isinstance(item, ast.FunctionDef) and item.name == name
+        )
+        for name in ("vip_series_earned_in_active_period", "vip_series_auto_eligible")
+    ]
+    def current_period(user_id, at_time=None):
+        if period is None:
+            return None
+        start = datetime.fromisoformat(period["start_date"])
+        end = datetime.fromisoformat(period["end_date"])
+        value = at_time or datetime.fromisoformat("2026-12-08T10:30:00+00:00")
+        return period if start <= value < end else None
     namespace = {
         "db": db,
-        "now": lambda: datetime.fromisoformat("2026-12-08T12:00:00+00:00"),
-        "current_vip_period": lambda user_id, at_time=None: {
-            "start_date": "2026-12-08T10:00:00+00:00"
-        },
-        "parse_date": datetime.fromisoformat,
-        "get_series_status": lambda series_id: status,
+        "now": lambda: datetime.fromisoformat("2026-12-08T10:30:00+00:00"),
+        "current_vip_period": current_period,
+        "subscription_is_valid": lambda user_id, at_time=None: subscription_valid,
+        "stamp": lambda value=None: (value or datetime.fromisoformat(
+            "2026-12-08T10:30:00+00:00"
+        )).isoformat(),
     }
-    exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), namespace)
-    return namespace["vip_series_auto_eligible"]
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), str(SOURCE), "exec"), namespace)
+    return namespace["vip_series_auto_eligible"], namespace["vip_series_earned_in_active_period"]
 
 
 class VipCompletionTimingTests(unittest.TestCase):
     def setUp(self):
         self.db = sqlite3.connect(":memory:")
         self.db.row_factory = sqlite3.Row
+        self.db.executescript("""
+            CREATE TABLE products (
+                id INTEGER PRIMARY KEY, category TEXT, active INTEGER,
+                deleted_at TEXT, published_at TEXT, parent_id INTEGER, file_id TEXT
+            );
+            CREATE TABLE subscriptions (
+                user_id INTEGER PRIMARY KEY, start_date TEXT, status TEXT
+            );
+        """)
         self.db.execute(
-            "CREATE TABLE series_completion(series_id INTEGER PRIMARY KEY, completed_at TEXT)"
+            "INSERT INTO subscriptions VALUES(42,'2026-12-08T10:00:00+00:00','active')"
         )
+        self.period = {
+            "id": 5,
+            "user_id": 42,
+            "start_date": "2026-12-08T10:00:00+00:00",
+            "end_date": "2026-12-08T12:00:00+00:00",
+            "source": "purchase",
+        }
 
     def tearDown(self):
         self.db.close()
 
-    def eligible(self, completed_at):
-        self.db.execute("DELETE FROM series_completion")
+    def add_series(self, published_at=None):
         self.db.execute(
-            "INSERT INTO series_completion(series_id,completed_at) VALUES(7,?)",
-            (completed_at,),
+            "INSERT OR REPLACE INTO products VALUES(7,'series',1,NULL,?,NULL,NULL)",
+            (published_at,),
         )
         self.db.commit()
-        return load_helper(self.db, "completed")(42, 7)
 
-    def test_completed_before_subscription_start_is_not_auto_delivered(self):
-        self.assertFalse(self.eligible("2026-12-08T09:59:59+00:00"))
+    def add_episode(self, published_at):
+        self.db.execute(
+            "INSERT OR REPLACE INTO products VALUES(70,'episode',1,NULL,?,7,'telegram-file')",
+            (published_at,),
+        )
+        self.db.commit()
 
-    def test_completion_at_exact_subscription_start_is_not_auto_delivered(self):
-        self.assertFalse(self.eligible("2026-12-08T10:00:00+00:00"))
+    def eligible(self, source, series_published_at=None, episode_published_at=None,
+                 subscription_valid=True):
+        self.db.execute("DELETE FROM products")
+        self.add_series(series_published_at)
+        if episode_published_at:
+            self.add_episode(episode_published_at)
+        period = dict(self.period, source=source) if source is not None else None
+        helper, earned = load_helpers(self.db, period, subscription_valid)
+        at_time = datetime.fromisoformat("2026-12-08T10:30:00+00:00")
+        return helper(42, 7, at_time), earned(42, 7, at_time)
 
-    def test_completion_after_subscription_start_still_requires_explicit_quota_selection(self):
-        self.assertFalse(self.eligible("2026-12-08T10:00:01+00:00"))
+    def test_new_purchase_period_auto_qualifies_series_published_during_period(self):
+        eligible, earned = self.eligible(
+            "purchase", series_published_at="2026-12-08T10:10:00+00:00"
+        )
+        self.assertTrue(eligible)
+        self.assertTrue(earned)
 
-    def test_ongoing_series_still_requires_explicit_quota_selection(self):
-        helper = load_helper(self.db, "ongoing")
-        self.assertFalse(helper(42, 7))
+    def test_new_purchase_period_does_not_auto_qualify_old_series_for_new_episode(self):
+        eligible, earned = self.eligible(
+            "purchase",
+            series_published_at="2026-12-08T09:00:00+00:00",
+            episode_published_at="2026-12-08T10:10:00+00:00",
+        )
+        self.assertFalse(eligible)
+        self.assertFalse(earned)
+
+    def test_migrated_previous_contract_keeps_old_episode_publication_rule(self):
+        eligible, earned = self.eligible(
+            "migration",
+            series_published_at="2026-12-08T09:00:00+00:00",
+            episode_published_at="2026-12-08T10:10:00+00:00",
+        )
+        self.assertTrue(eligible)
+        self.assertTrue(earned)
+
+    def test_manually_reviewed_previous_contract_keeps_old_publication_rule(self):
+        eligible, earned = self.eligible(
+            "manual_migration_review",
+            series_published_at="2026-12-08T09:00:00+00:00",
+            episode_published_at="2026-12-08T10:10:00+00:00",
+        )
+        self.assertTrue(eligible)
+        self.assertTrue(earned)
+
+    def test_legacy_contract_without_period_ledger_keeps_previous_rule(self):
+        eligible, earned = self.eligible(
+            None,
+            series_published_at="2026-12-08T09:00:00+00:00",
+            episode_published_at="2026-12-08T10:10:00+00:00",
+        )
+        self.assertTrue(eligible)
+        self.assertTrue(earned)
+
+    def test_expired_contract_cannot_earn_new_automatic_entitlement(self):
+        eligible, earned = self.eligible(
+            "purchase",
+            series_published_at="2026-12-08T10:10:00+00:00",
+            subscription_valid=False,
+        )
+        self.assertFalse(eligible)
+        self.assertFalse(earned)
 
 
+class VipSeriesGraceLedgerTests(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.db.executescript("""
+            CREATE TABLE vip_subscription_periods (
+                id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL
+            );
+            CREATE TABLE vip_series_period_progress (
+                user_id INTEGER NOT NULL, series_id INTEGER NOT NULL,
+                period_id INTEGER NOT NULL
+            );
+        """)
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        node = next(
+            item for item in tree.body
+            if isinstance(item, ast.FunctionDef) and item.name == "has_vip_series_grace"
+        )
+        namespace = {"db": self.db}
+        exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), namespace)
+        self.has_grace = namespace["has_vip_series_grace"]
 
+    def tearDown(self):
+        self.db.close()
+
+    def test_period_progress_is_sufficient_for_auto_earned_grace_without_quota_selection(self):
+        self.db.execute("INSERT INTO vip_subscription_periods VALUES(5,42)")
+        self.db.execute("INSERT INTO vip_series_period_progress VALUES(42,7,5)")
+        self.assertTrue(self.has_grace(42, 7))
+
+    def test_orphan_or_other_users_period_progress_does_not_grant_grace(self):
+        self.db.execute("INSERT INTO vip_subscription_periods VALUES(5,99)")
+        self.db.execute("INSERT INTO vip_series_period_progress VALUES(42,7,5)")
+        self.assertFalse(self.has_grace(42, 7))
 class CompletedSeriesBackfillTests(unittest.IsolatedAsyncioTestCase):
     async def test_backfill_includes_historical_periods_but_respects_period_and_review_bounds(self):
         db = sqlite3.connect(":memory:")

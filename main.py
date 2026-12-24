@@ -235,87 +235,135 @@ ADMIN_ID = int(os.getenv("ADMIN_ID", str(DIAMOND_OWNER_ID)))
 CARD_NUMBER = os.getenv("CARD_NUMBER", "شماره کارت تنظیم نشده")
 CHANNEL_ID = os.getenv("VIP_CHANNEL_ID")
 def _diagnose_database_candidates(selected_path=None, enforce_selected_path=False):
-    """Log database locations and inspect existing SQLite files without writing to them."""
+    """Discover and inspect SQLite archives without modifying any candidate."""
     from pathlib import Path
 
     selected = Path(selected_path or DB_PATH).expanduser()
-    try:
-        selected_resolved = selected.resolve()
-    except Exception:
-        selected_resolved = selected
+    selected_resolved = selected.resolve()
     working_dir = Path.cwd()
-    candidates = [
-        ("selected", selected),
-        ("persistent_volume", Path("/app/data/diamond.db")),
-        ("legacy_data", Path("/data/diamond.db")),
-        ("working_directory", working_dir / "diamond.db"),
-    ]
+    persistent_root = Path("/app/data")
+    candidates = []
     seen = set()
-    existing_files = []
+
+    def add_candidate(label, path):
+        try:
+            resolved = Path(path).expanduser().resolve()
+        except Exception:
+            resolved = Path(path)
+        identity = str(resolved)
+        if identity not in seen:
+            seen.add(identity)
+            candidates.append((label, resolved))
+
+    add_candidate("selected", selected_resolved)
+    add_candidate("persistent_volume_default", persistent_root / "diamond.db")
+    add_candidate("legacy_data_default", Path("/data/diamond.db"))
+    add_candidate("working_directory_default", working_dir / "diamond.db")
+
+    # Search only the application and persistent-volume areas. Skip dependency,
+    # VCS, and cache trees; bound traversal to avoid an unbounded filesystem scan.
+    scan_roots = [persistent_root, Path("/app"), working_dir, selected_resolved.parent]
+    excluded = {".git", ".venv", "venv", "__pycache__", "site-packages", "node_modules"}
+    scanned = set()
+    for root in scan_roots:
+        try:
+            root = root.resolve()
+        except Exception:
+            continue
+        if not root.is_dir() or str(root) in scanned:
+            continue
+        scanned.add(str(root))
+        for current, dirs, files in os.walk(root):
+            relative_depth = len(Path(current).relative_to(root).parts)
+            dirs[:] = [d for d in dirs if d not in excluded] if relative_depth < 6 else []
+            if relative_depth > 6:
+                continue
+            for filename in files:
+                lower = filename.lower()
+                if not (lower.endswith((".db", ".sqlite", ".sqlite3")) or ".backup-" in lower):
+                    continue
+                add_candidate("discovered", Path(current) / filename)
+                if len(candidates) >= 1000:
+                    break
+            if len(candidates) >= 1000:
+                break
+        if len(candidates) >= 1000:
+            log.warning("DB_DIAGNOSTIC_SCAN_LIMIT reached=1000")
+            break
+
     log.info(
         "DB_DIAGNOSTIC_START selected_path=%s cwd=%s app_data_dir_exists=%s "
         "data_dir_exists=%s",
-        selected, working_dir, Path("/app/data").is_dir(), Path("/data").is_dir()
+        selected_resolved, working_dir, persistent_root.is_dir(), Path("/data").is_dir()
+    )
+    existing_valid = []
+    important_tables = (
+        "products", "users", "subscriptions", "orders", "payment_receipts",
+        "vip_deliveries", "episode_deliveries", "episodes", "series"
     )
     for label, candidate in candidates:
-        try:
-            resolved = candidate.resolve()
-        except Exception:
-            resolved = candidate
-        identity = str(resolved)
-        if identity in seen:
+        if not candidate.is_file():
+            log.info("DB_DIAGNOSTIC_CANDIDATE label=%s path=%s exists=false", label, candidate)
             continue
-        seen.add(identity)
-        if not resolved.is_file():
-            log.info("DB_DIAGNOSTIC_CANDIDATE label=%s path=%s exists=false", label, resolved)
-            continue
-        existing_files.append((label, resolved))
         try:
-            size = resolved.stat().st_size
-            # mode=ro is essential: this diagnostic must never create or modify a DB.
-            uri = resolved.as_uri() + "?mode=ro"
-            connection = sqlite3.connect(uri, uri=True, timeout=2)
+            with candidate.open("rb") as handle:
+                if handle.read(16) != b"SQLite format 3\x00":
+                    continue
+            size = candidate.stat().st_size
+            uri = candidate.as_uri() + "?mode=ro"
+            connection = sqlite3.connect(uri, uri=True, timeout=3)
             try:
                 integrity = connection.execute("PRAGMA integrity_check").fetchone()[0]
-                tables = [
-                    row[0] for row in connection.execute(
-                        "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
-                    ).fetchall()
-                ]
+                tables = [row[0] for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
+                ).fetchall()]
+                counts = {}
+                for table in important_tables:
+                    if table in tables:
+                        safe_table = table.replace('"', '""')
+                        counts[table] = connection.execute(
+                            'SELECT COUNT(*) FROM "' + safe_table + '"'
+                        ).fetchone()[0]
             finally:
                 connection.close()
+            existing_valid.append(candidate)
             log.info(
                 "DB_DIAGNOSTIC_CANDIDATE label=%s path=%s exists=true size_bytes=%s "
-                "integrity=%s table_count=%s tables=%s",
-                label, resolved, size, integrity, len(tables), ",".join(tables[:80])
+                "integrity=%s table_count=%s row_counts=%s",
+                label, candidate, size, integrity, len(tables), counts
             )
         except Exception as exc:
             log.warning(
                 "DB_DIAGNOSTIC_CANDIDATE label=%s path=%s exists=true inspection_error=%s",
-                label, resolved, exc
+                label, candidate, exc
             )
 
-    # On real startup, never let SQLite silently create a blank database when
-    # the configured path is missing but an existing archive is found elsewhere.
-    alternatives = [
-        (label, path) for label, path in existing_files
-        if path != selected_resolved
-    ]
-    if enforce_selected_path and not selected_resolved.is_file() and alternatives:
-        locations = ", ".join(f"{label}:{path}" for label, path in alternatives)
-        log.critical(
-            "DB_DIAGNOSTIC_REFUSING_EMPTY_DATABASE selected_path=%s existing_alternatives=%s",
-            selected_resolved, locations
+    alternatives = [path for path in existing_valid if path != selected_resolved]
+    if enforce_selected_path and not selected_resolved.is_file():
+        persistent_selected = (
+            selected_resolved == persistent_root.resolve()
+            or persistent_root.resolve() in selected_resolved.parents
         )
-        raise RuntimeError(
-            "Configured database is missing while an existing database was found at "
-            f"{locations}; refusing to create an empty database."
-        )
-
+        if alternatives or (persistent_selected and persistent_root.is_dir()
+                            and os.getenv("ALLOW_EMPTY_DB") != "1"):
+            locations = ", ".join(str(path) for path in alternatives) or "no valid SQLite archive found"
+            log.critical(
+                "DB_DIAGNOSTIC_REFUSING_EMPTY_DATABASE selected_path=%s alternatives=%s",
+                selected_resolved, locations
+            )
+            raise RuntimeError(
+                "Configured database is missing; refusing to create an empty database. "
+                f"Discovered archives: {locations}. Set ALLOW_EMPTY_DB=1 only for an intentional fresh install."
+            )
     log.info("DB_DIAGNOSTIC_END")
 
 
-DB_PATH = os.getenv("DB_PATH", "/data/diamond.db" if os.path.isdir("/data") else "diamond.db")
+
+DB_PATH = os.getenv("DB_PATH") or (
+    "/app/data/diamond.db" if os.path.isdir("/app/data")
+    else "/data/diamond.db" if os.path.isdir("/data")
+    else "diamond.db"
+)
 os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
 if CHANNEL_ID and CHANNEL_ID.lstrip("-").isdigit():
     CHANNEL_ID = int(CHANNEL_ID)

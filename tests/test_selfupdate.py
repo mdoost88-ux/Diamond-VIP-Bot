@@ -76,6 +76,30 @@ CHILD = textwrap.dedent(r'''
     out["check_invalid"] = cycle(t2, b"print('hi')")
     def boom(*a): raise OSError("network down")
     out["check_fetch_fail"] = cycle(t2, boom)
+    from urllib.error import HTTPError
+    def missing(*a): raise HTTPError("https://api.github.com/repos/private/repo/contents/main.py", 404, "Not Found", {}, None)
+    def forbidden(*a): raise HTTPError("https://api.github.com/repos/private/repo/contents/main.py", 403, "Forbidden", {}, None)
+    out["check_404"] = cycle(t2, missing)
+    out["check_403"] = cycle(t2, forbidden)
+
+    # Automatic fetch failures notify the owner once without exposing credentials.
+    sent[:] = []
+    m._SELFUPDATE_LAST_ERROR = {"value": None}
+    original_check = m.selfupdate_check
+    async def missing_check(ctx): return "fetch_not_found"
+    m.selfupdate_check = missing_check
+    async def exercise_auto_notice():
+        await m.selfupdate_job(Ctx())
+        await m.selfupdate_job(Ctx())
+        out["auto_notice_count"] = len(sent)
+        out["auto_notice_text"] = sent[-1] if sent else ""
+        async def recovered(ctx): return "up_to_date"
+        m.selfupdate_check = recovered
+        await m.selfupdate_job(Ctx())
+        out["auto_notice_cleared"] = m._SELFUPDATE_LAST_ERROR["value"] is None
+    asyncio.run(exercise_auto_notice())
+    m.selfupdate_check = original_check
+
     t3 = os.path.join(tmp, "d.py"); open(t3, "wb").write(old)
     json.dump({"sha": hashlib.sha256(new).hexdigest()}, open(t3 + ".update-blocked.json", "w"))
     out["check_blocked"] = cycle(t3, new)
@@ -178,6 +202,11 @@ class SelfUpdateTests(unittest.TestCase):
         self.assertTrue(o["check_new_written"])
         self.assertEqual(o["check_invalid"], ["invalid", 0])
         self.assertEqual(o["check_fetch_fail"], ["fetch_failed", 0])
+        self.assertEqual(o["check_404"], ["fetch_not_found", 0])
+        self.assertEqual(o["check_403"], ["fetch_forbidden", 0])
+        self.assertEqual(o["auto_notice_count"], 1)
+        self.assertIn("AUTO_UPDATE_TOKEN", o["auto_notice_text"])
+        self.assertTrue(o["auto_notice_cleared"])
         self.assertEqual(o["check_blocked"], ["blocked", 0])
         self.assertTrue(o["blocked_untouched"])
 

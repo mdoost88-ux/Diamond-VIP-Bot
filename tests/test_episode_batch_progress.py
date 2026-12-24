@@ -85,6 +85,7 @@ class EpisodeBatchProgressTests(unittest.TestCase):
                 status TEXT,
                 status_chat_id INTEGER,
                 status_message_id INTEGER,
+                status_received_count INTEGER NOT NULL DEFAULT -1,
                 updated_at TEXT
             )
         """)
@@ -435,6 +436,7 @@ class AdminMediaUploadIntegrationTests(unittest.TestCase):
                 status TEXT,
                 status_chat_id INTEGER,
                 status_message_id INTEGER,
+                status_received_count INTEGER NOT NULL DEFAULT -1,
                 updated_at TEXT,
                 parent_id INTEGER,
                 expected_count INTEGER
@@ -759,3 +761,141 @@ class RefreshCallbackAcknowledgementTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FakeRefreshBot:
+    def __init__(self, error=None):
+        self.error = error
+        self.edits = []
+
+    async def edit_message_text(self, **kwargs):
+        self.edits.append(kwargs)
+        if self.error:
+            raise self.error
+        return SimpleNamespace(message_id=kwargs["message_id"])
+
+
+def load_refresh_job(db):
+    tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+    wanted = {
+        "_load_episode_batch_collecting",
+        "_episode_batch_queue_view",
+        "_save_episode_batch_status_reference",
+        "_edit_episode_batch_status",
+        "refresh_episode_batch_statuses",
+    }
+    nodes = [
+        node for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name in wanted
+    ]
+    if {node.name for node in nodes} != wanted:
+        raise AssertionError("Missing SQLite-backed episode refresh helper")
+
+    namespace = {
+        "db": db,
+        "stamp": lambda: "2026-12-24T12:00:00+00:00",
+        "_episode_filename_number": lambda value: 1,
+        "InlineKeyboardButton": FakeButton,
+        "TelegramInlineKeyboardMarkup": FakeMarkup,
+        "clean_user_message_text": lambda value: value,
+        "RetryAfter": FakeRetryAfter,
+        "ContextTypes": SimpleNamespace(DEFAULT_TYPE=object),
+        "asyncio": asyncio,
+        "log": logging.getLogger("episode_batch_auto_refresh_test"),
+    }
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), str(SOURCE), "exec"), namespace)
+    return namespace["refresh_episode_batch_statuses"]
+
+
+class AutomaticEpisodeBatchRefreshTests(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript("""
+            CREATE TABLE products (
+                id INTEGER PRIMARY KEY, name TEXT, category TEXT,
+                active INTEGER, deleted_at TEXT
+            );
+            CREATE TABLE episode_batch_sessions (
+                id INTEGER PRIMARY KEY, parent_id INTEGER, expected_count INTEGER,
+                status TEXT, status_chat_id INTEGER, status_message_id INTEGER,
+                status_received_count INTEGER NOT NULL DEFAULT -1, updated_at TEXT
+            );
+            CREATE TABLE episode_batch_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER,
+                file_id TEXT, file_type TEXT, source_chat_id INTEGER,
+                source_message_id INTEGER, file_unique_id TEXT, file_name TEXT
+            );
+            INSERT INTO products VALUES (7, 'آزمایش سریال', 'series', 1, NULL);
+            INSERT INTO episode_batch_sessions
+                VALUES (11,7,3,'collecting',100,200,0,'2026-12-24T11:00:00+00:00');
+            INSERT INTO episode_batch_items
+                (session_id,file_id,file_type,source_chat_id,source_message_id,file_unique_id,file_name)
+                VALUES (11,'f1','document',100,501,'u1','episode_01.mp4');
+        """)
+        self.refresh = load_refresh_job(self.db)
+
+    def tearDown(self):
+        self.db.close()
+
+    def test_job_updates_original_status_message_and_marks_rendered_count(self):
+        bot = FakeRefreshBot()
+        asyncio.run(self.refresh(SimpleNamespace(bot=bot)))
+        self.assertEqual(len(bot.edits), 1)
+        self.assertEqual(bot.edits[0]["chat_id"], 100)
+        self.assertEqual(bot.edits[0]["message_id"], 200)
+        self.assertEqual(bot.edits[0]["text"].splitlines(), [
+            "تعداد کل فایل‌ها: 3", "دریافتی: 1", "باقی‌مانده: 2"
+        ])
+        self.assertEqual(
+            self.db.execute("SELECT status_received_count FROM episode_batch_sessions WHERE id=11").fetchone()[0],
+            1,
+        )
+        asyncio.run(self.refresh(SimpleNamespace(bot=bot)))
+        self.assertEqual(len(bot.edits), 1)
+
+    def test_failed_edit_is_retried_on_next_tick(self):
+        failing_bot = FakeRefreshBot(error=RuntimeError("Telegram rejected edit"))
+        asyncio.run(self.refresh(SimpleNamespace(bot=failing_bot)))
+        self.assertEqual(len(failing_bot.edits), 1)
+        self.assertEqual(
+            self.db.execute("SELECT status_received_count FROM episode_batch_sessions WHERE id=11").fetchone()[0],
+            0,
+        )
+        working_bot = FakeRefreshBot()
+        asyncio.run(self.refresh(SimpleNamespace(bot=working_bot)))
+        self.assertEqual(len(working_bot.edits), 1)
+        self.assertEqual(
+            self.db.execute("SELECT status_received_count FROM episode_batch_sessions WHERE id=11").fetchone()[0],
+            1,
+        )
+
+    def test_closed_sessions_and_missing_status_messages_are_skipped(self):
+        self.db.execute("UPDATE episode_batch_sessions SET status='cancelled' WHERE id=11")
+        self.db.execute(
+            "INSERT INTO episode_batch_sessions "
+            "(id,parent_id,expected_count,status,status_received_count,updated_at) "
+            "VALUES (12,7,3,'collecting',-1,'2026-12-24T11:00:00+00:00')"
+        )
+        self.db.commit()
+        bot = FakeRefreshBot()
+        asyncio.run(self.refresh(SimpleNamespace(bot=bot)))
+        self.assertEqual(bot.edits, [])
+
+    def test_refresh_job_is_registered_on_job_queue(self):
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        build = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "build_application")
+        calls = [
+            node for node in ast.walk(build)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "run_repeating"
+            and node.args
+            and isinstance(node.args[0], ast.Name)
+            and node.args[0].id == "refresh_episode_batch_statuses"
+        ]
+        self.assertEqual(len(calls), 1)
+        kwargs = {kw.arg: kw.value for kw in calls[0].keywords}
+        self.assertEqual(ast.literal_eval(kwargs["interval"]), 15)
+        self.assertEqual(ast.literal_eval(kwargs["first"]), 15)

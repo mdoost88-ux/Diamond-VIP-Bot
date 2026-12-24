@@ -98,6 +98,7 @@ def api(method, data):
     raise AssertionError(method)
 def download(file_path, destination):
     assert file_path == "mock/file.sqlite3"
+    assert Path(destination).parent == Path(target).parent
     shutil.copyfile(source, destination)
 assert main._restore_database_from_telegram_backup(
     target, channel_id=-1001234567890, api_call=api, download_file=download
@@ -131,6 +132,7 @@ def api(method, data):
     raise AssertionError(method)
 def download(file_path, destination):
     assert file_path == "mock/legacy.sqlite3"
+    assert Path(destination).parent == Path(target).parent
     shutil.copyfile(source, destination)
 assert main._restore_database_from_telegram_backup(
     target, channel_id=-1001234567890, api_call=api, download_file=download

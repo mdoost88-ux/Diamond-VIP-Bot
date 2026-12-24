@@ -2767,7 +2767,7 @@ def vip_series_earned_in_active_period(user_id, series_id, at_time=None):
     """Check when the series itself (or, for migrated legacy contracts, an episode) was published.
 
     Periods migrated from the previous subscription system retain their former
-    publication rule. New purchase periods earn automatic access only when the
+    publication rule. New-policy periods earn automatic access only when the
     series itself is published during that period; a new episode of an older
     series does not create a new automatic series entitlement.
     """

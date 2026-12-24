@@ -4916,7 +4916,7 @@ def _episode_batch_preview(state):
     pending_items = [x for x in items if x.get("kind") == "pending_saved"]
     changed_rows = [x for x in items if x.get("kind") == "existing" and x.get("old_number") != x.get("new_number")]
     unnamed = [x for x in new_items if not str(x.get("episode_name") or "").strip()]
-    lines = [f"📺 پیش‌نمایش ثبت گروهی سریال «{parent_name}»", "", "ترتیب نهایی قسمت‌ها:"]
+    lines = [f"📺 پیش‌نمایش فایل‌های سریال «{parent_name}»", "", "فهرست وضعیت فایل‌ها:"]
     for item in sorted(items, key=lambda x: int(x.get("new_number", 0))):
         if item.get("kind") == "existing":
             label = f"نام فعلی: {item.get('old_name') or 'بدون نام'}"
@@ -4950,16 +4950,19 @@ def _episode_batch_preview(state):
         caption = f"✏️ ویرایش نام قسمت {idx + 1}: {current_name or 'وارد نشده'}"
         keyboard.append([InlineKeyboardButton(caption[:60], callback_data=f"episode_batch_name_{idx}")])
     for item in pending_items:
-        idx = int(item.get("batch_index", 0))
-        keyboard.append([InlineKeyboardButton(
-            f"🗑 حذف فایل نامشخص {idx + 1}",
-            callback_data=f"episode_batch_delete_pending_{idx}"
-        )])
-    if not unnamed:
+        # Only expose the direct-delete action for a pending row created by
+        # this upload. A pre-existing archive row must never be deleted here.
+        if item.get("pending_created"):
+            idx = int(item.get("batch_index", 0))
+            keyboard.append([InlineKeyboardButton(
+                f"🗑 حذف فایل نامشخص {idx + 1}",
+                callback_data=f"episode_batch_delete_pending_{idx}"
+            )])
+    if new_items and not unnamed:
         keyboard.append([InlineKeyboardButton("✅ تأیید و ذخیره فایل‌های جدید", callback_data="episode_batch_confirm")])
     if pending_items:
         keyboard.append([InlineKeyboardButton("🔢 باز کردن آرشیو برای تعیین شماره فایل‌های محفوظ‌شده", callback_data=f"archive_open_{int(state['parent_id'])}")])
-    keyboard.append([InlineKeyboardButton("❌ لغو گروه", callback_data="episode_batch_cancel")])
+    keyboard.append([InlineKeyboardButton("❌ لغو عملیات", callback_data="episode_batch_cancel")])
     return "\n".join(lines), TelegramInlineKeyboardMarkup(keyboard)
 
 
@@ -5235,11 +5238,9 @@ def _episode_batch_queue_view(collecting, confirming=False):
     waiting = max(0, expected - received)
     counted = min(received, expected)
 
-    target_numbers = collecting.get("target_numbers") or []
-    slot_line = "، ".join(f"{int(number):02d}" for number in target_numbers)
+    # Episode numbers are shown before the admin starts the upload. Once
+    # collection begins, keep this status message focused on live file counts.
     lines = []
-    if target_numbers:
-        lines.append(f"شماره قسمت‌های خالی: {slot_line}")
     lines.extend([
         f"تعداد کل فایل‌ها: {expected}",
         f"دریافتی: {received}",

@@ -8435,11 +8435,9 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             else:
                 chunk = candidate
         if chunk:
-            await q.message.reply_text(chunk)
-        if control_buttons:
-            await q.message.reply_text(
-                "مدیریت سریع وضعیت اشتراک‌ها:",
-                reply_markup=InlineKeyboardMarkup(control_buttons)
+            await q.edit_message_text(
+                chunk,
+                reply_markup=InlineKeyboardMarkup(control_buttons) if control_buttons else None
             )
         return
 

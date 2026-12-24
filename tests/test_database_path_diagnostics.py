@@ -75,5 +75,38 @@ class DatabasePathDiagnosticsTests(unittest.TestCase):
             self.assertFalse(missing.exists())
 
 
+    def test_startup_refuses_empty_database_when_archive_exists_elsewhere(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "diamond.db"
+            connection = sqlite3.connect(archive)
+            connection.execute("CREATE TABLE archive_sentinel (id INTEGER PRIMARY KEY)")
+            connection.commit()
+            connection.close()
+            missing = root / "selected.db"
+
+            env = os.environ.copy()
+            env.update({
+                "PYTHONPATH": str(ROOT),
+                "DB_PATH": str(missing),
+                "TELEGRAM_BOT_TOKEN": "123456:CI_DUMMY_TOKEN",
+                "ADMIN_ID": "9286109408",
+                "CARD_NUMBER": "0000000000000000",
+                "VIP_CHANNEL_ID": "",
+            })
+            result = subprocess.run(
+                [sys.executable, "-c", "import main"],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=45,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("DB_DIAGNOSTIC_REFUSING_EMPTY_DATABASE", result.stderr)
+            self.assertIn(str(archive), result.stderr)
+            self.assertFalse(missing.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

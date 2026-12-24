@@ -5711,7 +5711,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not missing:
             await q.message.reply_text("قسمت خالی برای دریافت وجود ندارد.")
             return
-        await _ind_upload_create_session(context.bot, q.message.chat_id, uid, parent_id, len(missing), missing)
+        session_id = await _ind_upload_create_session(context.bot, q.message.chat_id, uid, parent_id, len(missing), missing)
+        if not session_id:
+            return
+        context.user_data["ind_upload_session_id"] = session_id
         context.user_data["admin_state"] = "ind_upload_collect"
         context.user_data.pop("ind_upload_parent_id", None)
         context.user_data.pop("ind_upload_selected", None)

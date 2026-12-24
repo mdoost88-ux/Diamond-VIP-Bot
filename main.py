@@ -16,7 +16,7 @@ import urllib.request as _db_urlrequest
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 
-from telegram import (Update, Bot, InputFile, InlineKeyboardButton, InlineKeyboardMarkup as _TelegramInlineKeyboardMarkup,
+from telegram import (Update, Bot, InputFile, InputMediaDocument, InlineKeyboardButton, InlineKeyboardMarkup as _TelegramInlineKeyboardMarkup,
                       ReplyKeyboardMarkup, KeyboardButton)
 from telegram.ext import (
     Application, CommandHandler, CallbackQueryHandler,
@@ -482,7 +482,7 @@ async def _db_restore_previous_pin(bot, channel_id, new_message_id, old_pinned):
 
 
 async def _create_telegram_database_backup(bot, reason="automatic", skip_if_clean=False):
-    """Create, validate, upload and rotate one consistent SQLite backup."""
+    """Create and verify a SQLite backup by replacing the existing pinned message in place."""
     async with _DB_BACKUP_LOCK:
         if skip_if_clean and (
             _DB_CHANGE_TRACKING["revision"] <= _DB_CHANGE_TRACKING["backed_up_revision"]
@@ -532,67 +532,109 @@ async def _create_telegram_database_backup(bot, reason="automatic", skip_if_clea
                 f"{DB_BACKUP_MARKER} sha256={checksum} bytes={backup_size}\n"
                 f"Diamond VIP verified SQLite backup; reason={reason}"
             )
-            with open(backup_path, "rb") as backup_file:
-                uploaded = await bot.send_document(
-                    chat_id=DB_BACKUP_CHANNEL_ID,
-                    document=backup_file,
-                    filename=f"diamond-db-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.sqlite3",
-                    caption=caption,
-                    disable_notification=True,
-                )
+            filename = f"diamond-db-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.sqlite3"
 
-            try:
-                await bot.pin_chat_message(
-                    chat_id=DB_BACKUP_CHANNEL_ID,
-                    message_id=uploaded.message_id,
-                    disable_notification=True,
+            if old_pinned:
+                old_document = getattr(old_pinned, "document", None)
+                old_caption = getattr(old_pinned, "caption", "") or ""
+                old_filename = (getattr(old_document, "file_name", "") or "").lower()
+                is_backup_document = bool(
+                    old_document
+                    and (
+                        DB_BACKUP_MARKER in old_caption
+                        or old_filename.endswith((".sqlite3", ".sqlite", ".db"))
+                    )
                 )
+                if not is_backup_document:
+                    raise RuntimeError(
+                        "The pinned channel message is not a recognized database backup; "
+                        "it was left unchanged."
+                    )
+
+                # Replace the media on the existing message. This keeps its message ID
+                # and pin intact, avoiding a new Telegram pin-service message per backup.
+                with open(backup_path, "rb") as backup_file:
+                    edited = await bot.edit_message_media(
+                        chat_id=DB_BACKUP_CHANNEL_ID,
+                        message_id=old_pinned.message_id,
+                        media=InputMediaDocument(
+                            media=InputFile(backup_file, filename=filename),
+                            caption=caption,
+                        ),
+                    )
+
+                edited_document = getattr(edited, "document", None)
+                if (
+                    not edited
+                    or edited.message_id != old_pinned.message_id
+                    or DB_BACKUP_MARKER not in (edited.caption or "")
+                    or f"sha256={checksum}" not in (edited.caption or "")
+                    or f"bytes={backup_size}" not in (edited.caption or "")
+                    or not edited_document
+                    or (
+                        getattr(edited_document, "file_size", None) is not None
+                        and int(edited_document.file_size) != backup_size
+                    )
+                ):
+                    raise RuntimeError(
+                        "The updated pinned database backup could not be verified."
+                    )
+
                 verified_chat = await bot.get_chat(DB_BACKUP_CHANNEL_ID)
                 verified_pin = verified_chat.pinned_message
-                verified_document = getattr(verified_pin, "document", None)
-                verified_size = getattr(verified_document, "file_size", None)
-                if (
-                    not verified_pin
-                    or verified_pin.message_id != uploaded.message_id
-                    or DB_BACKUP_MARKER not in (verified_pin.caption or "")
-                    or f"sha256={checksum}" not in (verified_pin.caption or "")
-                    or f"bytes={backup_size}" not in (verified_pin.caption or "")
-                    or (verified_size is not None and int(verified_size) != backup_size)
-                ):
-                    raise RuntimeError("The newly uploaded database backup could not be verified.")
-            except Exception:
-                await _db_restore_previous_pin(
-                    bot, DB_BACKUP_CHANNEL_ID, uploaded.message_id, old_pinned
-                )
-                raise RuntimeError(
-                    "New backup verification failed; the previous pinned backup was restored."
-                ) from None
-
-            if (
-                old_pinned
-                and old_pinned.message_id != uploaded.message_id
-                and DB_BACKUP_MARKER in (old_pinned.caption or "")
-            ):
+                if not verified_pin or verified_pin.message_id != old_pinned.message_id:
+                    raise RuntimeError(
+                        "The backup media was updated, but the original message is no longer pinned."
+                    )
+                message_id = old_pinned.message_id
+            else:
+                # The first backup has no existing message to edit; create and pin it once.
+                with open(backup_path, "rb") as backup_file:
+                    uploaded = await bot.send_document(
+                        chat_id=DB_BACKUP_CHANNEL_ID,
+                        document=backup_file,
+                        filename=filename,
+                        caption=caption,
+                        disable_notification=True,
+                    )
                 try:
-                    await bot.delete_message(
-                        chat_id=DB_BACKUP_CHANNEL_ID, message_id=old_pinned.message_id
+                    await bot.pin_chat_message(
+                        chat_id=DB_BACKUP_CHANNEL_ID,
+                        message_id=uploaded.message_id,
+                        disable_notification=True,
                     )
+                    verified_chat = await bot.get_chat(DB_BACKUP_CHANNEL_ID)
+                    verified_pin = verified_chat.pinned_message
+                    verified_document = getattr(verified_pin, "document", None)
+                    verified_size = getattr(verified_document, "file_size", None)
+                    if (
+                        not verified_pin
+                        or verified_pin.message_id != uploaded.message_id
+                        or DB_BACKUP_MARKER not in (verified_pin.caption or "")
+                        or f"sha256={checksum}" not in (verified_pin.caption or "")
+                        or f"bytes={backup_size}" not in (verified_pin.caption or "")
+                        or (verified_size is not None and int(verified_size) != backup_size)
+                    ):
+                        raise RuntimeError("The initial database backup could not be verified.")
                 except Exception:
-                    # A verified new backup is already safe. Retain the old one if cleanup fails.
-                    log.exception(
-                        "New Telegram DB backup verified, but old backup cleanup failed"
+                    await _db_restore_previous_pin(
+                        bot, DB_BACKUP_CHANNEL_ID, uploaded.message_id, None
                     )
+                    raise RuntimeError(
+                        "Initial backup verification failed; no previous backup was replaced."
+                    ) from None
+                message_id = uploaded.message_id
 
             _DB_CHANGE_TRACKING["backed_up_revision"] = max(
                 _DB_CHANGE_TRACKING["backed_up_revision"], snapshot_revision
             )
             _DB_BACKUP_STATE["last_error"] = None
             log.info(
-                "DB_BACKUP_CREATED reason=%s revision=%s bytes=%s sha256=%s",
-                reason, snapshot_revision, backup_size, checksum,
+                "DB_BACKUP_CREATED reason=%s revision=%s message_id=%s bytes=%s sha256=%s",
+                reason, snapshot_revision, message_id, backup_size, checksum,
             )
             return {
-                "message_id": uploaded.message_id,
+                "message_id": message_id,
                 "revision": snapshot_revision,
                 "bytes": backup_size,
                 "sha256": checksum,
@@ -608,7 +650,7 @@ async def _create_telegram_database_backup(bot, reason="automatic", skip_if_clea
 
 
 async def refresh_telegram_database_backup(context: ContextTypes.DEFAULT_TYPE):
-    """Debounce committed DB changes and retry Telegram backup failures automatically."""
+    """Debounce committed DB changes and log backup failures without sending chat messages."""
     if db.in_transaction:
         return
     revision = _DB_CHANGE_TRACKING["revision"]
@@ -628,23 +670,8 @@ async def refresh_telegram_database_backup(context: ContextTypes.DEFAULT_TYPE):
             )
     except Exception as exc:
         error_key = type(exc).__name__
-        now_monotonic = _db_time.monotonic()
-        should_notify = (
-            _DB_BACKUP_STATE["last_error"] != error_key
-            or now_monotonic - _DB_BACKUP_STATE["last_notice_monotonic"] >= 900
-        )
         _DB_BACKUP_STATE["last_error"] = error_key
-        log.error("Automatic Telegram database backup failed (%s)", error_key)
-        if should_notify:
-            _DB_BACKUP_STATE["last_notice_monotonic"] = now_monotonic
-            try:
-                await context.bot.send_message(
-                    ADMIN_ID,
-                    "⚠️ پشتیبان‌گیری خودکار پایگاه داده ناموفق بود. نسخه قبلی حذف نشده است؛ "
-                    "ربات دوباره تلاش می‌کند. لطفاً دسترسی کانال خصوصی پشتیبان را بررسی کنید.",
-                )
-            except Exception:
-                log.warning("Could not notify the administrator about automatic DB backup failure")
+        log.error("Automatic Telegram database backup failed (%s)", error_key, exc_info=True)
 
 
 def _ensure_database_available():
@@ -7113,13 +7140,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             # Record the request before the snapshot so this audit row is included.
             log_admin(uid, "database_backup_requested", "manual")
             await _create_telegram_database_backup(context.bot, reason="manual")
-            await q.answer("نسخه پشتیبان بررسی و در کانال خصوصی ذخیره شد.")
+            await q.answer()
         except Exception:
             log.exception("Telegram database backup failed")
-            await q.answer(
-                "تهیه/تأیید نسخه پشتیبان ناموفق بود؛ نسخه قبلی حذف نشد.",
-                show_alert=True,
-            )
+            await q.answer()
         return
 
     if action == "admin_restore_prompt":

@@ -12058,32 +12058,31 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ).fetchone()
         if already:
             return
-        duplicate = _find_episode_duplicate(int(session["parent_id"]), file_id, file_unique_id, file_name)
+        # Independent upload duplicate checks are identity-based only.
+        # Inactive legacy placeholders and matching filenames must never block
+        # a slot that _episode_missing_slots reported as empty.
+        duplicate = db.execute(
+            "SELECT id,episode_number,name,file_name,active,file_id,file_unique_id "
+            "FROM products WHERE parent_id=? AND category='episode' AND deleted_at IS NULL "
+            "AND active=1 AND file_id IS NOT NULL AND "
+            "((? IS NOT NULL AND file_unique_id=?) OR (? IS NOT NULL AND file_id=?)) "
+            "ORDER BY id LIMIT 1",
+            (int(session["parent_id"]), file_unique_id, file_unique_id, file_id, file_id),
+        ).fetchone()
+        if duplicate:
+            duplicate = dict(duplicate)
+        else:
+            duplicate = None
         if not duplicate:
-            normalized_name = _normalize_episode_filename(file_name)
-            duplicate_row = None
-            if file_unique_id:
-                duplicate_row = db.execute(
-                    "SELECT file_name FROM independent_upload_items WHERE session_id=? AND file_unique_id=? LIMIT 1",
-                    (int(session["id"]), file_unique_id),
-                ).fetchone()
-            if not duplicate_row and file_id:
-                duplicate_row = db.execute(
-                    "SELECT file_name FROM independent_upload_items WHERE session_id=? AND file_id=? LIMIT 1",
-                    (int(session["id"]), file_id),
-                ).fetchone()
-            if not duplicate_row and normalized_name:
-                prior_names = db.execute(
-                    "SELECT file_name FROM independent_upload_items WHERE session_id=? AND file_name IS NOT NULL",
-                    (int(session["id"]),),
-                ).fetchall()
-                duplicate_row = next(
-                    (row for row in prior_names
-                     if _normalize_episode_filename(row["file_name"]) == normalized_name),
-                    None,
-                )
+            duplicate_row = db.execute(
+                "SELECT id,file_name FROM independent_upload_items WHERE session_id=? "
+                "AND ((? IS NOT NULL AND file_unique_id=?) OR (? IS NOT NULL AND file_id=?)) "
+                "LIMIT 1",
+                (int(session["id"]), file_unique_id, file_unique_id, file_id, file_id),
+            ).fetchone()
             if duplicate_row:
-                duplicate = {"file_name": duplicate_row["file_name"], "name": "فایل تکراری در همین صف"}
+                duplicate = {"id": None, "file_name": duplicate_row["file_name"],
+                             "name": "همان فایل قبلاً در همین صف دریافت شده"}
         selected_numbers = _ind_upload_parse_numbers(session["selected_numbers"])
         accepted_rows = db.execute(
             "SELECT episode_number FROM independent_upload_items WHERE session_id=? AND status='accepted'",

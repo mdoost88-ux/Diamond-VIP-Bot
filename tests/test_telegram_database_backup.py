@@ -111,6 +111,75 @@ c.close()
             self.run_isolated(script)
 
 
+    def test_restore_accepts_legacy_sqlite_backup_without_marker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "diamond-backup.sqlite3"
+            payload = make_database(source, "legacy-restored")
+            target = Path(tmp) / "restored.sqlite3"
+            script = rf'''
+import shutil, main, sqlite3
+source = {str(source)!r}
+target = {str(target)!r}
+def api(method, data):
+    if method == "getChat":
+        return {{"pinned_message": {{"caption": "پشتیبان قدیمی", "document": {{
+            "file_id": "legacy-file", "file_name": "diamond-backup.sqlite3",
+            "file_size": {len(payload)}
+        }}}}}}
+    if method == "getFile":
+        return {{"file_path": "mock/legacy.sqlite3"}}
+    raise AssertionError(method)
+def download(file_path, destination):
+    assert file_path == "mock/legacy.sqlite3"
+    shutil.copyfile(source, destination)
+assert main._restore_database_from_telegram_backup(
+    target, channel_id=-1001234567890, api_call=api, download_file=download
+)
+valid, reason = main._db_validate_file(target)
+assert valid, reason
+c = sqlite3.connect(target)
+assert c.execute("SELECT value FROM users").fetchone()[0] == "legacy-restored"
+c.close()
+'''
+            self.run_isolated(script)
+
+    def test_invalid_legacy_backup_never_replaces_existing_database(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "invalid.sqlite3"
+            connection = sqlite3.connect(source)
+            connection.execute("CREATE TABLE users (value TEXT)")
+            connection.commit()
+            connection.close()
+            target = Path(tmp) / "existing.sqlite3"
+            original = b"keep-existing-database"
+            target.write_bytes(original)
+            script = rf'''
+import shutil, main
+source = {str(source)!r}
+target = {str(target)!r}
+def api(method, data):
+    if method == "getChat":
+        return {{"pinned_message": {{"caption": "", "document": {{
+            "file_id": "legacy-file", "file_name": "invalid.sqlite3",
+            "file_size": {source.stat().st_size}
+        }}}}}}
+    if method == "getFile":
+        return {{"file_path": "mock/invalid.sqlite3"}}
+    raise AssertionError(method)
+def download(file_path, destination):
+    shutil.copyfile(source, destination)
+try:
+    main._restore_database_from_telegram_backup(
+        target, channel_id=-1001234567890, api_call=api, download_file=download
+    )
+except RuntimeError as exc:
+    assert "SQLite/schema validation" in str(exc)
+else:
+    raise AssertionError("invalid legacy backup was accepted")
+assert open(target, "rb").read() == {original!r}
+'''
+
+
     def test_valid_existing_database_is_not_replaced_or_downloaded(self):
         script = r'''
 import sqlite3, tempfile, main

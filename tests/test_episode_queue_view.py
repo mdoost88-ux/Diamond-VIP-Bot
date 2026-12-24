@@ -99,7 +99,7 @@ class EpisodeQueueViewTests(unittest.TestCase):
         callbacks = {cb for _, cb in buttons}
         self.assertTrue({
             "episode_batch_finish_received",
-            "episode_batch_queue_status_5",
+            "episode_batch_queue_status_6",
             "episode_batch_cancel_waiting",
             "episode_batch_cancel_all_confirm",
         }.issubset(callbacks))
@@ -109,7 +109,7 @@ class EpisodeQueueViewTests(unittest.TestCase):
         confirm_callbacks = {cb for _, cb in confirm}
         self.assertTrue({
             "episode_batch_cancel_waiting_yes",
-            "episode_batch_queue_status_5",
+            "episode_batch_queue_status_9",
         }.issubset(confirm_callbacks))
         self.assertTrue({"home", "back"}.issubset(confirm_callbacks))
 

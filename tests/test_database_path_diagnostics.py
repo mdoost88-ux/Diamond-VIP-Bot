@@ -28,6 +28,7 @@ class DatabasePathDiagnosticsTests(unittest.TestCase):
                 "ADMIN_ID": "9286109408",
                 "CARD_NUMBER": "0000000000000000",
                 "VIP_CHANNEL_ID": "",
+                "ALLOW_EMPTY_DB": "1",
             })
             script = (
                 "import main; "
@@ -127,6 +128,8 @@ class DatabasePathDiagnosticsTests(unittest.TestCase):
                 "ADMIN_ID": "9286109408",
                 "CARD_NUMBER": "0000000000000000",
                 "VIP_CHANNEL_ID": "",
+                "ALLOW_EMPTY_DB": "1",
+                "PYTHONPATH": str(ROOT),
             })
             script = (
                 "import main; "

@@ -359,7 +359,11 @@ def _diagnose_database_candidates(selected_path=None, enforce_selected_path=Fals
 
 
 
-DB_PATH = os.getenv("DB_PATH") or (\n    "/app/data/diamond.db" if os.path.isdir("/app/data")\n    else "/data/diamond.db" if os.path.isdir("/data")\n    else "diamond.db"\n)
+DB_PATH = os.getenv("DB_PATH") or (
+    "/app/data/diamond.db" if os.path.isdir("/app/data")
+    else "/data/diamond.db" if os.path.isdir("/data")
+    else "diamond.db"
+)
 os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
 if CHANNEL_ID and CHANNEL_ID.lstrip("-").isdigit():
     CHANNEL_ID = int(CHANNEL_ID)

@@ -4883,7 +4883,7 @@ def _find_episode_duplicate(parent_id, file_id=None, file_unique_id=None, file_n
                             exclude_session_id=None):
     """Find the same upload in this series, optionally excluding the caller's own batch queue."""
     products = db.execute(
-        "SELECT id,episode_number,name,file_name,active,file_id,file_unique_id "
+        "SELECT id,episode_number,name,active,file_id,file_unique_id "
         "FROM products WHERE parent_id=? AND category='episode' AND deleted_at IS NULL ORDER BY id",
         (int(parent_id),),
     ).fetchall()

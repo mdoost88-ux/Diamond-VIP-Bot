@@ -43,21 +43,21 @@ class TelegramDatabaseBackupTests(unittest.TestCase):
 
     def test_explicit_db_path_refuses_empty_database_when_working_archive_exists(self):
         script = r'''
-import sqlite3, main
+import sqlite3, os
 from pathlib import Path
-# An explicit DB_PATH does not make a surviving cwd archive disposable.
+# The archive must exist before import: startup diagnostics run before sqlite3.connect.
 c = sqlite3.connect("diamond.db")
 c.execute("CREATE TABLE archive_sentinel (value TEXT)")
 c.commit(); c.close()
-target = Path(main.DB_PATH)
+target = Path(os.environ["DB_PATH"])
 assert not target.exists()
 try:
-    main._diagnose_database_candidates(target, enforce_selected_path=True)
+    import main
 except RuntimeError as exc:
     assert "working_directory" in str(exc)
 else:
     raise AssertionError("startup must refuse an empty DB when a cwd archive exists")
-assert not target.exists(), "diagnostics must not create the configured database"
+assert not target.exists(), "startup must not create the configured database"
 '''
         self.run_isolated(script)
 

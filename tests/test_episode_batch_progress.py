@@ -129,6 +129,12 @@ class EpisodeBatchProgressTests(unittest.TestCase):
         )
         self.assertEqual(self.helpers["_episode_missing_slots"](10, 5), [2, 4, 5])
 
+    def test_missing_slots_are_all_planned_when_no_episode_has_a_file(self):
+        self.db.execute(
+            "INSERT INTO products(id,category,active,planned_episode_count) VALUES(30,'series',1,4)"
+        )
+        self.assertEqual(self.helpers["_episode_missing_slots"](30, 4), [1, 2, 3, 4])
+
     def test_missing_slots_do_not_guess_trailing_episodes_without_plan(self):
         self.db.execute(
             "INSERT INTO products(id,category,active,planned_episode_count) VALUES(20,'series',1,0)"

@@ -11067,8 +11067,16 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
         log.info("admin_media ignored: sender %s is not an admin", sender_id)
         return
     msg = update.message
-    log.info("admin_media received: user=%s state=%s video=%s document=%s",
-             sender_id, context.user_data.get("admin_state"), bool(msg.video), bool(msg.document))
+    log.info(
+        "admin_media received: user=%s chat=%s message=%s media_group_id=%s "
+        "state=%s video=%s document=%s document_mime=%s document_name=%r",
+        sender_id, msg.chat_id, msg.message_id,
+        getattr(msg, "media_group_id", None),
+        context.user_data.get("admin_state"),
+        bool(msg.video), bool(msg.document),
+        getattr(msg.document, "mime_type", None),
+        getattr(msg.document, "file_name", None),
+    )
     if context.user_data.get("awaiting_db_restore_upload"):
         if not msg.document:
             await msg.reply_text("برای بازیابی فقط فایل پشتیبان SQLite را به‌صورت سند ارسال کنید.")

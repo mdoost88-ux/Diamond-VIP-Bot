@@ -110,6 +110,31 @@ class IndependentUploadIsolationTests(unittest.TestCase):
         self.assertNotIn("min(100", count_flow)
         self.assertIn("parent_id, int(raw_count), selected", count_flow)
 
+
+    def test_independent_duplicate_helper_uses_only_active_archive_identity(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        helper = source.split("def _ind_upload_find_active_identity_duplicate(", 1)[1].split(
+            "def _ind_upload_classify_number(", 1
+        )[0]
+        self.assertIn("active=1", helper)
+        self.assertIn("file_id", helper)
+        self.assertIn("file_unique_id", helper)
+        self.assertNotIn("file_name", helper)
+        self.assertNotIn("episode_batch", helper)
+
+    def test_independent_intake_and_finalize_do_not_call_legacy_duplicate_finder(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        media = source.split('if context.user_data.get("admin_state") == "ind_upload_collect":', 1)[1].split(
+            "active_batch = context.user_data.get", 1
+        )[0]
+        finalize = source.split('if action.startswith("ind_up_finalize_"):', 1)[1].split(
+            'if action.startswith("ind_up_cancel_"):', 1
+        )[0]
+        self.assertIn("_ind_upload_find_active_identity_duplicate", media)
+        self.assertNotIn("_find_episode_duplicate", media)
+        self.assertIn("_ind_upload_find_active_identity_duplicate", finalize)
+        self.assertNotIn("_find_episode_duplicate", finalize)
+
     def test_legacy_upload_routes_remain_present(self):
         source = SOURCE.read_text(encoding="utf-8")
         for marker in (

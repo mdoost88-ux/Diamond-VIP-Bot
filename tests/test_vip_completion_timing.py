@@ -132,9 +132,9 @@ class VipCompletionTimingTests(unittest.TestCase):
         self.assertTrue(eligible)
         self.assertTrue(earned)
 
-    def test_expired_contract_cannot_earn_new_automatic_entitlement(self):
+    def test_expired_legacy_contract_cannot_earn_new_automatic_entitlement(self):
         eligible, earned = self.eligible(
-            "purchase",
+            None,
             series_published_at="2026-12-08T10:10:00+00:00",
             subscription_valid=False,
         )

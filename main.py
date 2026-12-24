@@ -2789,25 +2789,42 @@ def vip_series_earned_in_active_period(user_id, series_id, at_time=None):
 
 
 def vip_series_auto_eligible(user_id, series_id, at_time=None):
-    """VIP content is never auto-entitled: every series consumes an explicit quota selection.
+    """Auto-entitle only a series first published during this user's VIP period.
 
-    New series remain visible in the catalog. A subscriber must select one during
-    an active period; the resulting period-linked entitlement then survives expiry.
+    A new episode on an older series does not make that older series auto-eligible;
+    those catalog entries continue to require an explicit quota selection.
     """
-    return False
+    at_time = at_time or now()
+    period = current_vip_period(user_id, at_time)
+    if period:
+        start = period["start_date"]
+    else:
+        if not subscription_is_valid(user_id, at_time):
+            return False
+        subscription = db.execute(
+            "SELECT start_date FROM subscriptions WHERE user_id=? AND status='active'",
+            (int(user_id),)
+        ).fetchone()
+        if not subscription:
+            return False
+        start = subscription["start_date"]
+    return bool(db.execute(
+        "SELECT 1 FROM products WHERE id=? AND category='series' "
+        "AND active=1 AND deleted_at IS NULL AND published_at IS NOT NULL "
+        "AND published_at>=? AND published_at<=? LIMIT 1",
+        (int(series_id), start, stamp(at_time))
+    ).fetchone())
 
 
 def has_vip_series_grace(user_id, series_id):
-    """Keep post-expiry access only when a specific subscription period earned it.
+    """Keep post-expiry access when the series was earned in a specific VIP period.
 
-    Unscoped legacy progress is not an authorization source; unmatched legacy
-    rows must be reviewed/migrated before they can grant post-expiry access.
+    Period-scoped progress is written only after an explicit selection or a
+    qualifying new-series entitlement. Unscoped legacy progress remains excluded.
     """
     return bool(db.execute(
-        "SELECT 1 FROM vip_series_period_progress v "
-        "JOIN vip_period_selections s ON s.user_id=v.user_id "
-        "AND s.period_id=v.period_id AND s.series_id=v.series_id "
-        "WHERE v.user_id=? AND v.series_id=? LIMIT 1",
+        "SELECT 1 FROM vip_series_period_progress "
+        "WHERE user_id=? AND series_id=? LIMIT 1",
         (int(user_id), int(series_id))
     ).fetchone())
 

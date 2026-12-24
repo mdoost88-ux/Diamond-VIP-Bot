@@ -4949,6 +4949,12 @@ def _episode_batch_preview(state):
         current_name = str(item.get("episode_name") or "").strip()
         caption = f"✏️ ویرایش نام قسمت {idx + 1}: {current_name or 'وارد نشده'}"
         keyboard.append([InlineKeyboardButton(caption[:60], callback_data=f"episode_batch_name_{idx}")])
+    for item in pending_items:
+        idx = int(item.get("batch_index", 0))
+        keyboard.append([InlineKeyboardButton(
+            f"🗑 حذف فایل نامشخص {idx + 1}",
+            callback_data=f"episode_batch_delete_pending_{idx}"
+        )])
     if not unnamed:
         keyboard.append([InlineKeyboardButton("✅ تأیید و ذخیره فایل‌های جدید", callback_data="episode_batch_confirm")])
     if pending_items:
@@ -5950,6 +5956,46 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await raw_q.message.edit_text("❌ عملیات افزودن گروهی لغو شد؛ هیچ فایلی ثبت نشد و آرشیو قبلی تغییر نکرد.")
         except Exception:
             await q.message.reply_text("❌ عملیات افزودن گروهی لغو شد؛ هیچ فایلی ثبت نشد.")
+        return
+
+    if action.startswith("episode_batch_delete_pending_"):
+        if not is_admin(uid):
+            return
+        state = context.user_data.get("episode_batch_state")
+        try:
+            index = int(action.rsplit("_", 1)[1])
+        except (TypeError, ValueError):
+            return
+        item = next((x for x in (state or {}).get("combined", [])
+                     if x.get("kind") == "pending_saved" and int(x.get("batch_index", -1)) == index), None)
+        if not state or not item:
+            await q.message.reply_text("فایل نامشخص در پیش‌نمایش پیدا نشد.")
+            return
+        deleted = _delete_pending_single_episode({
+            "pending_product_id": item.get("pending_product_id"),
+            "parent_id": state.get("parent_id"),
+            "can_delete": bool(item.get("pending_created")),
+        })
+        if not deleted:
+            await q.message.reply_text("حذف امن این فایل ممکن نشد؛ رکوردی از آرشیو حذف نشد.")
+            return
+        if deleted.get("source_chat_id") and deleted.get("source_message_id"):
+            try:
+                await context.bot.delete_message(
+                    chat_id=int(deleted["source_chat_id"]),
+                    message_id=int(deleted["source_message_id"])
+                )
+            except Exception as exc:
+                log.info("Could not delete source message for removed pending batch file: %s", exc)
+        item["kind"] = "deleted"
+        state["pending_saved_count"] = max(0, int(state.get("pending_saved_count", 0)) - 1)
+        context.user_data["episode_batch_state"] = state
+        preview_text, preview_markup = _episode_batch_preview(state)
+        try:
+            await q.message.edit_text(preview_text, reply_markup=preview_markup)
+        except Exception as exc:
+            log.exception("Could not refresh batch preview after deleting unresolved file: %s", exc)
+            await q.message.reply_text("فایل حذف شد؛ برای دیدن فهرست به‌روز، پیش‌نمایش را دوباره باز کنید.")
         return
 
     if action == "episode_batch_confirm":

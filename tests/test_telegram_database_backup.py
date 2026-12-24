@@ -41,18 +41,23 @@ class TelegramDatabaseBackupTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stdout + "\n" + result.stderr)
 
-    def test_explicit_db_path_ignores_unrelated_working_directory_database(self):
+    def test_explicit_db_path_refuses_empty_database_when_working_archive_exists(self):
         script = r'''
-import sqlite3, tempfile, main
+import sqlite3, main
 from pathlib import Path
-# Simulate an unrelated checkout/archive in cwd while DB_PATH points elsewhere.
+# An explicit DB_PATH does not make a surviving cwd archive disposable.
 c = sqlite3.connect("diamond.db")
-c.execute("CREATE TABLE unrelated (value TEXT)")
+c.execute("CREATE TABLE archive_sentinel (value TEXT)")
 c.commit(); c.close()
 target = Path(main.DB_PATH)
 assert not target.exists()
-main._diagnose_database_candidates(target, enforce_selected_path=True)
-assert not target.exists(), "diagnostics must not create or replace the configured database"
+try:
+    main._diagnose_database_candidates(target, enforce_selected_path=True)
+except RuntimeError as exc:
+    assert "working_directory" in str(exc)
+else:
+    raise AssertionError("startup must refuse an empty DB when a cwd archive exists")
+assert not target.exists(), "diagnostics must not create the configured database"
 '''
         self.run_isolated(script)
 

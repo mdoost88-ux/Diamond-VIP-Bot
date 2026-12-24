@@ -392,7 +392,7 @@ def _restore_database_from_telegram(target_path, api_call=None, downloader=None)
     document = pinned.get("document") or {}
     caption = str(pinned.get("caption") or "")
     match = re.search(
-        r"DIAMOND_DB_BACKUP:v1\\s+sha256=([0-9a-f]{64})\\s+bytes=(\\d+)",
+        r"DIAMOND_DB_BACKUP:v1\s+sha256=([0-9a-f]{64})\s+bytes=(\d+)",
         caption
     )
     if not match or not document.get("file_id"):
@@ -11007,8 +11007,8 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await msg.reply_text("برای بازیابی فقط فایل پشتیبان SQLite را به‌صورت سند ارسال کنید.")
             return
         file_name = str(msg.document.file_name or "").lower()
-        if not file_name.endswith((".db", ".sqlite", ".sqlite3")) or int(msg.document.file_size or 0) > 50 * 1024 * 1024:
-            await msg.reply_text("فایل باید با پسوند .db، .sqlite یا .sqlite3 باشد و حداکثر ۵۰ مگابایت حجم داشته باشد.")
+        if not file_name.endswith((".db", ".sqlite", ".sqlite3")) or int(msg.document.file_size or 0) > DB_BACKUP_MAX_BYTES:
+            await msg.reply_text("فایل باید با پسوند .db، .sqlite یا .sqlite3 باشد و حداکثر ۲۰ مگابایت حجم داشته باشد.")
             return
         restore_fd, restore_path = _tempfile.mkstemp(prefix="diamond-db-upload-", suffix=".sqlite3", dir="/tmp")
         os.close(restore_fd)

@@ -923,6 +923,37 @@ CREATE TABLE IF NOT EXISTS episode_batch_items (
     UNIQUE(session_id, source_chat_id, source_message_id),
     FOREIGN KEY(session_id) REFERENCES episode_batch_sessions(id) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS independent_upload_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    admin_id INTEGER NOT NULL,
+    parent_id INTEGER NOT NULL,
+    expected_count INTEGER NOT NULL,
+    selected_numbers TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'collecting',
+    status_chat_id INTEGER,
+    status_message_id INTEGER,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_independent_upload_sessions_admin_status
+    ON independent_upload_sessions(admin_id,status);
+CREATE TABLE IF NOT EXISTS independent_upload_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL,
+    episode_number INTEGER,
+    file_id TEXT NOT NULL,
+    file_type TEXT NOT NULL,
+    file_unique_id TEXT,
+    file_name TEXT,
+    source_chat_id INTEGER NOT NULL,
+    source_message_id INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending_number',
+    note TEXT,
+    UNIQUE(session_id,source_chat_id,source_message_id),
+    FOREIGN KEY(session_id) REFERENCES independent_upload_sessions(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_independent_upload_items_session_status
+    ON independent_upload_items(session_id,status);
 CREATE TABLE IF NOT EXISTS vip_series_progress (
     user_id INTEGER NOT NULL,
     series_id INTEGER NOT NULL,
@@ -1516,6 +1547,8 @@ def clear_transient_flow_state(context, preserve_keys=()):
         "archive_product_id", "archive_edit_episode_id", "price_months", "waiting_receipt", "customer_lookup_query",
         "episode_batch_collect", "episode_batch_state", "episode_batch_edit_index", "episode_batch_edit_name_index", "vip_migration_form",
         "pending_single_episode", "new_series_episode_count", "series_flow_chat_id", "series_flow_message_id",
+        "ind_upload_parent_id", "ind_upload_selected", "ind_upload_count_parent",
+        "ind_upload_count_selected", "ind_upload_session_id",
     )
     preserved = set(preserve_keys or ())
     for key in transient_keys:
@@ -5390,6 +5423,145 @@ async def refresh_episode_batch_statuses(context: ContextTypes.DEFAULT_TYPE):
         )
 
 
+
+def _ind_upload_parse_numbers(value):
+    """Parse the comma-separated episode slots stored by the independent uploader."""
+    result = []
+    for part in str(value or "").split(","):
+        try:
+            number = int(part)
+        except (TypeError, ValueError):
+            continue
+        if 1 <= number <= 9999 and number not in result:
+            result.append(number)
+    return result
+
+
+def _ind_upload_classify_number(filename, selected_numbers, used_numbers, expected_count, accepted_count):
+    """Return (number, status, reason); never infer a slot from receive order."""
+    number = _episode_filename_number(filename)
+    selected = {int(value) for value in selected_numbers}
+    used = {int(value) for value in used_numbers}
+    if number is None:
+        return None, "pending_number", "شماره قسمت از نام فایل مشخص نشد."
+    if number not in selected:
+        return None, "pending_number", f"شماره {number:02d} جزو قسمت‌های انتخاب‌شده نیست."
+    if number in used:
+        return None, "pending_number", f"قسمت {number:02d} قبلاً در همین صف دریافت شده است."
+    if int(accepted_count) >= int(expected_count):
+        return None, "pending_number", "تعداد فایل‌های مورد انتظار کامل شده است."
+    return number, "accepted", None
+
+
+def _ind_upload_status_data(session_id):
+    session = db.execute(
+        "SELECT s.*,p.name AS parent_name FROM independent_upload_sessions s "
+        "JOIN products p ON p.id=s.parent_id WHERE s.id=?",
+        (int(session_id),),
+    ).fetchone()
+    if not session:
+        return None
+    items = db.execute(
+        "SELECT * FROM independent_upload_items WHERE session_id=? ORDER BY id",
+        (int(session_id),),
+    ).fetchall()
+    return dict(session), [dict(row) for row in items]
+
+
+async def _ind_upload_render_status(bot, session_id):
+    data = _ind_upload_status_data(session_id)
+    if not data:
+        return
+    session, items = data
+    expected = int(session["expected_count"])
+    accepted = [item for item in items if item["status"] == "accepted"]
+    pending = [item for item in items if item["status"] != "accepted"]
+    received = len(accepted)
+    remaining = max(0, expected - received)
+    lines = [
+        f"سریال: {session['parent_name']}",
+        f"تعداد کل فایل‌ها: {expected}",
+        f"دریافت‌شده: {received}",
+        f"باقی‌مانده: {remaining}",
+    ]
+    if pending:
+        lines.extend(["", f"فایل‌های نیازمند تعیین تکلیف: {len(pending)}"])
+        for item in pending[:8]:
+            label = item.get("file_name") or f"پیام {item['source_message_id']}"
+            lines.append(f"• {label}: {item.get('note') or 'شماره نامعتبر'}")
+    keyboard = []
+    used = {int(item["episode_number"]) for item in accepted if item.get("episode_number")}
+    selected = _ind_upload_parse_numbers(session["selected_numbers"])
+    free = [number for number in selected if number not in used]
+    for item in pending[:8]:
+        if item["status"] == "duplicate":
+            keyboard.append([InlineKeyboardButton(
+                f"🗑 حذف فایل تکراری: {str(item.get('file_name') or 'بدون نام')[:24]}",
+                callback_data=f"ind_up_delete_{session_id}_{item['id']}"
+            )])
+            continue
+        buttons = [
+            InlineKeyboardButton(f"قسمت {number:02d}", callback_data=f"ind_up_assign_{session_id}_{item['id']}_{number}")
+            for number in free[:4]
+        ]
+        if buttons:
+            keyboard.append(buttons)
+        keyboard.append([InlineKeyboardButton(
+            f"🗑 حذف فایل نامعتبر: {str(item.get('file_name') or 'بدون نام')[:24]}",
+            callback_data=f"ind_up_delete_{session_id}_{item['id']}"
+        )])
+    if received == expected and not pending:
+        keyboard.append([InlineKeyboardButton(
+            "✅ ثبت قسمت‌ها در آرشیو",
+            callback_data=f"ind_up_finalize_{session_id}"
+        )])
+    keyboard.append([InlineKeyboardButton("❌ لغو این صف", callback_data=f"ind_up_cancel_{session_id}")])
+    text_value = "\n".join(lines)
+    chat_id = session.get("status_chat_id")
+    message_id = session.get("status_message_id")
+    if chat_id and message_id:
+        try:
+            await bot.edit_message_text(
+                chat_id=int(chat_id), message_id=int(message_id),
+                text=text_value, reply_markup=TelegramInlineKeyboardMarkup(keyboard)
+            )
+        except Exception as exc:
+            if "message is not modified" not in str(exc).lower():
+                log.warning("Independent upload status edit failed session=%s: %s", session_id, exc)
+
+
+async def _ind_upload_create_session(bot, chat_id, admin_id, parent_id, expected_count, selected_numbers, prompt_message=None):
+    parent = db.execute(
+        "SELECT id,name FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
+        (int(parent_id),),
+    ).fetchone()
+    selected = sorted({int(value) for value in selected_numbers if 1 <= int(value) <= 9999})
+    if not parent or not selected or not 1 <= int(expected_count) <= len(selected):
+        if prompt_message:
+            await prompt_message.reply_text("انتخاب قسمت‌ها یا تعداد فایل‌ها معتبر نیست؛ دوباره از منوی آپلود فایل شروع کنید.")
+        return None
+    cur = db.execute(
+        "INSERT INTO independent_upload_sessions(admin_id,parent_id,expected_count,selected_numbers,status,created_at,updated_at) "
+        "VALUES(?,?,?,?,'collecting',?,?)",
+        (int(admin_id), int(parent_id), int(expected_count), ",".join(map(str, selected)), stamp(), stamp()),
+    )
+    db.commit()
+    status = await bot.send_message(
+        chat_id=int(chat_id),
+        text=f"سریال: {parent['name']}\nتعداد کل فایل‌ها: {int(expected_count)}\nدریافت‌شده: 0\nباقی‌مانده: {int(expected_count)}",
+        reply_markup=TelegramInlineKeyboardMarkup([
+            [InlineKeyboardButton("❌ لغو این صف", callback_data=f"ind_up_cancel_{int(cur.lastrowid)}")]
+        ]),
+    )
+    db.execute(
+        "UPDATE independent_upload_sessions SET status_chat_id=?,status_message_id=?,updated_at=? WHERE id=?",
+        (int(status.chat_id), int(status.message_id), stamp(), int(cur.lastrowid)),
+    )
+    db.commit()
+    context_state = None
+    return int(cur.lastrowid)
+
+
 async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user:
         _BOTTOM_NAV_ADMIN.set(is_admin(update.effective_user.id))
@@ -5423,6 +5595,260 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = SimpleNamespace(answer=raw_q.answer, from_user=raw_q.from_user, data=raw_q.data,
                         message=raw_q.message, edit_message_text=bottom_reply)
     uid, action = q.from_user.id, q.data
+
+    # Independent uploader: all callback names are namespaced and do not touch
+    # the legacy single/batch upload callbacks or their user_data state.
+    if action == "upload_files":
+        if not is_admin(uid):
+            return
+        active_upload = db.execute(
+            "SELECT id FROM independent_upload_sessions WHERE admin_id=? AND status='collecting' ORDER BY id DESC LIMIT 1",
+            (uid,),
+        ).fetchone()
+        if active_upload:
+            context.user_data["ind_upload_session_id"] = int(active_upload["id"])
+            context.user_data["admin_state"] = "ind_upload_collect"
+            await _ind_upload_render_status(context.bot, int(active_upload["id"]))
+            await q.message.reply_text("صف آپلود مستقل قبلی بازیابی شد؛ فایل‌های باقی‌مانده را می‌توانید ارسال کنید.")
+            return
+        series = db.execute(
+            "SELECT id,name FROM products WHERE category='series' AND active=1 AND deleted_at IS NULL ORDER BY name"
+        ).fetchall()
+        if not series:
+            await q.message.reply_text("ابتدا یک سریال فعال ثبت کنید.")
+            return
+        buttons = [[InlineKeyboardButton(str(row["name"])[:48], callback_data=f"ind_up_series_{int(row['id'])}")]
+                   for row in series]
+        await q.message.reply_text("سریال موردنظر را برای آپلود فایل انتخاب کنید:", reply_markup=TelegramInlineKeyboardMarkup(buttons))
+        return
+
+    if action.startswith("ind_up_series_"):
+        if not is_admin(uid):
+            return
+        try:
+            parent_id = int(action.rsplit("_", 1)[1])
+        except ValueError:
+            return
+        parent = db.execute(
+            "SELECT id,name,planned_episode_count FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
+            (parent_id,),
+        ).fetchone()
+        if not parent:
+            await q.message.reply_text("سریال انتخاب‌شده در دسترس نیست.")
+            return
+        missing = _episode_missing_slots(parent_id, parent["planned_episode_count"])
+        if not missing:
+            await q.message.reply_text("برای این سریال قسمت خالی وجود ندارد.")
+            return
+        context.user_data["ind_upload_count_parent"] = parent_id
+        context.user_data["ind_upload_count_selected"] = missing
+        slot_text = "، ".join(f"{number:02d}" for number in missing)
+        await q.message.reply_text(
+            f"سریال «{parent['name']}» انتخاب شد.\\n"
+            f"قسمت‌های خالی ({len(missing)}):\\n{slot_text}\\n\\n"
+            "روش تعیین تعداد فایل‌ها را انتخاب کنید:",
+            reply_markup=TelegramInlineKeyboardMarkup([
+                [InlineKeyboardButton("📥 همه", callback_data=f"ind_up_all_{parent_id}")],
+                [InlineKeyboardButton("🔢 تعداد مشخص", callback_data=f"ind_up_count_{parent_id}")],
+                [InlineKeyboardButton("↩️ بازگشت", callback_data="upload_files")],
+            ])
+        )
+        return
+
+    if action.startswith("ind_up_count_"):
+        if not is_admin(uid):
+            return
+        try:
+            parent_id = int(action.rsplit("_", 1)[1])
+        except ValueError:
+            return
+        parent = db.execute(
+            "SELECT id,name,planned_episode_count FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
+            (parent_id,),
+        ).fetchone()
+        missing = _episode_missing_slots(parent_id, parent["planned_episode_count"]) if parent else []
+        if not parent or not missing:
+            await q.message.reply_text("برای این سریال قسمت خالی وجود ندارد.")
+            return
+        context.user_data["ind_upload_count_parent"] = parent_id
+        context.user_data["ind_upload_count_selected"] = missing
+        context.user_data["admin_state"] = "ind_upload_count"
+        await q.message.reply_text(
+            f"چند فایل می‌خواهید آپلود کنید؟ عددی بین ۱ تا {len(missing)} وارد کنید.",
+            reply_markup=persistent_back_only_keyboard()
+        )
+        return
+
+    if action.startswith("ind_up_all_"):
+        if not is_admin(uid):
+            return
+        try:
+            parent_id = int(action.rsplit("_", 1)[1])
+        except ValueError:
+            return
+        parent = db.execute(
+            "SELECT id,planned_episode_count FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
+            (parent_id,),
+        ).fetchone()
+        missing = _episode_missing_slots(parent_id, parent["planned_episode_count"]) if parent else []
+        if not parent or not missing:
+            await q.message.reply_text("برای این سریال قسمت خالی وجود ندارد.")
+            return
+        session_id = await _ind_upload_create_session(
+            context.bot, q.message.chat_id, uid, parent_id, len(missing), missing
+        )
+        if session_id:
+            context.user_data["ind_upload_session_id"] = session_id
+            context.user_data["admin_state"] = "ind_upload_collect"
+            for key in ("ind_upload_count_parent", "ind_upload_count_selected",
+                        "ind_upload_parent_id", "ind_upload_selected"):
+                context.user_data.pop(key, None)
+        return
+
+    if action.startswith("ind_up_assign_"):
+        if not is_admin(uid):
+            return
+        try:
+            _, _, _, session_id, item_id, number = action.split("_", 5)
+            session_id, item_id, number = int(session_id), int(item_id), int(number)
+        except (TypeError, ValueError):
+            return
+        session = db.execute("SELECT * FROM independent_upload_sessions WHERE id=? AND admin_id=? AND status='collecting'", (session_id, uid)).fetchone()
+        item = db.execute("SELECT * FROM independent_upload_items WHERE id=? AND session_id=?", (item_id, session_id)).fetchone()
+        if not session or not item or item["status"] != "pending_number" or number not in _ind_upload_parse_numbers(session["selected_numbers"]):
+            await q.answer("این فایل یا شماره دیگر قابل تغییر نیست.", show_alert=True)
+            return
+        used = db.execute("SELECT 1 FROM independent_upload_items WHERE session_id=? AND status='accepted' AND episode_number=?", (session_id, number)).fetchone()
+        if used:
+            await q.answer("این شماره قبلاً به فایل دیگری اختصاص یافته است.", show_alert=True)
+            return
+        count = db.execute("SELECT COUNT(*) FROM independent_upload_items WHERE session_id=? AND status='accepted'", (session_id,)).fetchone()[0]
+        if int(count) >= int(session["expected_count"]):
+            await q.answer("تعداد فایل‌های مورد انتظار کامل شده است.", show_alert=True)
+            return
+        db.execute("UPDATE independent_upload_items SET episode_number=?,status='accepted',note=NULL WHERE id=? AND session_id=?", (number, item_id, session_id))
+        db.commit()
+        await _ind_upload_render_status(context.bot, session_id)
+        return
+
+    if action.startswith("ind_up_delete_"):
+        if not is_admin(uid):
+            return
+        try:
+            _, _, _, session_id, item_id = action.split("_", 4)
+            session_id, item_id = int(session_id), int(item_id)
+        except (TypeError, ValueError):
+            return
+        db.execute(
+            "DELETE FROM independent_upload_items WHERE id=? AND session_id=? AND session_id IN "
+            "(SELECT id FROM independent_upload_sessions WHERE admin_id=? AND status='collecting')",
+            (item_id, session_id, uid),
+        )
+        db.commit()
+        await _ind_upload_render_status(context.bot, session_id)
+        return
+
+    if action.startswith("ind_up_finalize_"):
+        if not is_admin(uid):
+            return
+        try:
+            session_id = int(action.rsplit("_", 1)[1])
+        except ValueError:
+            return
+        session = db.execute(
+            "SELECT s.*,p.name AS parent_name FROM independent_upload_sessions s JOIN products p ON p.id=s.parent_id "
+            "WHERE s.id=? AND s.admin_id=? AND s.status='collecting' AND p.category='series' AND p.active=1 AND p.deleted_at IS NULL",
+            (session_id, uid),
+        ).fetchone()
+        if not session:
+            await q.answer("صف فعال پیدا نشد.", show_alert=True)
+            return
+        items = db.execute("SELECT * FROM independent_upload_items WHERE session_id=? AND status='accepted' ORDER BY episode_number", (session_id,)).fetchall()
+        pending = db.execute("SELECT COUNT(*) FROM independent_upload_items WHERE session_id=? AND status<>'accepted'", (session_id,)).fetchone()[0]
+        if len(items) != int(session["expected_count"]) or int(pending):
+            await q.answer("ابتدا تعداد فایل‌ها را کامل و فایل‌های نامعتبر را تعیین تکلیف کنید.", show_alert=True)
+            return
+        created_episodes = []
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            for item in items:
+                exists = db.execute(
+                    "SELECT 1 FROM products WHERE parent_id=? AND category='episode' AND episode_number=? AND active=1 AND deleted_at IS NULL",
+                    (int(session["parent_id"]), int(item["episode_number"])),
+                ).fetchone()
+                if exists:
+                    raise RuntimeError(f"Episode slot {item['episode_number']} was filled before finalization")
+                duplicate_now = _find_episode_duplicate(
+                    int(session["parent_id"]), item["file_id"], item["file_unique_id"], item["file_name"]
+                )
+                if duplicate_now:
+                    raise RuntimeError("Uploaded file became a duplicate before finalization")
+                cur = db.execute(
+                    "INSERT INTO products(name,category,price,file_id,file_type,parent_id,active,published_at,source_chat_id,source_message_id,episode_number,file_unique_id,file_name) "
+                    "VALUES(?,?,?,?,?,?,1,?,?,?,?,?,?)",
+                    (str(int(item["episode_number"])), "episode",
+                     0, item["file_id"], item["file_type"],
+                     int(session["parent_id"]), stamp(), int(item["source_chat_id"]),
+                     int(item["source_message_id"]), int(item["episode_number"]),
+                     item["file_unique_id"], item["file_name"]),
+                )
+                created_episodes.append((int(cur.lastrowid), int(item["episode_number"])))
+            log_admin(uid, "independent_add_episodes",
+                      f"series_id={int(session['parent_id'])}; session_id={session_id}; "
+                      f"episodes={[number for _episode_id, number in created_episodes]}")
+            db.execute("UPDATE independent_upload_sessions SET status='completed',updated_at=? WHERE id=?", (stamp(), session_id))
+            db.commit()
+        except Exception:
+            db.rollback()
+            log.exception("Independent upload finalization failed session=%s", session_id)
+            await q.answer("ثبت در آرشیو انجام نشد؛ اطلاعات صف حفظ شده است.", show_alert=True)
+            return
+        context.user_data.pop("admin_state", None)
+        context.user_data.pop("ind_upload_session_id", None)
+        buyer_sent = buyer_failed = vip_eligible = vip_sent = vip_failed = 0
+        for episode_id, episode_number in created_episodes:
+            buyers = db.execute(
+                "SELECT DISTINCT user_id FROM orders WHERE product_id=? AND status='approved'",
+                (int(session["parent_id"]),),
+            ).fetchall()
+            for buyer in buyers:
+                try:
+                    await context.bot.send_message(
+                        chat_id=buyer["user_id"],
+                        text=(f"📺 قسمت جدید سریال «{session['parent_name']}» اضافه شد: قسمت {episode_number:02d}\n"
+                              "برای دریافت این قسمت، همان لینک اختصاصی کل سریال را که هنگام خرید دریافت کردید باز کنید."),
+                        protect_content=int(buyer["user_id"]) != int(ADMIN_ID),
+                    )
+                    log_content_delivery(buyer["user_id"], episode_id, "purchase", "new_episode_notice")
+                    buyer_sent += 1
+                except Exception:
+                    buyer_failed += 1
+                    log.exception("Independent upload buyer notice failed user=%s episode=%s", buyer["user_id"], episode_id)
+            vip_stats = await deliver_new_content_to_active_vips(context, episode_id, notify_admin=False)
+            if vip_stats:
+                vip_eligible += int(vip_stats.get("eligible", 0))
+                vip_sent += int(vip_stats.get("sent", 0))
+                vip_failed += int(vip_stats.get("failed", 0))
+        await q.edit_message_text(
+            f"✅ {len(created_episodes)} قسمت با شماره‌های مطابق نام فایل در آرشیو سریال «{session['parent_name']}» ثبت شد.\n\n"
+            f"خریداران دارای خرید تأییدشده — موفق: {buyer_sent} | ناموفق: {buyer_failed}\n"
+            f"مشترکان VIP واجد شرایط — {vip_eligible} | ارسال موفق: {vip_sent} | ناموفق/در صف تلاش مجدد: {vip_failed}"
+        )
+        return
+
+    if action.startswith("ind_up_cancel_"):
+        if not is_admin(uid):
+            return
+        try:
+            session_id = int(action.rsplit("_", 1)[1])
+        except ValueError:
+            return
+        db.execute("UPDATE independent_upload_sessions SET status='cancelled',updated_at=? WHERE id=? AND admin_id=? AND status='collecting'", (stamp(), session_id, uid))
+        db.commit()
+        context.user_data.pop("admin_state", None)
+        context.user_data.pop("ind_upload_session_id", None)
+        await q.edit_message_text("صف آپلود جدید لغو شد؛ مسیرهای قدیمی تغییری نکردند.")
+        return
 
     if action in ("movies", "archive_movies") or action.startswith("movie_"):
         await q.answer("در نسخه فعلی Diamond VIP فقط سریال‌ها و قسمت‌های آن‌ها پشتیبانی می‌شوند.", show_alert=True)
@@ -6531,6 +6957,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "series": ("🎬 سریال‌ها و قسمت‌ها", [
                 ("➕ افزودن سریال", "add_series"),
                 ("➕ افزودن قسمت", "add_episode"),
+                ("📤 آپلود فایل", "upload_files"),
                 ("🗂 مدیریت سریال‌ها", "manage_products"),
                 ("🔢 شماره‌گذاری قسمت", "episode_renumber_menu"),
             ]),
@@ -10187,6 +10614,29 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not admin_can_text_state(update.effective_user.id, state):
         await update.message.reply_text("سطح دسترسی شما برای این عملیات کافی نیست.")
         return
+    if state == "ind_upload_count":
+        raw_count = text_value.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")).replace(",", "").replace("٬", "").strip()
+        parent_id = context.user_data.get("ind_upload_count_parent")
+        parent = db.execute(
+            "SELECT planned_episode_count FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
+            (int(parent_id or 0),),
+        ).fetchone()
+        selected = _episode_missing_slots(int(parent_id), parent["planned_episode_count"]) if parent else []
+        if not raw_count.isdigit() or not 1 <= int(raw_count) <= len(selected):
+            await update.message.reply_text(f"تعداد باید عددی بین ۱ تا {len(selected)} باشد.")
+            return
+        session_id = await _ind_upload_create_session(
+            context.bot, update.effective_chat.id, update.effective_user.id,
+            parent_id, int(raw_count), selected
+        )
+        if session_id:
+            context.user_data["ind_upload_session_id"] = session_id
+            context.user_data["admin_state"] = "ind_upload_collect"
+            context.user_data.pop("ind_upload_count_parent", None)
+            context.user_data.pop("ind_upload_count_selected", None)
+            context.user_data.pop("ind_upload_parent_id", None)
+            context.user_data.pop("ind_upload_selected", None)
+        return
     if state == "admin_role_user_id":
         context.user_data.pop("admin_state", None)
         await update.message.reply_text("مدیریت نقش‌های مدیران در این نسخه از مسیر عملیاتی حذف شده است.",
@@ -11586,6 +12036,79 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 pass
             await msg.reply_text("فایل پشتیبان قابل تأیید نیست؛ پایگاه داده فعلی تغییری نکرد.")
         return
+    # Intercept the independent upload state before legacy batch auto-recovery.
+    if context.user_data.get("admin_state") == "ind_upload_collect":
+        session_id = context.user_data.get("ind_upload_session_id")
+        session = db.execute(
+            "SELECT * FROM independent_upload_sessions WHERE id=? AND admin_id=? AND status='collecting'",
+            (int(session_id or 0), sender_id),
+        ).fetchone()
+        if not session:
+            context.user_data["admin_state"] = None
+            context.user_data.pop("ind_upload_session_id", None)
+            await msg.reply_text("صف آپلود جدید پیدا نشد؛ از منوی «آپلود فایل» دوباره شروع کنید.")
+            return
+        if not (msg.video or msg.document):
+            await msg.reply_text("فایل را به‌صورت ویدئو یا سند ارسال کنید.")
+            return
+        file_id, file_type, file_unique_id, file_name = _media_identity(msg)
+        already = db.execute(
+            "SELECT 1 FROM independent_upload_items WHERE session_id=? AND source_chat_id=? AND source_message_id=?",
+            (int(session["id"]), int(msg.chat_id), int(msg.message_id)),
+        ).fetchone()
+        if already:
+            return
+        duplicate = _find_episode_duplicate(int(session["parent_id"]), file_id, file_unique_id, file_name)
+        if not duplicate:
+            normalized_name = _normalize_episode_filename(file_name)
+            duplicate_row = None
+            if file_unique_id:
+                duplicate_row = db.execute(
+                    "SELECT file_name FROM independent_upload_items WHERE session_id=? AND file_unique_id=? LIMIT 1",
+                    (int(session["id"]), file_unique_id),
+                ).fetchone()
+            if not duplicate_row and file_id:
+                duplicate_row = db.execute(
+                    "SELECT file_name FROM independent_upload_items WHERE session_id=? AND file_id=? LIMIT 1",
+                    (int(session["id"]), file_id),
+                ).fetchone()
+            if not duplicate_row and normalized_name:
+                prior_names = db.execute(
+                    "SELECT file_name FROM independent_upload_items WHERE session_id=? AND file_name IS NOT NULL",
+                    (int(session["id"]),),
+                ).fetchall()
+                duplicate_row = next(
+                    (row for row in prior_names
+                     if _normalize_episode_filename(row["file_name"]) == normalized_name),
+                    None,
+                )
+            if duplicate_row:
+                duplicate = {"file_name": duplicate_row["file_name"], "name": "فایل تکراری در همین صف"}
+        selected_numbers = _ind_upload_parse_numbers(session["selected_numbers"])
+        accepted_rows = db.execute(
+            "SELECT episode_number FROM independent_upload_items WHERE session_id=? AND status='accepted'",
+            (int(session["id"]),),
+        ).fetchall()
+        used_numbers = [int(row[0]) for row in accepted_rows if row[0] is not None]
+        accepted_count = len(used_numbers)
+        number, item_status, reason = _ind_upload_classify_number(
+            file_name, selected_numbers, used_numbers,
+            int(session["expected_count"]), accepted_count
+        )
+        if duplicate:
+            item_status, number = "duplicate", None
+            reason = "این فایل یا نام آن قبلاً در آرشیو یا صف قدیمی همین سریال ثبت شده است."
+        db.execute(
+            "INSERT OR IGNORE INTO independent_upload_items(session_id,episode_number,file_id,file_type,file_unique_id,file_name,source_chat_id,source_message_id,status,note) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (int(session["id"]), number, file_id, file_type, file_unique_id, file_name,
+             int(msg.chat_id), int(msg.message_id), item_status, reason),
+        )
+        db.execute("UPDATE independent_upload_sessions SET updated_at=? WHERE id=?", (stamp(), int(session["id"])))
+        db.commit()
+        await _ind_upload_render_status(context.bot, int(session["id"]))
+        return
+
     active_batch = context.user_data.get("episode_batch_collect")
     active_session = None
     if active_batch and active_batch.get("session_id"):

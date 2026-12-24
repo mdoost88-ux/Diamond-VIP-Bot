@@ -471,13 +471,32 @@ async def _publish_database_backup(context, owner_id):
         await context.bot.pin_chat_message(
             chat_id=channel_id, message_id=uploaded_id, disable_notification=True
         )
-        verified_chat = await context.bot.get_chat(channel_id)
-        verified_pin = getattr(verified_chat, "pinned_message", None)
-        verified_caption = str(getattr(verified_pin, "caption", "") or "")
-        if (getattr(verified_pin, "message_id", None) != uploaded_id
-                or not verified_caption.startswith(DB_BACKUP_MARKER)
-                or digest.hexdigest() not in verified_caption):
-            raise RuntimeError("Telegram did not verify the new pinned database backup; previous backup was preserved")
+        try:
+            verified_chat = await context.bot.get_chat(channel_id)
+            verified_pin = getattr(verified_chat, "pinned_message", None)
+            verified_caption = str(getattr(verified_pin, "caption", "") or "")
+            verified_ok = (
+                getattr(verified_pin, "message_id", None) == uploaded_id
+                and verified_caption.startswith(DB_BACKUP_MARKER)
+                and digest.hexdigest() in verified_caption
+            )
+            if not verified_ok:
+                raise RuntimeError("Telegram pinned-message verification did not match the uploaded backup")
+        except Exception:
+            # Roll back the channel pointer before returning an error. Never leave
+            # an unverified new message as the only pinned recovery source.
+            try:
+                await context.bot.unpin_chat_message(chat_id=channel_id, message_id=uploaded_id)
+            except Exception:
+                pass
+            if old_message_id:
+                try:
+                    await context.bot.pin_chat_message(
+                        chat_id=channel_id, message_id=old_message_id, disable_notification=True
+                    )
+                except Exception:
+                    log.exception("Could not restore the previous pinned Telegram backup")
+            raise RuntimeError("Telegram did not verify the new pinned database backup; previous pin was restored when possible") from None
         if (old_message_id and old_message_id != uploaded_id
                 and old_caption.startswith(DB_BACKUP_MARKER)):
             try:

@@ -62,24 +62,27 @@ class TelegramDatabaseBackupTests(unittest.TestCase):
             digest = hashlib.sha256(payload).hexdigest()
             target = root / "restored.sqlite3"
             caption = f"DIAMOND_DB_BACKUP:v1 sha256={digest} bytes={len(payload)}"
-            script = f"""
+            script = """
 import main, pathlib
-payload = {payload!r}
+payload = __PAYLOAD__
 calls = []
 def api(method, args):
     calls.append((method,args))
     if method == "getChat":
-        return {{"pinned_message": {{"caption": {caption!r}, "document": {{"file_id":"file-1"}}}}}
+        return {"pinned_message": {"caption": __CAPTION__, "document": {"file_id":"file-1"}}}
     if method == "getFile":
-        return {{"file_path":"backup/file.sqlite3", "file_size":len(payload)}}
+        return {"file_path":"backup/file.sqlite3", "file_size":len(payload)}
     raise AssertionError(method)
 def download(file_path, destination):
     pathlib.Path(destination).write_bytes(payload)
-assert main._restore_database_from_telegram({str(target)!r}, api_call=api, downloader=download)
-assert pathlib.Path({str(target)!r}).is_file()
-assert main._db_backup_validate({str(target)!r})
+assert main._restore_database_from_telegram(__TARGET__, api_call=api, downloader=download)
+assert pathlib.Path(__TARGET__).is_file()
+assert main._db_backup_validate(__TARGET__)
 assert [item[0] for item in calls] == ["getChat","getFile"]
 """
+            script = (script.replace("__PAYLOAD__", repr(payload))
+                      .replace("__CAPTION__", repr(caption))
+                      .replace("__TARGET__", repr(str(target))))
             result = run_helper(script, root / "runtime.db")
             self.assertEqual(result.returncode, 0, result.stdout + "\n" + result.stderr)
             restored = sqlite3.connect(target)
@@ -92,24 +95,27 @@ assert [item[0] for item in calls] == ["getChat","getFile"]
             payload = self.make_database(root / "source.sqlite3")
             caption = f"DIAMOND_DB_BACKUP:v1 sha256={'0' * 64} bytes={len(payload)}"
             target = root / "restored.sqlite3"
-            script = f"""
+            script = """
 import main, pathlib
-payload = {payload!r}
+payload = __PAYLOAD__
 def api(method, args):
     if method == "getChat":
-        return {{"pinned_message": {{"caption": {caption!r}, "document": {{"file_id":"file-1"}}}}}
+        return {"pinned_message": {"caption": __CAPTION__, "document": {"file_id":"file-1"}}}
     if method == "getFile":
-        return {{"file_path":"backup/file.sqlite3", "file_size":len(payload)}}
+        return {"file_path":"backup/file.sqlite3", "file_size":len(payload)}
 def download(file_path, destination):
     pathlib.Path(destination).write_bytes(payload)
 try:
-    main._restore_database_from_telegram({str(target)!r}, api_call=api, downloader=download)
+    main._restore_database_from_telegram(__TARGET__, api_call=api, downloader=download)
 except RuntimeError:
     pass
 else:
     raise AssertionError("invalid backup unexpectedly restored")
-assert not pathlib.Path({str(target)!r}).exists()
+assert not pathlib.Path(__TARGET__).exists()
 """
+            script = (script.replace("__PAYLOAD__", repr(payload))
+                      .replace("__CAPTION__", repr(caption))
+                      .replace("__TARGET__", repr(str(target))))
             result = run_helper(script, root / "runtime.db")
             self.assertEqual(result.returncode, 0, result.stdout + "\n" + result.stderr)
 
@@ -119,11 +125,15 @@ assert not pathlib.Path({str(target)!r}).exists()
             target = root / "existing.sqlite3"
             self.make_database(target)
             before = target.read_bytes()
-            script = f"""
+            script = """
 import main, pathlib
-assert main._restore_database_from_telegram({str(target)!r}, api_call=lambda *a: (_ for _ in ()).throw(AssertionError("network called"))) is False
-assert pathlib.Path({str(target)!r}).read_bytes() == {before!r}
+assert main._restore_database_from_telegram(
+    __TARGET__, api_call=lambda *a: (_ for _ in ()).throw(AssertionError("network called"))
+) is False
+assert pathlib.Path(__TARGET__).read_bytes() == __BEFORE__
 """
+            script = (script.replace("__TARGET__", repr(str(target)))
+                      .replace("__BEFORE__", repr(before)))
             result = run_helper(script, root / "runtime.db")
             self.assertEqual(result.returncode, 0, result.stdout + "\n" + result.stderr)
 

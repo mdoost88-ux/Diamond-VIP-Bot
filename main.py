@@ -12089,29 +12089,28 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
         duplicate = _find_episode_duplicate(int(session["parent_id"]), file_id, file_unique_id, file_name)
         if not duplicate:
             normalized_name = _normalize_episode_filename(file_name)
-            duplicate_row = db.execute(
-                "SELECT file_name FROM independent_upload_items WHERE session_id=? AND "
-                "((? IS NOT NULL AND file_unique_id=?) OR file_id=? OR (?<>'' AND file_name IS NOT NULL)) "
-                "ORDER BY id LIMIT 1",
-                (int(session["id"]), file_unique_id, file_unique_id, file_id, normalized_name),
-            ).fetchone()
-            if duplicate_row and (
-                (file_unique_id and db.execute(
-                    "SELECT 1 FROM independent_upload_items WHERE session_id=? AND file_unique_id=? LIMIT 1",
+            duplicate_row = None
+            if file_unique_id:
+                duplicate_row = db.execute(
+                    "SELECT file_name FROM independent_upload_items WHERE session_id=? AND file_unique_id=? LIMIT 1",
                     (int(session["id"]), file_unique_id),
-                ).fetchone())
-                or db.execute(
-                    "SELECT 1 FROM independent_upload_items WHERE session_id=? AND file_id=? LIMIT 1",
+                ).fetchone()
+            if not duplicate_row and file_id:
+                duplicate_row = db.execute(
+                    "SELECT file_name FROM independent_upload_items WHERE session_id=? AND file_id=? LIMIT 1",
                     (int(session["id"]), file_id),
                 ).fetchone()
-                or (normalized_name and any(
-                    _normalize_episode_filename(row[0]) == normalized_name
-                    for row in db.execute(
-                        "SELECT file_name FROM independent_upload_items WHERE session_id=? AND file_name IS NOT NULL",
-                        (int(session["id"]),),
-                    ).fetchall()
-                ))
-            ):
+            if not duplicate_row and normalized_name:
+                prior_names = db.execute(
+                    "SELECT file_name FROM independent_upload_items WHERE session_id=? AND file_name IS NOT NULL",
+                    (int(session["id"]),),
+                ).fetchall()
+                duplicate_row = next(
+                    (row for row in prior_names
+                     if _normalize_episode_filename(row["file_name"]) == normalized_name),
+                    None,
+                )
+            if duplicate_row:
                 duplicate = {"file_name": duplicate_row["file_name"], "name": "فایل تکراری در همین صف"}
         selected_numbers = _ind_upload_parse_numbers(session["selected_numbers"])
         accepted_rows = db.execute(

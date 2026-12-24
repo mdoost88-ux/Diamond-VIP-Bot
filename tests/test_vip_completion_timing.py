@@ -91,14 +91,41 @@ class VipCompletionTimingTests(unittest.TestCase):
 
     def test_new_purchase_period_auto_qualifies_series_published_during_period(self):
         eligible, earned = self.eligible(
-            "purchase", series_published_at="2026-12-08T10:10:00+00:00"
+            "purchase_v2", series_published_at="2026-12-08T10:10:00+00:00"
         )
         self.assertTrue(eligible)
         self.assertTrue(earned)
 
     def test_new_purchase_period_does_not_auto_qualify_old_series_for_new_episode(self):
         eligible, earned = self.eligible(
+            "purchase_v2",
+            series_published_at="2026-12-08T09:00:00+00:00",
+            episode_published_at="2026-12-08T10:10:00+00:00",
+        )
+        self.assertFalse(eligible)
+        self.assertFalse(earned)
+
+    def test_existing_purchase_contract_keeps_old_episode_publication_rule(self):
+        eligible, earned = self.eligible(
             "purchase",
+            series_published_at="2026-12-08T09:00:00+00:00",
+            episode_published_at="2026-12-08T10:10:00+00:00",
+        )
+        self.assertTrue(eligible)
+        self.assertTrue(earned)
+
+    def test_existing_manual_contract_keeps_old_episode_publication_rule(self):
+        eligible, earned = self.eligible(
+            "manual",
+            series_published_at="2026-12-08T09:00:00+00:00",
+            episode_published_at="2026-12-08T10:10:00+00:00",
+        )
+        self.assertTrue(eligible)
+        self.assertTrue(earned)
+
+    def test_new_manual_contract_uses_new_series_publication_rule(self):
+        eligible, earned = self.eligible(
+            "manual_v2",
             series_published_at="2026-12-08T09:00:00+00:00",
             episode_published_at="2026-12-08T10:10:00+00:00",
         )
@@ -140,6 +167,14 @@ class VipCompletionTimingTests(unittest.TestCase):
         )
         self.assertFalse(eligible)
         self.assertFalse(earned)
+
+
+class VipContractPolicyVersionTests(unittest.TestCase):
+    def test_future_contract_creation_uses_new_policy_source_tags(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        self.assertIn('source="purchase_v2"', source)
+        self.assertIn('months, "purchase_v2", order_id=oid', source)
+        self.assertIn('months, "manual_v2")', source)
 
 
 class VipSeriesGraceLedgerTests(unittest.TestCase):

@@ -521,5 +521,64 @@ asyncio.run(run())
         self.run_isolated(script)
 
 
+
+class TelegramManualBackupCallbackTests(unittest.IsolatedAsyncioTestCase):
+    async def _invoke(self, backup_side_effect=None, backup_result=None):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        import main
+
+        class FakeQuery:
+            def __init__(self):
+                self.data = "admin_backup"
+                self.from_user = SimpleNamespace(id=9286109408)
+                self.message = SimpleNamespace(chat_id=1234, message_id=5678)
+                self.answer_calls = 0
+                self.edits = []
+
+            async def answer(self, *args, **kwargs):
+                self.answer_calls += 1
+
+            async def edit_message_text(self, text, *args, **kwargs):
+                self.edits.append((text, kwargs))
+                return None
+
+        query = FakeQuery()
+        update = SimpleNamespace(
+            effective_user=SimpleNamespace(id=9286109408),
+            callback_query=query,
+        )
+        context = SimpleNamespace(user_data={"nav_keyboard": "page", "bottom_menu": "admin"}, bot=object())
+        backup = AsyncMock(return_value=backup_result, side_effect=backup_side_effect)
+        with (
+            patch.object(main, "is_admin", return_value=True),
+            patch.object(main, "admin_can_callback", return_value=True),
+            patch.object(main, "log_admin"),
+            patch.object(main, "_create_telegram_database_backup", backup),
+        ):
+            await main.callbacks(update, context)
+        return query, backup
+
+    async def test_manual_backup_click_edits_same_admin_message_on_success(self):
+        query, backup = await self._invoke(
+            backup_result={"message_id": 41, "bytes": 2048, "revision": 7, "sha256": "a" * 64}
+        )
+        self.assertEqual(query.answer_calls, 1, "the callback should be acknowledged only once")
+        backup.assert_awaited_once()
+        self.assertEqual(len(query.edits), 1)
+        self.assertIn("با موفقیت", query.edits[0][0])
+        self.assertIn("2048", query.edits[0][0].replace(",", ""))
+        self.assertIsNotNone(query.edits[0][1].get("reply_markup"))
+
+    async def test_manual_backup_click_shows_failure_on_same_admin_message(self):
+        query, backup = await self._invoke(backup_side_effect=RuntimeError("test failure"))
+        self.assertEqual(query.answer_calls, 1, "the callback should be acknowledged only once")
+        backup.assert_awaited_once()
+        self.assertEqual(len(query.edits), 1)
+        self.assertIn("انجام نشد", query.edits[0][0])
+        self.assertIn("RuntimeError", query.edits[0][0])
+        self.assertIsNotNone(query.edits[0][1].get("reply_markup"))
+
+
 if __name__ == "__main__":
     unittest.main()

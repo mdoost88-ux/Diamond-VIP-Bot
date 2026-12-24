@@ -8480,7 +8480,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # render the final section and its controls in the existing menu message.
         for report_chunk in report_chunks[:-1]:
             await q.message.reply_text(report_chunk)
-        final_markup = InlineKeyboardMarkup(control_buttons) if control_buttons else None
+        final_markup = TelegramInlineKeyboardMarkup(control_buttons) if control_buttons else None
         await q.edit_message_text(text=report_chunks[-1], reply_markup=final_markup)
         return
 

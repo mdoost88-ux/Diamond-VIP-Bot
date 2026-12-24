@@ -29,6 +29,7 @@ def load_helpers(db):
     tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
     wanted = {
         "_episode_batch_queue_view",
+        "_episode_missing_slots",
         "_save_episode_batch_status_reference",
         "_edit_episode_batch_status",
     }
@@ -89,6 +90,18 @@ class EpisodeBatchProgressTests(unittest.TestCase):
                 updated_at TEXT
             )
         """)
+        self.db.execute("""
+            CREATE TABLE products (
+                id INTEGER PRIMARY KEY,
+                category TEXT,
+                active INTEGER,
+                deleted_at TEXT,
+                planned_episode_count INTEGER DEFAULT 0,
+                parent_id INTEGER,
+                episode_number INTEGER,
+                file_id TEXT
+            )
+        """)
         self.db.execute(
             "INSERT INTO episode_batch_sessions "
             "(id,status,status_chat_id,status_message_id) "
@@ -99,6 +112,32 @@ class EpisodeBatchProgressTests(unittest.TestCase):
 
     def tearDown(self):
         self.db.close()
+
+    def test_missing_slots_include_unuploaded_planned_numbers_only(self):
+        self.db.execute(
+            "INSERT INTO products(id,category,active,planned_episode_count) VALUES(10,'series',1,5)"
+        )
+        self.db.executemany(
+            "INSERT INTO products(id,category,active,parent_id,episode_number,file_id) "
+            "VALUES(?,?,?,?,?,?)",
+            [
+                (11, "episode", 1, 10, 1, "file-1"),
+                (12, "episode", 1, 10, 3, "file-3"),
+                (13, "episode", 0, 10, 4, "pending-4"),
+                (14, "episode", 1, 10, 8, "outside-plan"),
+            ],
+        )
+        self.assertEqual(self.helpers["_episode_missing_slots"](10, 5), [2, 4, 5])
+
+    def test_missing_slots_do_not_guess_trailing_episodes_without_plan(self):
+        self.db.execute(
+            "INSERT INTO products(id,category,active,planned_episode_count) VALUES(20,'series',1,0)"
+        )
+        self.db.execute(
+            "INSERT INTO products(id,category,active,parent_id,episode_number,file_id) "
+            "VALUES(21,'episode',1,20,2,'file-2')"
+        )
+        self.assertEqual(self.helpers["_episode_missing_slots"](20, 0), [1])
 
     def test_queue_view_shows_received_and_remaining_counts(self):
         text, markup = self.helpers["_episode_batch_queue_view"]({

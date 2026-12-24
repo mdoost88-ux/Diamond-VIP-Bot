@@ -474,7 +474,11 @@ class AdminMediaUploadIntegrationTests(unittest.TestCase):
                 name TEXT,
                 category TEXT,
                 active INTEGER,
-                deleted_at TEXT
+                deleted_at TEXT,
+                planned_episode_count INTEGER DEFAULT 0,
+                parent_id INTEGER,
+                episode_number INTEGER,
+                file_id TEXT
             );
             CREATE TABLE episode_batch_sessions (
                 id INTEGER PRIMARY KEY,
@@ -497,7 +501,7 @@ class AdminMediaUploadIntegrationTests(unittest.TestCase):
                 file_name TEXT,
                 UNIQUE(session_id, source_message_id)
             );
-            INSERT INTO products VALUES (7, 'آزمایش سریال', 'series', 1, NULL);
+            INSERT INTO products (id,name,category,active,deleted_at,planned_episode_count) VALUES (7, 'آزمایش سریال', 'series', 1, NULL, 3);
             INSERT INTO episode_batch_sessions
                 (id,status,status_chat_id,status_message_id,updated_at,parent_id,expected_count)
                 VALUES (11,'collecting',100,200,'2026-12-16T12:00:00+00:00',7,3);
@@ -899,6 +903,7 @@ def load_refresh_job(db):
     tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
     wanted = {
         "_load_episode_batch_collecting",
+        "_episode_missing_slots",
         "_episode_batch_queue_view",
         "_save_episode_batch_status_reference",
         "_edit_episode_batch_status",
@@ -935,7 +940,11 @@ class AutomaticEpisodeBatchRefreshTests(unittest.TestCase):
         self.db.executescript("""
             CREATE TABLE products (
                 id INTEGER PRIMARY KEY, name TEXT, category TEXT,
-                active INTEGER, deleted_at TEXT
+                active INTEGER, deleted_at TEXT,
+                planned_episode_count INTEGER DEFAULT 0,
+                parent_id INTEGER,
+                episode_number INTEGER,
+                file_id TEXT
             );
             CREATE TABLE episode_batch_sessions (
                 id INTEGER PRIMARY KEY, parent_id INTEGER, expected_count INTEGER,
@@ -947,7 +956,7 @@ class AutomaticEpisodeBatchRefreshTests(unittest.TestCase):
                 file_id TEXT, file_type TEXT, source_chat_id INTEGER,
                 source_message_id INTEGER, file_unique_id TEXT, file_name TEXT
             );
-            INSERT INTO products VALUES (7, 'آزمایش سریال', 'series', 1, NULL);
+            INSERT INTO products (id,name,category,active,deleted_at,planned_episode_count) VALUES (7, 'آزمایش سریال', 'series', 1, NULL, 3);
             INSERT INTO episode_batch_sessions
                 VALUES (11,7,3,'collecting',100,200,0,'2026-12-24T11:00:00+00:00');
             INSERT INTO episode_batch_items

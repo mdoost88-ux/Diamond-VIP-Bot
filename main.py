@@ -1547,6 +1547,8 @@ def clear_transient_flow_state(context, preserve_keys=()):
         "archive_product_id", "archive_edit_episode_id", "price_months", "waiting_receipt", "customer_lookup_query",
         "episode_batch_collect", "episode_batch_state", "episode_batch_edit_index", "episode_batch_edit_name_index", "vip_migration_form",
         "pending_single_episode", "new_series_episode_count", "series_flow_chat_id", "series_flow_message_id",
+        "ind_upload_parent_id", "ind_upload_selected", "ind_upload_count_parent",
+        "ind_upload_count_selected", "ind_upload_session_id",
     )
     preserved = set(preserve_keys or ())
     for key in transient_keys:
@@ -5598,6 +5600,16 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # the legacy single/batch upload callbacks or their user_data state.
     if action == "upload_files":
         if not is_admin(uid):
+            return
+        active_upload = db.execute(
+            "SELECT id FROM independent_upload_sessions WHERE admin_id=? AND status='collecting' ORDER BY id DESC LIMIT 1",
+            (uid,),
+        ).fetchone()
+        if active_upload:
+            context.user_data["ind_upload_session_id"] = int(active_upload["id"])
+            context.user_data["admin_state"] = "ind_upload_collect"
+            await _ind_upload_render_status(context.bot, int(active_upload["id"]))
+            await q.message.reply_text("صف آپلود مستقل قبلی بازیابی شد؛ فایل‌های باقی‌مانده را می‌توانید ارسال کنید.")
             return
         series = db.execute(
             "SELECT id,name FROM products WHERE category='series' AND active=1 AND deleted_at IS NULL ORDER BY name"

@@ -234,11 +234,15 @@ TOKEN = os.getenv("TELEGRAM_BOT_TOKEN") or os.getenv("BOT_TOKEN")
 ADMIN_ID = int(os.getenv("ADMIN_ID", str(DIAMOND_OWNER_ID)))
 CARD_NUMBER = os.getenv("CARD_NUMBER", "شماره کارت تنظیم نشده")
 CHANNEL_ID = os.getenv("VIP_CHANNEL_ID")
-def _diagnose_database_candidates(selected_path=None):
+def _diagnose_database_candidates(selected_path=None, enforce_selected_path=False):
     """Log database locations and inspect existing SQLite files without writing to them."""
     from pathlib import Path
 
     selected = Path(selected_path or DB_PATH).expanduser()
+    try:
+        selected_resolved = selected.resolve()
+    except Exception:
+        selected_resolved = selected
     working_dir = Path.cwd()
     candidates = [
         ("selected", selected),
@@ -247,6 +251,7 @@ def _diagnose_database_candidates(selected_path=None):
         ("working_directory", working_dir / "diamond.db"),
     ]
     seen = set()
+    existing_files = []
     log.info(
         "DB_DIAGNOSTIC_START selected_path=%s cwd=%s app_data_dir_exists=%s "
         "data_dir_exists=%s",
@@ -264,6 +269,7 @@ def _diagnose_database_candidates(selected_path=None):
         if not resolved.is_file():
             log.info("DB_DIAGNOSTIC_CANDIDATE label=%s path=%s exists=false", label, resolved)
             continue
+        existing_files.append((label, resolved))
         try:
             size = resolved.stat().st_size
             # mode=ro is essential: this diagnostic must never create or modify a DB.
@@ -288,6 +294,24 @@ def _diagnose_database_candidates(selected_path=None):
                 "DB_DIAGNOSTIC_CANDIDATE label=%s path=%s exists=true inspection_error=%s",
                 label, resolved, exc
             )
+
+    # On real startup, never let SQLite silently create a blank database when
+    # the configured path is missing but an existing archive is found elsewhere.
+    alternatives = [
+        (label, path) for label, path in existing_files
+        if path != selected_resolved
+    ]
+    if enforce_selected_path and not selected_resolved.is_file() and alternatives:
+        locations = ", ".join(f"{label}:{path}" for label, path in alternatives)
+        log.critical(
+            "DB_DIAGNOSTIC_REFUSING_EMPTY_DATABASE selected_path=%s existing_alternatives=%s",
+            selected_resolved, locations
+        )
+        raise RuntimeError(
+            "Configured database is missing while an existing database was found at "
+            f"{locations}; refusing to create an empty database."
+        )
+
     log.info("DB_DIAGNOSTIC_END")
 
 
@@ -302,7 +326,7 @@ logging.basicConfig(
 )
 log = logging.getLogger("diamond")
 
-_diagnose_database_candidates(DB_PATH)
+_diagnose_database_candidates(DB_PATH, enforce_selected_path=True)
 db = sqlite3.connect(DB_PATH, check_same_thread=False)
 db.row_factory = sqlite3.Row
 db.execute("PRAGMA foreign_keys=ON")

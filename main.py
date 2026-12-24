@@ -307,7 +307,7 @@ def _diagnose_database_candidates(selected_path=None, enforce_selected_path=Fals
             continue
         try:
             with candidate.open("rb") as handle:
-                if handle.read(16) != b"SQLite format 3\\x00":
+                if handle.read(16) != b"SQLite format 3\x00":
                     continue
             size = candidate.stat().st_size
             uri = candidate.as_uri() + "?mode=ro"

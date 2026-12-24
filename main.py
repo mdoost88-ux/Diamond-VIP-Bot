@@ -5934,7 +5934,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except (TypeError, ValueError):
             return
         if not state or not any(x.get("kind") == "new" and x.get("batch_index") == index for x in state.get("combined", [])):
-            await q.message.reply_text("فهرست گروهی منقضی شده است؛ فایل‌ها را دوباره انتخاب کنید.")
+            await q.message.reply_text("فهرست آپلود منقضی شده است؛ فایل‌ها را دوباره انتخاب کنید.")
             return
         context.user_data["episode_batch_edit_index"] = index
         context.user_data["admin_state"] = "episode_batch_edit_number"
@@ -5954,9 +5954,9 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data.pop("episode_batch_edit_name_index", None)
         context.user_data.pop("admin_state", None)
         try:
-            await raw_q.message.edit_text("❌ عملیات افزودن گروهی لغو شد؛ هیچ فایلی ثبت نشد و آرشیو قبلی تغییر نکرد.")
+            await raw_q.message.edit_text("❌ عملیات افزودن فایل‌ها لغو شد؛ هیچ فایلی ثبت نشد و آرشیو قبلی تغییر نکرد.")
         except Exception:
-            await q.message.reply_text("❌ عملیات افزودن گروهی لغو شد؛ هیچ فایلی ثبت نشد.")
+            await q.message.reply_text("❌ عملیات افزودن فایل‌ها لغو شد؛ هیچ فایلی ثبت نشد.")
         return
 
     if action.startswith("episode_batch_delete_pending_"):
@@ -6004,7 +6004,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         state = context.user_data.get("episode_batch_state")
         if not state:
-            await q.message.reply_text("پیش‌نمایش گروهی پیدا نشد؛ هیچ تغییری انجام نشد.")
+            await q.message.reply_text("پیش‌نمایش فایل‌ها پیدا نشد؛ هیچ تغییری انجام نشد.")
             return
         parent_id = state["parent_id"]
         parent = db.execute(
@@ -6045,7 +6045,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     db.rollback()
                     await q.message.reply_text(
                         "⚠️ این قسمت در همین سریال از زمان پیش‌نمایش ثبت یا در صف قرار گرفته است؛ "
-                        "برای جلوگیری از ثبت تکراری، ذخیره گروهی متوقف شد. لطفاً فایل‌های باقی‌مانده را دوباره بررسی کنید."
+                        "برای جلوگیری از ثبت تکراری، ذخیره فایل‌ها متوقف شد. لطفاً فایل‌های باقی‌مانده را دوباره بررسی کنید."
                     )
                     context.user_data.pop("episode_batch_state", None)
                     context.user_data.pop("admin_state", None)
@@ -6078,7 +6078,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except Exception:
             db.rollback()
             log.exception("Bulk episode insert failed series_id=%s", parent_id)
-            await q.message.reply_text("ثبت گروهی انجام نشد و تغییرات دیتابیس برگشت داده شد. لطفاً دوباره تلاش کنید.")
+            await q.message.reply_text("ثبت فایل‌ها انجام نشد و تغییرات دیتابیس برگشت داده شد. لطفاً دوباره تلاش کنید.")
             return
         context.user_data.pop("episode_batch_state", None)
         context.user_data.pop("episode_batch_edit_index", None)
@@ -6089,7 +6089,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             sum(1 for x in combined if x.get("kind") in ("duplicate", "duplicate_number", "invalid"))
             + int(state.get("pending_saved_count", 0))
         )
-        success_lines = [f"✅ ثبت گروهی سریال «{parent['name']}» با موفقیت انجام شد.",
+        success_lines = [f"✅ ثبت فایل‌های سریال «{parent['name']}» با موفقیت انجام شد.",
                          f"فایل‌های دریافت‌شده از تلگرام: {int(state.get('received_count', len(new_items) + duplicate_count))} از {int(state.get('expected_count', len(new_items) + duplicate_count))}",
                          f"فایل‌های جدید ثبت‌شده: {len(new_items)}",
                          f"فایل‌های تکراری یا دارای شماره نامعتبر/اشغال‌شده: {duplicate_count}",
@@ -10476,7 +10476,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["admin_state"] = "episode_batch_collect"
         status_text, status_markup = _episode_batch_queue_view(collecting)
         status_message = await update.message.reply_text(
-            f"تعداد درخواستی: {expected} فایل. اکنون {expected} قسمت را به‌صورت گروهی ارسال کنید؛ دریافت از همین‌جا آغاز می‌شود.\n\n{status_text}",
+            f"تعداد درخواستی: {expected} فایل. فایل‌ها را ارسال کنید؛ می‌توانید آن‌ها را در چند پیام یا هم‌زمان بفرستید؛ دریافت از همین‌جا آغاز می‌شود.\n\n{status_text}",
             reply_markup=status_markup)
         collecting["status_message_id"] = status_message.message_id
         collecting["status_chat_id"] = status_message.chat_id
@@ -11623,7 +11623,7 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if context.user_data.get("admin_state") == "episode_batch_collect":
         collecting = context.user_data.get("episode_batch_collect")
         if not collecting:
-            await msg.reply_text("مرحله دریافت گروهی پیدا نشد؛ از پنل دوباره افزودن قسمت را شروع کنید.")
+            await msg.reply_text("مرحله دریافت فایل‌ها پیدا نشد؛ از پنل دوباره افزودن قسمت را شروع کنید.")
             return
         # In this admin-only episode-upload state, every Telegram document is
         # accepted as an episode file, regardless of extension or MIME label.

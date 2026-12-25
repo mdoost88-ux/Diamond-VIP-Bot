@@ -1,6 +1,7 @@
 """Regression tests for navigation on admin text-input prompts."""
 import ast
 import unittest
+import textwrap
 from pathlib import Path
 
 SOURCE = Path(__file__).resolve().parents[1] / "main.py"
@@ -45,7 +46,7 @@ class AdminInputNavigationTests(unittest.TestCase):
         )
         start = body.index('if state == "episode_single_number":')
         end = body.index('\n    if state == ', start + 1)
-        number_flow = body[start:end]
+        number_flow = textwrap.dedent(body[start:end])
         expected_messages = (
             "شماره باید عددی بین ۱ تا ۹۹۹۹ باشد",
             "قبلاً در آرشیو وجود دارد",

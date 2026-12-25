@@ -5410,10 +5410,10 @@ async def _edit_episode_batch_status(bot, collecting, chat_id, text_value, marku
             collecting["status_chat_id"] = target_chat_id
             collecting["status_message_id"] = message_id
             _save_episode_batch_status_reference(collecting, mark_received=True)
-            log.debug(
+            log.info(
                 "Episode batch status updated successfully "
-                "(chat_id=%s, message_id=%s, attempt=%s)",
-                target_chat_id, message_id, attempt + 1
+                "(session=%s, chat_id=%s, message_id=%s, attempt=%s)",
+                collecting.get("session_id"), target_chat_id, message_id, attempt + 1
             )
             return result
         except RetryAfter as exc:
@@ -11816,6 +11816,13 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
             log.error("Episode batch upload has no session_id (message=%s)", msg.message_id)
             await msg.reply_text("⚠️ شناسه صف دریافت پیدا نشد؛ از پنل مدیریت صف را دوباره انتخاب کنید.")
             return
+        persist_started = _db_time.monotonic()
+        log.info(
+            "Episode batch file persistence started "
+            "(session=%s, message=%s, media_group=%s, expected=%s)",
+            session_id, msg.message_id, getattr(msg, "media_group_id", None),
+            expected_count
+        )
         try:
             # Lock and validate the queue in the same transaction as the insert.
             # This prevents a stale admin screen from writing into a cancelled
@@ -11860,6 +11867,13 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 (stamp(), session_id)
             )
             db.commit()
+            log.info(
+                "Episode batch file committed "
+                "(session=%s, message=%s, inserted=%s, prior_count=%s, expected=%s, persist_ms=%.1f)",
+                session_id, msg.message_id, bool(inserted), int(current_count),
+                int(valid_session["expected_count"]),
+                (_db_time.monotonic() - persist_started) * 1000
+            )
         except Exception:
             db.rollback()
             log.exception("Episode batch database transaction failed (session=%s message=%s)",
@@ -11877,6 +11891,12 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
         items = collecting.get("items", [])
         expected = int(collecting.get("expected_count", 1))
         received = len(items)
+        log.info(
+            "Episode batch committed queue reloaded "
+            "(session=%s, message=%s, received=%s, expected=%s, remaining=%s)",
+            session_id, msg.message_id, received, expected,
+            max(0, expected - received)
+        )
         if received >= expected:
             collecting["items"] = sorted(items, key=lambda x: int(x["message_id"]))[:expected]
         context.user_data["episode_batch_collect"] = collecting
@@ -11884,7 +11904,17 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # Refresh the original status message after every successfully persisted
         # file, including the final slot, so the tick and remaining count stay exact.
         status_text, status_markup = _episode_batch_queue_view(collecting)
-        await _edit_episode_batch_status(context.bot, collecting, msg.chat_id, status_text, status_markup)
+        status_edit_started = _db_time.monotonic()
+        status_edit_result = await _edit_episode_batch_status(
+            context.bot, collecting, msg.chat_id, status_text, status_markup
+        )
+        log.info(
+            "Episode batch progress render completed "
+            "(session=%s, message=%s, received=%s, expected=%s, edit_result=%s, edit_ms=%.1f)",
+            session_id, msg.message_id, received, expected,
+            "returned" if status_edit_result is not None else "no-op-or-failed",
+            (_db_time.monotonic() - status_edit_started) * 1000
+        )
         # Telegram delivers album members as separate updates. Leave a short
         # render window after each intermediate edit so the next member does
         # not immediately overwrite it before the admin's client displays it.

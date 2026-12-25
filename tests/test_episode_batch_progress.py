@@ -202,7 +202,7 @@ class EpisodeBatchProgressTests(unittest.TestCase):
                 snapshot["items"] = [{"file_name": f"episode_{received:02d}.mp4"}]
                 await self.helpers["_queue_episode_batch_status"](
                     bot, snapshot, 100,
-                    f"تعداد کل فایل‌ها: 3\\nدریافتی: {received}\\nباقی‌مانده: {3-received}",
+                    f"تعداد کل فایل‌ها: 3\nدریافتی: {received}\nباقی‌مانده: {3-received}",
                     None,
                 )
             await self.helpers["_drain_episode_batch_status"](1)
@@ -232,6 +232,7 @@ class EpisodeBatchProgressTests(unittest.TestCase):
             await self.helpers["_queue_episode_batch_status"](
                 bot, second, 100, "progress 2", None
             )
+            self.assertEqual(bot.edits, [])
             await self.helpers["_drain_episode_batch_status"](1)
             return len(bot.edits)
 

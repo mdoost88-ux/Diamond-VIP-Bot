@@ -1156,3 +1156,91 @@ class AlbumProgressVisibilityRegressionTests(unittest.TestCase):
         )
         self.assertGreater(delay_branch.lineno, edit_call.lineno)
         self.assertEqual(ast.literal_eval(sleep_call.value.args[0]), 0.75)
+
+
+class AutomaticPerFilePreviewTests(unittest.TestCase):
+    def _load_preview(self):
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        preview = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+            and node.name == "_episode_batch_preview"
+        )
+        namespace = {
+            "InlineKeyboardButton": FakeButton,
+            "TelegramInlineKeyboardMarkup": FakeMarkup,
+        }
+        exec(compile(ast.Module(body=[preview], type_ignores=[]), str(SOURCE), "exec"), namespace)
+        return namespace["_episode_batch_preview"]
+
+    def test_partial_preview_shows_live_count_and_keeps_queue_open(self):
+        preview = self._load_preview()
+        text, markup = preview({
+            "parent_id": 7,
+            "parent_name": "سریال آزمایشی",
+            "is_collecting": True,
+            "received_count": 2,
+            "expected_count": 5,
+            "combined": [{
+                "kind": "new", "batch_index": 0, "episode_name": "1",
+                "new_number": 1,
+            }, {
+                "kind": "new", "batch_index": 1, "episode_name": "2",
+                "new_number": 2,
+            }],
+        })
+        callbacks = [
+            button.callback_data
+            for row in markup.inline_keyboard for button in row
+        ]
+        self.assertIn("فایل‌های دریافت‌شده: 2 از 5", text)
+        self.assertIn("باقی‌مانده: 3", text)
+        self.assertIn("episode_batch_finish_received", callbacks)
+        self.assertIn("episode_batch_queue_status", callbacks)
+        self.assertNotIn("episode_batch_confirm", callbacks)
+        self.assertFalse(any(value.startswith("episode_batch_name_") for value in callbacks))
+
+    def test_complete_preview_exposes_confirmation_not_partial_finish(self):
+        preview = self._load_preview()
+        _text, markup = preview({
+            "parent_id": 7,
+            "parent_name": "سریال آزمایشی",
+            "received_count": 5,
+            "expected_count": 5,
+            "combined": [{
+                "kind": "new", "batch_index": 0, "episode_name": "1",
+                "new_number": 1,
+            }],
+        })
+        callbacks = [
+            button.callback_data
+            for row in markup.inline_keyboard for button in row
+        ]
+        self.assertIn("episode_batch_confirm", callbacks)
+        self.assertNotIn("episode_batch_finish_received", callbacks)
+
+    def test_admin_media_requests_preview_only_for_intermediate_files(self):
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        admin_media = next(
+            node for node in tree.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "admin_media"
+        )
+        calls = [
+            node for node in ast.walk(admin_media)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "_finish_episode_batch_job"
+        ]
+        preview_calls = [
+            node for node in calls
+            if any(
+                keyword.arg == "preview_only"
+                and isinstance(keyword.value, ast.Compare)
+                and ast.dump(keyword.value) == ast.dump(ast.parse("received < expected", mode="eval").body)
+                for keyword in node.keywords
+            )
+        ]
+        self.assertEqual(len(preview_calls), 1)
+
+

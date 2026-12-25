@@ -4065,8 +4065,47 @@ async def retry_vip_deliveries(context: ContextTypes.DEFAULT_TYPE):
     # only the series' original publication date was checked. Re-evaluate these
     # records for every currently active subscriber using the corrected rule.
     # Earned access is recorded before retrying so it survives subscription expiry.
-    skipped_rows = db.execute("""SELECT user_id,product_id FROM vip_deliveries
-        WHERE status='skipped' ORDER BY created_at LIMIT 50""").fetchall()
+    current_stamp = stamp()
+    skipped_rows = db.execute("""SELECT d.user_id,d.product_id FROM vip_deliveries d
+        JOIN subscriptions sub ON sub.user_id=d.user_id AND sub.status='active'
+        WHERE d.status='skipped'
+          AND NOT EXISTS (
+              SELECT 1 FROM vip_migration_review mr
+              WHERE mr.user_id=d.user_id AND mr.blocks_access=1 AND mr.resolved_at IS NULL
+          )
+          AND (
+            EXISTS (
+                SELECT 1 FROM vip_subscription_periods p
+                WHERE p.user_id=d.user_id AND p.start_date<=? AND p.end_date>?
+                  AND (
+                    EXISTS (SELECT 1 FROM products s WHERE s.id=d.product_id
+                        AND s.category='series' AND s.active=1 AND s.deleted_at IS NULL
+                        AND s.published_at IS NOT NULL
+                        AND s.published_at>=p.start_date AND s.published_at<=?)
+                    OR EXISTS (SELECT 1 FROM products e WHERE e.parent_id=d.product_id
+                        AND e.category='episode' AND e.active=1 AND e.deleted_at IS NULL
+                        AND e.file_id IS NOT NULL AND e.published_at IS NOT NULL
+                        AND e.published_at>=p.start_date AND e.published_at<=?)
+                  )
+            )
+            OR (
+                NOT EXISTS (SELECT 1 FROM vip_subscription_periods p WHERE p.user_id=d.user_id)
+                AND sub.start_date<=? AND sub.end_date>?
+                AND (
+                    EXISTS (SELECT 1 FROM products s WHERE s.id=d.product_id
+                        AND s.category='series' AND s.active=1 AND s.deleted_at IS NULL
+                        AND s.published_at IS NOT NULL
+                        AND s.published_at>=sub.start_date AND s.published_at<=?)
+                    OR EXISTS (SELECT 1 FROM products e WHERE e.parent_id=d.product_id
+                        AND e.category='episode' AND e.active=1 AND e.deleted_at IS NULL
+                        AND e.file_id IS NOT NULL AND e.published_at IS NOT NULL
+                        AND e.published_at>=sub.start_date AND e.published_at<=?)
+                )
+            )
+          )
+        ORDER BY d.created_at LIMIT 50""",
+        (current_stamp, current_stamp, current_stamp, current_stamp,
+         current_stamp, current_stamp, current_stamp, current_stamp)).fetchall()
     for row in skipped_rows:
         user_id, series_id = int(row["user_id"]), int(row["product_id"])
         at_time = now()

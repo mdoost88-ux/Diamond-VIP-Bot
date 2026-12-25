@@ -6063,7 +6063,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await _edit_episode_batch_status(
                 context.bot, collecting, q.message.chat_id,
                 "✅ صف خالی لغو شد؛ هیچ فایلی ثبت یا از آرشیو حذف نشد.",
-                AdminInlineKeyboardMarkup([[InlineKeyboardButton("🗃 بازگشت به آرشیو سریال‌ها", callback_data="archive_series")],
+                TelegramInlineKeyboardMarkup([[InlineKeyboardButton("🗃 بازگشت به آرشیو سریال‌ها", callback_data="archive_series")],
                                               [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")]])
             )
             return

@@ -605,7 +605,7 @@ class AdminMediaUploadIntegrationTests(unittest.TestCase):
         calls = self.namespace.get("finish_calls", [])
         self.assertEqual(len(calls), 1)
         self.assertIs(calls[-1][1].get("preview_only"), False)
-        self.assertEqual(len(self.bot.edits), 2)
+        self.assertEqual(len(self.bot.edits), 3)
 
 
 
@@ -903,6 +903,7 @@ def load_refresh_job(db):
         "_episode_batch_queue_view",
         "_save_episode_batch_status_reference",
         "_edit_episode_batch_status",
+        "_episode_batch_status_queue_active",
         "refresh_episode_batch_statuses",
     }
     nodes = [
@@ -915,6 +916,7 @@ def load_refresh_job(db):
 
     namespace = {
         "db": db,
+        "_EPISODE_BATCH_STATUS_QUEUES": {},
         "stamp": lambda: "2026-12-24T12:00:00+00:00",
         "_episode_filename_number": lambda value: 1,
         "InlineKeyboardButton": FakeButton,
@@ -1128,7 +1130,7 @@ class AlbumProgressVisibilityRegressionTests(unittest.TestCase):
             for node in calls
         ]
         self.assertEqual(names.count("_finish_episode_batch_job"), 1)
-        self.assertIn("_edit_episode_batch_status", names)
+        self.assertIn("_queue_episode_batch_status", names)
         self.assertIn("_episode_batch_queue_view", names)
         self.assertFalse(any(
             isinstance(node.func, ast.Attribute)

@@ -6416,7 +6416,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         )
         else:
             try:
-                await raw_q.message.edit_text(final_text)
+                await raw_q.message.edit_text(
+                    final_text,
+                    reply_markup=AdminInlineKeyboardMarkup([]),
+                )
             except Exception as exc:
                 error_text = str(exc).lower()
                 if "message is not modified" not in error_text:
@@ -6434,6 +6437,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                             await context.bot.send_message(
                                 chat_id=raw_q.message.chat_id,
                                 text=final_text,
+                                reply_markup=AdminInlineKeyboardMarkup([]),
                             )
                         except Exception:
                             log.exception(

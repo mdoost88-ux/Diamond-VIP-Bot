@@ -61,7 +61,8 @@ class GlobalNavigationFooterTests(unittest.TestCase):
         report_start = body.index('if action == "manage_subscriptions":')
         report_end = body.index('if action == "receipt_archive":', report_start)
         report = body[report_start:report_end]
-        self.assertIn("reply_markup=persistent_admin_keyboard()", report)
+        self.assertIn("reply_markup=persistent_back_only_keyboard(admin=True)", report)
+        self.assertNotIn("reply_markup=persistent_admin_keyboard()", report)
         self.assertIn("q.message.reply_text(", report)
         self.assertIn("await q.edit_message_text(text=report_chunks[-1]", report)
 

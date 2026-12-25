@@ -282,6 +282,7 @@ class CompletedSeriesBackfillTests(unittest.IsolatedAsyncioTestCase):
             return "sent"
 
         namespace = {
+            "ContextTypes": type("ContextTypes", (), {"DEFAULT_TYPE": object}),
             "db": db,
             "parse_date": datetime.fromisoformat,
             "stamp": lambda value=None: (value or datetime.fromisoformat(completion)).isoformat(),
@@ -365,7 +366,7 @@ class SkippedVipDeliveryReconciliationTests(unittest.IsolatedAsyncioTestCase):
             def __init__(self):
                 self.updates = []
             def execute(self, sql, params=()):
-                if "FROM vip_deliveries" in sql and "status='skipped'" in sql:
+                if "FROM vip_deliveries" in sql and "d.status='skipped'" in sql:
                     return Cursor([
                         {"user_id": 42, "product_id": 7},
                         {"user_id": 43, "product_id": 8},

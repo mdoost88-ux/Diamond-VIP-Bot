@@ -586,7 +586,9 @@ class AdminMediaUploadIntegrationTests(unittest.TestCase):
         ]
         self.assertIn("episode_batch_finish_received", callbacks)
         self.assertEqual(self.bot.sends, [])
-        self.assertEqual(self.namespace.get("finish_calls", []), [])
+        finish_calls = self.namespace.get("finish_calls", [])
+        self.assertEqual(len(finish_calls), 2)
+        self.assertTrue(all(call[1].get("preview_only") is True for call in finish_calls))
 
         # A repeated Telegram update for the same source message must not
         # increase the persisted count or create another progress edit.
@@ -598,6 +600,7 @@ class AdminMediaUploadIntegrationTests(unittest.TestCase):
             2,
         )
         self.assertEqual(len(self.bot.edits), 2)
+        self.assertEqual(len(self.namespace.get("finish_calls", [])), 2)
 
         # A third message from the same Telegram album must complete 3/3.
         asyncio.run(self.run_upload(self.context, self.update, third))
@@ -617,6 +620,9 @@ class AdminMediaUploadIntegrationTests(unittest.TestCase):
             "دریافتی: 3",
             "باقی‌مانده: 0",
         ])
+        finish_calls = self.namespace.get("finish_calls", [])
+        self.assertEqual(len(finish_calls), 3)
+        self.assertIs(finish_calls[-1][1].get("preview_only"), False)
 
 
 def load_finish_received_callback():

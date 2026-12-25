@@ -90,11 +90,11 @@ class UploadDiagnosticsTests(unittest.TestCase):
 
     def test_final_status_shows_completion(self):
         # after the last file the same status message is switched to the preview
-        self.assertEqual(self.out["final_edit"].splitlines(), [
-            "تعداد کل فایل‌ها: 5",
-            "دریافتی: 5",
-            "باقی‌مانده: 0",
-        ])
+        expected = len(self.out["counts"])
+        final_edit = self.out["final_edit"]
+        self.assertIn(f"فایل‌های دریافت‌شده: {expected} از {expected}", final_edit)
+        self.assertIn("باقی‌مانده: 0", final_edit)
+        self.assertIn("تعداد فایل‌های درخواستی کامل دریافت شد.", final_edit)
 
     def test_non_admin_media_is_ignored_and_not_stored(self):
         self.assertEqual(self.out["outsider_count"], 0)

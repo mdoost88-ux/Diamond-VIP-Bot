@@ -1068,8 +1068,8 @@ class AlbumProgressVisibilityRegressionTests(unittest.TestCase):
             for node in calls
         ]
         self.assertEqual(names.count("_finish_episode_batch_job"), 1)
-        self.assertNotIn("_edit_episode_batch_status", names)
-        self.assertNotIn("_episode_batch_queue_view", names)
+        self.assertIn("_edit_episode_batch_status", names)
+        self.assertIn("_episode_batch_queue_view", names)
         self.assertFalse(any(
             isinstance(node.func, ast.Attribute)
             and isinstance(node.func.value, ast.Name)
@@ -1163,28 +1163,44 @@ class AutomaticPerFilePreviewTests(unittest.TestCase):
         self.assertIn("فایل‌های دریافت‌شده: 5 از 5", _text)
         self.assertIn("باقی‌مانده: 0", _text)
 
-    def test_admin_media_requests_preview_only_for_intermediate_files(self):
+    def test_admin_media_runs_final_preview_only_after_requested_count(self):
         tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
         admin_media = next(
             node for node in tree.body
             if isinstance(node, ast.AsyncFunctionDef)
             and node.name == "admin_media"
         )
-        calls = [
+        upload_branch = next(
             node for node in ast.walk(admin_media)
+            if isinstance(node, ast.If)
+            and isinstance(node.test, ast.Compare)
+            and isinstance(node.test.left, ast.Call)
+            and isinstance(node.test.left.func, ast.Attribute)
+            and node.test.left.func.attr == "get"
+            and any(
+                isinstance(value, ast.Constant)
+                and value.value == "episode_batch_collect"
+                for value in node.test.comparators
+            )
+            and any(
+                isinstance(child, ast.Call)
+                and isinstance(child.func, ast.Name)
+                and child.func.id == "_media_identity"
+                for child in ast.walk(node)
+            )
+        )
+        finish_calls = [
+            node for node in ast.walk(upload_branch)
             if isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)
             and node.func.id == "_finish_episode_batch_job"
         ]
-        preview_calls = [
-            node for node in calls
-            if any(
-                keyword.arg == "preview_only"
-                and isinstance(keyword.value, ast.Compare)
-                and ast.dump(keyword.value) == ast.dump(ast.parse("received < expected", mode="eval").body)
-                for keyword in node.keywords
-            )
-        ]
-        self.assertEqual(len(preview_calls), 1)
+        self.assertEqual(len(finish_calls), 1)
+        preview_only = next(
+            keyword.value for keyword in finish_calls[0].keywords
+            if keyword.arg == "preview_only"
+        )
+        self.assertIsInstance(preview_only, ast.Constant)
+        self.assertIs(preview_only.value, False)
 
 

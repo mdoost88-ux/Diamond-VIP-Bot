@@ -270,8 +270,8 @@ class EpisodeBatchProgressTests(unittest.TestCase):
         self.assertEqual(bot.sends, [])
 
 
-    def test_admin_media_persists_then_reloads_and_renders_one_preview_per_file(self):
-        """Guard durable insert -> reload -> single preview render wiring."""
+    def test_admin_media_persists_then_routes_each_file_to_queue_or_final_preview(self):
+        """Guard durable insert -> reload -> per-file queue edit / finalization wiring."""
         tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
         admin_media = next(
             node for node in tree.body
@@ -300,14 +300,14 @@ class EpisodeBatchProgressTests(unittest.TestCase):
              else node.func.attr if isinstance(node.func, ast.Attribute) else "")
             for node in ast.walk(upload_branch) if isinstance(node, ast.Call)
         ]
-        line_for = {}
-        for line, name in sorted(calls):
-            if name in {"commit", "_load_episode_batch_collecting", "_finish_episode_batch_job"}:
-                line_for.setdefault(name, line)
-        self.assertEqual(
-            set(line_for),
-            {"commit", "_load_episode_batch_collecting", "_finish_episode_batch_job"},
-        )
+        names = [name for _, name in calls]
+        for required in (
+            "commit", "_load_episode_batch_collecting",
+            "_episode_batch_queue_view", "_edit_episode_batch_status",
+            "_finish_episode_batch_job",
+        ):
+            self.assertIn(required, names)
+
         insert_line = min(
             node.lineno for node in ast.walk(upload_branch)
             if isinstance(node, ast.Call)
@@ -317,13 +317,13 @@ class EpisodeBatchProgressTests(unittest.TestCase):
             and isinstance(node.args[0], ast.Constant)
             and "INSERT OR IGNORE INTO episode_batch_items" in str(node.args[0].value)
         )
+        line_for = {}
+        for line, name in sorted(calls):
+            if name in {"commit", "_load_episode_batch_collecting"}:
+                line_for.setdefault(name, line)
         ordered = [insert_line, line_for["commit"],
-                   line_for["_load_episode_batch_collecting"],
-                   line_for["_finish_episode_batch_job"]]
+                   line_for["_load_episode_batch_collecting"]]
         self.assertEqual(ordered, sorted(ordered))
-        names = [name for _, name in calls]
-        self.assertNotIn("_edit_episode_batch_status", names)
-        self.assertNotIn("_episode_batch_queue_view", names)
 
 
 

@@ -24,7 +24,7 @@ class ArchiveEpisodePaginationTests(unittest.TestCase):
         self.assertIn('callback_data=f"archive_open_{pid}_p{episode_page-1}"', archive)
         self.assertIn('callback_data=f"archive_open_{pid}_p{episode_page+1}"', archive)
         self.assertIn("await q.edit_message_text(", archive)
-        self.assertIn("reply_markup=TelegramInlineKeyboardMarkup(inline_rows)", archive)
+        self.assertIn("reply_markup=AdminInlineKeyboardMarkup(inline_rows)", archive)
 
     def test_archive_page_turns_do_not_add_history_levels(self):
         callbacks = next(

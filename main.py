@@ -9176,7 +9176,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "شناسه عددی کاربر، نام کاربری (با یا بدون @) یا شماره سفارش را وارد کنید.\n"
                 "برای جست‌وجوی شماره سفارش، آن را به شکل order:12 بنویسید.\n"
                 "این بخش فقط گزارش می‌دهد و هیچ سفارش یا دسترسی‌ای را تغییر نمی‌دهد."
-            )
+            ),
+            reply_markup=AdminInlineKeyboardMarkup([])
         )
         return
 
@@ -10581,23 +10582,23 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if not 1 <= requested <= 9999:
                 raise ValueError
         except (TypeError, ValueError):
-            await update.message.reply_text("شماره باید عددی بین ۱ تا ۹۹۹۹ باشد؛ دوباره وارد کنید.")
+            await update.message.reply_text("شماره باید عددی بین ۱ تا ۹۹۹۹ باشد؛ دوباره وارد کنید.", reply_markup=persistent_back_only_keyboard())
             return
         parent_id = int(pending.get("parent_id") or 0)
         occupied = db.execute("SELECT id FROM products WHERE parent_id=? AND category='episode' AND deleted_at IS NULL AND episode_number=? LIMIT 1", (parent_id, requested)).fetchone()
         if occupied:
-            await update.message.reply_text(f"قسمت {requested:02d} قبلاً در آرشیو وجود دارد. شماره دیگری وارد کنید.")
+            await update.message.reply_text(f"قسمت {requested:02d} قبلاً در آرشیو وجود دارد. شماره دیگری وارد کنید.", reply_markup=persistent_back_only_keyboard())
             return
         pending["episode_number"] = requested
         if pending.get("pending_product_id"):
             row = db.execute("SELECT id,parent_id FROM products WHERE id=? AND category='episode' AND deleted_at IS NULL", (int(pending["pending_product_id"]),)).fetchone()
             if not row:
-                await update.message.reply_text("رکورد فایل محفوظ‌شده پیدا نشد؛ فایل اصلی حذف نشده است. آرشیو سریال را بررسی کنید.")
+                await update.message.reply_text("رکورد فایل محفوظ‌شده پیدا نشد؛ فایل اصلی حذف نشده است. آرشیو سریال را بررسی کنید.", reply_markup=persistent_back_only_keyboard())
                 return
             db.execute("UPDATE products SET episode_number=-1 WHERE id=? AND episode_number IS NULL", (int(pending["pending_product_id"]),))
             occupied = db.execute("SELECT id FROM products WHERE parent_id=? AND category='episode' AND deleted_at IS NULL AND episode_number=? AND id<>? LIMIT 1", (parent_id, requested, int(pending["pending_product_id"]))).fetchone()
             if occupied:
-                await update.message.reply_text(f"قسمت {requested:02d} قبلاً در آرشیو وجود دارد. فایل همچنان محفوظ است؛ شماره دیگری وارد کنید.")
+                await update.message.reply_text(f"قسمت {requested:02d} قبلاً در آرشیو وجود دارد. فایل همچنان محفوظ است؛ شماره دیگری وارد کنید.", reply_markup=persistent_back_only_keyboard())
                 return
             db.execute("UPDATE products SET episode_number=?,name=?,active=1,published_at=? WHERE id=?",
                        (requested, str(requested), stamp(), int(pending["pending_product_id"])))
@@ -12130,9 +12131,9 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "file_name": file_name, "episode_number": None, "source_chat_id": msg.chat_id,
                 "source_message_id": msg.message_id, "can_delete": bool(created)}
             context.user_data["admin_state"] = "episode_single_number"
-            delete_markup = TelegramInlineKeyboardMarkup([[
+            delete_markup = AdminInlineKeyboardMarkup([[
                 InlineKeyboardButton("🗑 حذف این فایل", callback_data="episode_single_delete_confirm")
-            ]]) if created else None
+            ]]) if created else AdminInlineKeyboardMarkup([])
             await msg.reply_text(f"📥 فایل «{file_name or 'بدون نام'}» در آرشیو سریال «{parent['name']}» محفوظ شد.\n"
                                  f"شناسه فایل: #{pending_id}\nشماره قسمت را وارد کنید (۱ تا ۹۹۹۹). اگر شماره را نمی‌دانید، می‌توانید همین فایل را حذف کنید.",
                                  reply_markup=delete_markup)
@@ -12145,9 +12146,9 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "file_name": file_name, "episode_number": None, "source_chat_id": msg.chat_id,
                 "source_message_id": msg.message_id, "can_delete": bool(created)}
             context.user_data["admin_state"] = "episode_single_number"
-            delete_markup = TelegramInlineKeyboardMarkup([[
+            delete_markup = AdminInlineKeyboardMarkup([[
                 InlineKeyboardButton("🗑 حذف این فایل", callback_data="episode_single_delete_confirm")
-            ]]) if created else None
+            ]]) if created else AdminInlineKeyboardMarkup([])
             await msg.reply_text(f"⚠️ شماره پیشنهادی {requested_number:02d} قبلاً اشغال است. فایل با شناسه #{pending_id} در آرشیو محفوظ شد. شماره آزاد دیگری وارد کنید؛ اگر شماره‌ای نمی‌خواهید تعیین کنید، می‌توانید همین فایل را حذف کنید.",
                                  reply_markup=delete_markup)
             return
@@ -12157,7 +12158,7 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "file_name": file_name, "source_chat_id": msg.chat_id, "source_message_id": msg.message_id,
         }
         context.user_data["admin_state"] = "episode_single_confirm"
-        confirm_markup = TelegramInlineKeyboardMarkup([
+        confirm_markup = AdminInlineKeyboardMarkup([
             [InlineKeyboardButton(f"✅ تأیید قسمت {requested_number:02d}", callback_data="episode_single_confirm")],
             [InlineKeyboardButton("✏️ اصلاح شماره قسمت", callback_data="episode_single_edit_number")],
             [InlineKeyboardButton("❌ لغو", callback_data="episode_single_cancel")],

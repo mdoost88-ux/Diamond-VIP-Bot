@@ -282,7 +282,6 @@ class CompletedSeriesBackfillTests(unittest.IsolatedAsyncioTestCase):
             return "sent"
 
         namespace = {
-            "ContextTypes": type("ContextTypes", (), {"DEFAULT_TYPE": object}),
             "db": db,
             "parse_date": datetime.fromisoformat,
             "stamp": lambda value=None: (value or datetime.fromisoformat(completion)).isoformat(),
@@ -396,6 +395,7 @@ class SkippedVipDeliveryReconciliationTests(unittest.IsolatedAsyncioTestCase):
             and item.name == "retry_vip_deliveries"
         )
         namespace = {
+            "ContextTypes": type("ContextTypes", (), {"DEFAULT_TYPE": object}),
             "db": db,
             "stamp": lambda value=None: "2026-12-08T10:30:00+00:00",
             "now": lambda: datetime.fromisoformat("2026-12-08T10:30:00+00:00"),

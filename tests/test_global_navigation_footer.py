@@ -16,23 +16,24 @@ class GlobalNavigationFooterTests(unittest.TestCase):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
 
-    def test_inline_keyboard_wrapper_keeps_navigation_out_of_message_buttons(self):
+    def test_default_inline_keyboard_keeps_navigation_in_bottom_keyboard_mode(self):
         node = self.functions["TelegramInlineKeyboardMarkup"]
         body = ast.get_source_segment(self.source, node)
-        self.assertIn('kwargs.pop("navigation", True)', body)
+        self.assertIn('kwargs.pop("navigation", "bottom")', body)
+        self.assertIn('if navigation == "inline":', body)
         self.assertIn("_SHARED_BOTTOM_NAV_LABELS", body)
-        self.assertIn("cleaned_rows.append(cleaned)", body)
         self.assertIn("_TelegramInlineKeyboardMarkup(cleaned_rows", body)
-        self.assertNotIn('callback_data="home"', body)
-        self.assertNotIn('callback_data="admin"', body)
-        self.assertNotIn('callback_data="back"', body)
-        self.assertNotIn("cleaned_rows.append(footer)", body)
 
-    def test_inline_keyboard_wrapper_removes_legacy_navigation_duplicates(self):
+    def test_admin_inline_keyboard_adds_one_canonical_navigation_row(self):
         node = self.functions["TelegramInlineKeyboardMarkup"]
         body = ast.get_source_segment(self.source, node)
-        self.assertIn("_SHARED_BOTTOM_NAV_LABELS", body)
-        self.assertIn("cleaned_rows.append(cleaned)", body)
+        for action in ("home", "admin", "back"):
+            self.assertIn(f'callback_data="{action}"', body)
+        self.assertIn("cleaned_rows.append([", body)
+        helper = self.functions["AdminInlineKeyboardMarkup"]
+        helper_body = ast.get_source_segment(self.source, helper)
+        self.assertIn('kwargs["navigation"] = "inline"', helper_body)
+        self.assertIn("TelegramInlineKeyboardMarkup(rows", helper_body)
 
     def test_url_keyboard_fallback_preserves_navigation_choice(self):
         node = self.functions["InlineKeyboardMarkup"]
@@ -61,9 +62,9 @@ class GlobalNavigationFooterTests(unittest.TestCase):
         report_start = body.index('if action == "manage_subscriptions":')
         report_end = body.index('if action == "receipt_archive":', report_start)
         report = body[report_start:report_end]
-        self.assertIn("reply_markup=persistent_back_only_keyboard(admin=True)", report)
-        self.assertNotIn("reply_markup=persistent_admin_keyboard()", report)
-        self.assertIn("q.message.reply_text(", report)
+        self.assertIn("AdminInlineKeyboardMarkup(control_buttons)", report)
+        self.assertNotIn("کلیدهای راهبری پنل مدیریت در پایین صفحه فعال هستند", report)
+        self.assertNotIn("persistent_back_only_keyboard(admin=True)", report)
         self.assertIn("await q.edit_message_text(text=report_chunks[-1]", report)
 
     def test_raw_telegram_inline_constructor_is_only_used_by_shared_wrapper(self):

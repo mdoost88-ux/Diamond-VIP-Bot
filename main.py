@@ -11951,7 +11951,7 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # path does not close the collecting session or persist pending rows;
         # the normal finalizer runs only when the requested count is complete.
         await _finish_episode_batch_job(
-            context, sender_id, msg.chat_id, preview_only=(received < expected)
+            context, update.effective_user.id, msg.chat_id, preview_only=(received < expected)
         )
         # Telegram delivers album members as separate updates; leave a short
         # render window so the administrator can see each intermediate count.

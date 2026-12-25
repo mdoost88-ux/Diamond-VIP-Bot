@@ -11938,13 +11938,18 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
             collecting["items"] = sorted(items, key=lambda x: int(x["message_id"]))[:expected]
         context.user_data["episode_batch_collect"] = collecting
         _save_episode_batch_status_reference(collecting)
-        # Render one live preview for this received file. The preview renderer edits
-        # the recorded status message itself; a separate queue-status edit here
-        # would immediately be overwritten by the preview and hide intermediate
-        # album counts. Keep each Telegram album member as its own render event.
-        await _finish_episode_batch_job(
-            context, update.effective_user.id, msg.chat_id, preview_only=(received < expected)
-        )
+        # Intermediate files update the original queue-status message only.
+        # Keep the collecting session open; build the final preview exactly once
+        # after the requested count has actually been received.
+        if received >= expected:
+            await _finish_episode_batch_job(
+                context, update.effective_user.id, msg.chat_id, preview_only=False
+            )
+        else:
+            status_text, status_markup = _episode_batch_queue_view(collecting)
+            await _edit_episode_batch_status(
+                context.bot, collecting, msg.chat_id, status_text, status_markup
+            )
         return
     if context.user_data.get("admin_state") == "archive_replace_file":
         episode_id = context.user_data.get("archive_product_id")

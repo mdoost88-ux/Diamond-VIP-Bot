@@ -5241,14 +5241,17 @@ async def _finish_episode_batch_job(context: ContextTypes.DEFAULT_TYPE, user_id=
                 collecting["status_chat_id"] = sent_preview.chat_id
                 collecting["status_message_id"] = sent_preview.message_id
                 user_data["episode_batch_collect"] = collecting
-                _save_episode_batch_status_reference(collecting, mark_received=preview_only)
+                _save_episode_batch_status_reference(collecting, mark_received=True)
         except Exception:
             log.exception(
                 "Could not send fallback episode batch preview "
                 "(chat_id=%s, session_id=%s)",
                 status_chat_id or chat_id, collecting.get("session_id")
             )
-    if preview_sent and preview_only:
+    if preview_sent:
+        # The preview (partial or final) already displays this durable count.
+        # Prevent the periodic queue refresh from overwriting it before the
+        # administrator confirms or resumes the session.
         _save_episode_batch_status_reference(collecting, mark_received=True)
 
 

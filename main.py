@@ -11939,11 +11939,6 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
             status_edit_result,
             (_db_time.monotonic() - status_edit_started) * 1000
         )
-        # Telegram delivers album members as separate updates. Leave a short
-        # render window after each intermediate edit so the next member does
-        # not immediately overwrite it before the admin's client displays it.
-        if getattr(msg, "media_group_id", None):
-            await asyncio.sleep(0.75)
         # Show a live preview after each intermediate file. The preview-only
         # path does not close the collecting session or persist pending rows;
         # the normal finalizer runs only when the requested count is complete.

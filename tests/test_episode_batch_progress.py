@@ -322,8 +322,8 @@ class EpisodeBatchProgressTests(unittest.TestCase):
                    line_for["_finish_episode_batch_job"]]
         self.assertEqual(ordered, sorted(ordered))
         names = [name for _, name in calls]
-        self.assertNotIn("_edit_episode_batch_status", names)
-        self.assertNotIn("_episode_batch_queue_view", names)
+        self.assertIn("_edit_episode_batch_status", names)
+        self.assertIn("_episode_batch_queue_view", names)
 
 
 
@@ -506,37 +506,46 @@ class AdminMediaUploadIntegrationTests(unittest.TestCase):
         self.assertEqual(self.db.execute(
             "SELECT COUNT(*) FROM episode_batch_items WHERE session_id=11"
         ).fetchone()[0], 1)
-        self.assertEqual(self.bot.edits, [])
-        calls = self.namespace.get("finish_calls", [])
-        self.assertEqual(len(calls), 1)
-        self.assertIs(calls[0][1].get("preview_only"), True)
+        self.assertEqual(len(self.bot.edits), 1)
+        self.assertEqual(self.bot.edits[-1]["message_id"], 200)
+        self.assertEqual(self.bot.edits[-1]["text"].splitlines(), [
+            "تعداد کل فایل‌ها: 3", "دریافتی: 1", "باقی‌مانده: 2"
+        ])
+        self.assertEqual(self.db.execute(
+            "SELECT status_received_count FROM episode_batch_sessions WHERE id=11"
+        ).fetchone()[0], 1)
+        self.assertEqual(self.namespace.get("finish_calls", []), [])
 
         asyncio.run(self.run_upload(self.context, self.update, second))
         self.assertEqual(self.db.execute(
             "SELECT COUNT(*) FROM episode_batch_items WHERE session_id=11"
         ).fetchone()[0], 2)
-        calls = self.namespace.get("finish_calls", [])
-        self.assertEqual(len(calls), 2)
-        self.assertTrue(all(call[1].get("preview_only") is True for call in calls))
-        self.assertEqual(self.bot.edits, [])
+        self.assertEqual(len(self.bot.edits), 2)
+        self.assertEqual(self.bot.edits[-1]["message_id"], 200)
+        self.assertEqual(self.bot.edits[-1]["text"].splitlines(), [
+            "تعداد کل فایل‌ها: 3", "دریافتی: 2", "باقی‌مانده: 1"
+        ])
+        self.assertEqual(self.db.execute(
+            "SELECT status_received_count FROM episode_batch_sessions WHERE id=11"
+        ).fetchone()[0], 2)
+        self.assertEqual(self.namespace.get("finish_calls", []), [])
 
         # Repeated delivery of the same Telegram message is idempotent.
         asyncio.run(self.run_upload(self.context, self.update, second))
         self.assertEqual(self.db.execute(
             "SELECT COUNT(*) FROM episode_batch_items WHERE session_id=11"
         ).fetchone()[0], 2)
-        self.assertEqual(len(self.namespace.get("finish_calls", [])), 2)
+        self.assertEqual(len(self.bot.edits), 2)
 
-        # The third album member reaches the requested count and switches to
-        # the final preview; intermediate members never close the queue.
+        # Only the final requested file runs the final preview path.
         asyncio.run(self.run_upload(self.context, self.update, third))
         self.assertEqual(self.db.execute(
             "SELECT COUNT(*) FROM episode_batch_items WHERE session_id=11"
         ).fetchone()[0], 3)
         calls = self.namespace.get("finish_calls", [])
-        self.assertEqual(len(calls), 3)
+        self.assertEqual(len(calls), 1)
         self.assertIs(calls[-1][1].get("preview_only"), False)
-        self.assertEqual(self.bot.edits, [])
+        self.assertEqual(len(self.bot.edits), 2)
 
 
 
@@ -1059,8 +1068,8 @@ class AlbumProgressVisibilityRegressionTests(unittest.TestCase):
             for node in calls
         ]
         self.assertEqual(names.count("_finish_episode_batch_job"), 1)
-        self.assertNotIn("_edit_episode_batch_status", names)
-        self.assertNotIn("_episode_batch_queue_view", names)
+        self.assertIn("_edit_episode_batch_status", names)
+        self.assertIn("_episode_batch_queue_view", names)
         self.assertFalse(any(
             isinstance(node.func, ast.Attribute)
             and isinstance(node.func.value, ast.Name)
@@ -1167,15 +1176,15 @@ class AutomaticPerFilePreviewTests(unittest.TestCase):
             and isinstance(node.func, ast.Name)
             and node.func.id == "_finish_episode_batch_job"
         ]
-        preview_calls = [
+        final_calls = [
             node for node in calls
             if any(
                 keyword.arg == "preview_only"
-                and isinstance(keyword.value, ast.Compare)
-                and ast.dump(keyword.value) == ast.dump(ast.parse("received < expected", mode="eval").body)
+                and isinstance(keyword.value, ast.Constant)
+                and keyword.value.value is False
                 for keyword in node.keywords
             )
         ]
-        self.assertEqual(len(preview_calls), 1)
+        self.assertEqual(len(final_calls), 1)
 
 

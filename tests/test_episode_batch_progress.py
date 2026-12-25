@@ -270,8 +270,8 @@ class EpisodeBatchProgressTests(unittest.TestCase):
         self.assertEqual(bot.sends, [])
 
 
-    def test_admin_media_persists_then_reloads_and_renders_one_preview_per_file(self):
-        """Guard durable insert -> reload -> single preview render wiring."""
+    def test_admin_media_persists_then_routes_each_file_to_queue_or_final_preview(self):
+        """Guard durable insert -> reload -> per-file queue edit / finalization wiring."""
         tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
         admin_media = next(
             node for node in tree.body
@@ -300,14 +300,14 @@ class EpisodeBatchProgressTests(unittest.TestCase):
              else node.func.attr if isinstance(node.func, ast.Attribute) else "")
             for node in ast.walk(upload_branch) if isinstance(node, ast.Call)
         ]
-        line_for = {}
-        for line, name in sorted(calls):
-            if name in {"commit", "_load_episode_batch_collecting", "_finish_episode_batch_job"}:
-                line_for.setdefault(name, line)
-        self.assertEqual(
-            set(line_for),
-            {"commit", "_load_episode_batch_collecting", "_finish_episode_batch_job"},
-        )
+        names = [name for _, name in calls]
+        for required in (
+            "commit", "_load_episode_batch_collecting",
+            "_episode_batch_queue_view", "_edit_episode_batch_status",
+            "_finish_episode_batch_job",
+        ):
+            self.assertIn(required, names)
+
         insert_line = min(
             node.lineno for node in ast.walk(upload_branch)
             if isinstance(node, ast.Call)
@@ -317,13 +317,13 @@ class EpisodeBatchProgressTests(unittest.TestCase):
             and isinstance(node.args[0], ast.Constant)
             and "INSERT OR IGNORE INTO episode_batch_items" in str(node.args[0].value)
         )
+        line_for = {}
+        for line, name in sorted(calls):
+            if name in {"commit", "_load_episode_batch_collecting"}:
+                line_for.setdefault(name, line)
         ordered = [insert_line, line_for["commit"],
-                   line_for["_load_episode_batch_collecting"],
-                   line_for["_finish_episode_batch_job"]]
+                   line_for["_load_episode_batch_collecting"]]
         self.assertEqual(ordered, sorted(ordered))
-        names = [name for _, name in calls]
-        self.assertNotIn("_edit_episode_batch_status", names)
-        self.assertNotIn("_episode_batch_queue_view", names)
 
 
 
@@ -495,9 +495,9 @@ class AdminMediaUploadIntegrationTests(unittest.TestCase):
     def tearDown(self):
         self.db.close()
 
-    def test_real_admin_media_branch_requests_one_preview_after_each_album_file(self):
-        # Telegram delivers album members as separate Message updates. Every
-        # update must be durably counted and invoke exactly one preview render.
+    def test_real_admin_media_branch_updates_queue_after_each_file_then_previews_once(self):
+        # Each Telegram Message is one completed file. The queue stays open
+        # until the requested count is reached, then shows the final preview.
         first = FakeIncomingMessage(501, "file-1", "unique-1", "episode_01.mp4", "album-77")
         second = FakeIncomingMessage(502, "file-2", "unique-2", "episode_02.mp4", "album-77")
         third = FakeIncomingMessage(503, "file-3", "unique-3", "episode_03.mp4", "album-77")
@@ -506,37 +506,46 @@ class AdminMediaUploadIntegrationTests(unittest.TestCase):
         self.assertEqual(self.db.execute(
             "SELECT COUNT(*) FROM episode_batch_items WHERE session_id=11"
         ).fetchone()[0], 1)
-        self.assertEqual(self.bot.edits, [])
-        calls = self.namespace.get("finish_calls", [])
-        self.assertEqual(len(calls), 1)
-        self.assertIs(calls[0][1].get("preview_only"), True)
+        self.assertEqual(len(self.bot.edits), 1)
+        self.assertEqual(self.bot.edits[0]["message_id"], 200)
+        self.assertEqual(self.bot.edits[0]["text"].splitlines(), [
+            "تعداد کل فایل‌ها: 3", "دریافتی: 1", "باقی‌مانده: 2"
+        ])
+        self.assertEqual(self.namespace.get("finish_calls", []), [])
+        self.assertEqual(self.db.execute(
+            "SELECT status_received_count FROM episode_batch_sessions WHERE id=11"
+        ).fetchone()[0], 1)
 
         asyncio.run(self.run_upload(self.context, self.update, second))
         self.assertEqual(self.db.execute(
             "SELECT COUNT(*) FROM episode_batch_items WHERE session_id=11"
         ).fetchone()[0], 2)
-        calls = self.namespace.get("finish_calls", [])
-        self.assertEqual(len(calls), 2)
-        self.assertTrue(all(call[1].get("preview_only") is True for call in calls))
-        self.assertEqual(self.bot.edits, [])
+        self.assertEqual(len(self.bot.edits), 2)
+        self.assertEqual(self.bot.edits[1]["text"].splitlines(), [
+            "تعداد کل فایل‌ها: 3", "دریافتی: 2", "باقی‌مانده: 1"
+        ])
+        self.assertEqual(self.namespace.get("finish_calls", []), [])
+        self.assertEqual(self.db.execute(
+            "SELECT status_received_count FROM episode_batch_sessions WHERE id=11"
+        ).fetchone()[0], 2)
 
         # Repeated delivery of the same Telegram message is idempotent.
         asyncio.run(self.run_upload(self.context, self.update, second))
         self.assertEqual(self.db.execute(
             "SELECT COUNT(*) FROM episode_batch_items WHERE session_id=11"
         ).fetchone()[0], 2)
-        self.assertEqual(len(self.namespace.get("finish_calls", [])), 2)
+        self.assertEqual(len(self.bot.edits), 2)
+        self.assertEqual(self.namespace.get("finish_calls", []), [])
 
-        # The third album member reaches the requested count and switches to
-        # the final preview; intermediate members never close the queue.
+        # Only the third file closes collection and invokes the final preview.
         asyncio.run(self.run_upload(self.context, self.update, third))
         self.assertEqual(self.db.execute(
             "SELECT COUNT(*) FROM episode_batch_items WHERE session_id=11"
         ).fetchone()[0], 3)
         calls = self.namespace.get("finish_calls", [])
-        self.assertEqual(len(calls), 3)
-        self.assertIs(calls[-1][1].get("preview_only"), False)
-        self.assertEqual(self.bot.edits, [])
+        self.assertEqual(len(calls), 1)
+        self.assertIs(calls[0][1].get("preview_only"), False)
+        self.assertEqual(len(self.bot.edits), 2)
 
 
 
@@ -1059,8 +1068,8 @@ class AlbumProgressVisibilityRegressionTests(unittest.TestCase):
             for node in calls
         ]
         self.assertEqual(names.count("_finish_episode_batch_job"), 1)
-        self.assertNotIn("_edit_episode_batch_status", names)
-        self.assertNotIn("_episode_batch_queue_view", names)
+        self.assertIn("_edit_episode_batch_status", names)
+        self.assertIn("_episode_batch_queue_view", names)
         self.assertFalse(any(
             isinstance(node.func, ast.Attribute)
             and isinstance(node.func.value, ast.Name)
@@ -1154,28 +1163,44 @@ class AutomaticPerFilePreviewTests(unittest.TestCase):
         self.assertIn("فایل‌های دریافت‌شده: 5 از 5", _text)
         self.assertIn("باقی‌مانده: 0", _text)
 
-    def test_admin_media_requests_preview_only_for_intermediate_files(self):
+    def test_admin_media_runs_final_preview_only_after_requested_count(self):
         tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
         admin_media = next(
             node for node in tree.body
             if isinstance(node, ast.AsyncFunctionDef)
             and node.name == "admin_media"
         )
-        calls = [
+        upload_branch = next(
             node for node in ast.walk(admin_media)
+            if isinstance(node, ast.If)
+            and isinstance(node.test, ast.Compare)
+            and isinstance(node.test.left, ast.Call)
+            and isinstance(node.test.left.func, ast.Attribute)
+            and node.test.left.func.attr == "get"
+            and any(
+                isinstance(value, ast.Constant)
+                and value.value == "episode_batch_collect"
+                for value in node.test.comparators
+            )
+            and any(
+                isinstance(child, ast.Call)
+                and isinstance(child.func, ast.Name)
+                and child.func.id == "_media_identity"
+                for child in ast.walk(node)
+            )
+        )
+        finish_calls = [
+            node for node in ast.walk(upload_branch)
             if isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)
             and node.func.id == "_finish_episode_batch_job"
         ]
-        preview_calls = [
-            node for node in calls
-            if any(
-                keyword.arg == "preview_only"
-                and isinstance(keyword.value, ast.Compare)
-                and ast.dump(keyword.value) == ast.dump(ast.parse("received < expected", mode="eval").body)
-                for keyword in node.keywords
-            )
-        ]
-        self.assertEqual(len(preview_calls), 1)
+        self.assertEqual(len(finish_calls), 1)
+        preview_only = next(
+            keyword.value for keyword in finish_calls[0].keywords
+            if keyword.arg == "preview_only"
+        )
+        self.assertIsInstance(preview_only, ast.Constant)
+        self.assertIs(preview_only.value, False)
 
 

@@ -3,6 +3,7 @@ import ast
 import asyncio
 import logging
 import sqlite3
+import time as _db_time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -145,23 +146,26 @@ class EpisodeBatchProgressTests(unittest.TestCase):
         )
         self.assertEqual(self.helpers["_episode_missing_slots"](20, 0), [1])
 
-    def test_queue_view_shows_received_and_remaining_counts(self):
-        text, markup = self.helpers["_episode_batch_queue_view"]({
-            "session_id": 1,
-            "expected_count": 3,
-            "items": [
-                {"file_name": "episode_01.mp4"},
-                {"file_name": "episode_02.mp4"},
-            ],
-        })
+    def test_queue_view_shows_received_and_remaining_counts_for_variable_batch_sizes(self):
+        for expected in (2, 5, 10, 20):
+            with self.subTest(expected=expected):
+                received = expected - 1
+                text, markup = self.helpers["_episode_batch_queue_view"]({
+                    "session_id": 1,
+                    "expected_count": expected,
+                    "items": [
+                        {"file_name": f"episode_{index:02d}.mp4"}
+                        for index in range(1, received + 1)
+                    ],
+                })
 
-        self.assertEqual(text.splitlines(), [
-            "تعداد کل فایل‌ها: 3",
-            "دریافتی: 2",
-            "باقی‌مانده: 1",
-        ])
-        self.assertNotIn("episode_01.mp4", text)
-        self.assertIsInstance(markup, FakeMarkup)
+                self.assertEqual(text.splitlines(), [
+                    f"تعداد کل فایل‌ها: {expected}",
+                    f"دریافتی: {received}",
+                    "باقی‌مانده: 1",
+                ])
+                self.assertNotIn("episode_01.mp4", text)
+                self.assertIsInstance(markup, FakeMarkup)
 
     def test_queue_view_handles_empty_batch(self):
         text, _ = self.helpers["_episode_batch_queue_view"]({
@@ -192,7 +196,7 @@ class EpisodeBatchProgressTests(unittest.TestCase):
             )
         )
 
-        self.assertEqual(result, "edited")
+        self.assertEqual(result, "updated")
         self.assertEqual(len(bot.edits), 1)
         self.assertEqual(bot.edits[0]["message_id"], 200)
         self.assertEqual(bot.edits[0]["chat_id"], 100)
@@ -220,7 +224,7 @@ class EpisodeBatchProgressTests(unittest.TestCase):
             )
         )
 
-        self.assertIsNone(result)
+        self.assertEqual(result, "unchanged")
         self.assertEqual(len(bot.edits), 1)
         self.assertEqual(bot.sends, [])
 
@@ -240,7 +244,7 @@ class EpisodeBatchProgressTests(unittest.TestCase):
             )
         )
 
-        self.assertIsNone(result)
+        self.assertEqual(result, "failed")
         self.assertEqual(len(bot.edits), 1)
         self.assertEqual(bot.edits[0]["message_id"], 200)
         self.assertEqual(bot.sends, [])
@@ -261,7 +265,7 @@ class EpisodeBatchProgressTests(unittest.TestCase):
             )
         )
 
-        self.assertIsNone(result)
+        self.assertEqual(result, "failed")
         self.assertEqual(bot.edits, [])
         self.assertEqual(bot.sends, [])
 
@@ -427,6 +431,7 @@ def load_admin_media_upload_branch(db):
 
     namespace.update({
         "db": db,
+        "_db_time": _db_time,
         "_media_identity": lambda msg: (
             msg.document.file_id,
             "document",

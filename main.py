@@ -30,25 +30,17 @@ from telegram.error import RetryAfter
 _SHARED_BOTTOM_NAV_LABELS = {"🔙 بازگشت", "🏠 منوی اصلی", "⚙️ پنل مدیریت", "🔙 پنل مدیریت"}
 
 def TelegramInlineKeyboardMarkup(rows, *args, **kwargs):
-    """Build inline menus with the shared navigation footer unless explicitly disabled."""
-    navigation = kwargs.pop("navigation", True)
+    """Build page-action inline menus; shared navigation stays only in the persistent bottom keyboard."""
+    # Keep the compatibility argument for existing callers, but never render a
+    # second navigation row beneath the message. The persistent reply keyboard
+    # already owns Home, Admin (for the owner), and Back on every menu page.
+    kwargs.pop("navigation", True)
     cleaned_rows = []
     for row in rows:
         cleaned = [button for button in row
                    if str(getattr(button, "text", button)).strip() not in _SHARED_BOTTOM_NAV_LABELS]
         if cleaned:
             cleaned_rows.append(cleaned)
-
-    # Inline-only screens (including menus edited in place) need their own footer:
-    # Telegram cannot attach a persistent ReplyKeyboardMarkup to editMessageText.
-    # Keep the footer in the final row so it is always below the page actions.
-    if navigation:
-        footer = [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")]
-        if _BOTTOM_NAV_ADMIN.get():
-            footer.append(InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin"))
-        footer.append(InlineKeyboardButton("🔙 بازگشت", callback_data="back"))
-        cleaned_rows.append(footer)
-
     return _TelegramInlineKeyboardMarkup(cleaned_rows, *args, **kwargs)
 
 # All navigation/action keyboards are rendered as persistent reply keyboards at the bottom.

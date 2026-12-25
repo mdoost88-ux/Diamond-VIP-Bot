@@ -16,15 +16,17 @@ class GlobalNavigationFooterTests(unittest.TestCase):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
 
-    def test_inline_keyboard_wrapper_adds_home_back_and_admin_for_owner(self):
+    def test_inline_keyboard_wrapper_keeps_navigation_out_of_message_buttons(self):
         node = self.functions["TelegramInlineKeyboardMarkup"]
         body = ast.get_source_segment(self.source, node)
         self.assertIn('kwargs.pop("navigation", True)', body)
-        self.assertIn('callback_data="home"', body)
-        self.assertIn('callback_data="back"', body)
-        self.assertIn('_BOTTOM_NAV_ADMIN.get()', body)
-        self.assertIn('callback_data="admin"', body)
-        self.assertIn('cleaned_rows.append(footer)', body)
+        self.assertIn("_SHARED_BOTTOM_NAV_LABELS", body)
+        self.assertIn("cleaned_rows.append(cleaned)", body)
+        self.assertIn("_TelegramInlineKeyboardMarkup(cleaned_rows", body)
+        self.assertNotIn('callback_data="home"', body)
+        self.assertNotIn('callback_data="admin"', body)
+        self.assertNotIn('callback_data="back"', body)
+        self.assertNotIn("cleaned_rows.append(footer)", body)
 
     def test_inline_keyboard_wrapper_removes_legacy_navigation_duplicates(self):
         node = self.functions["TelegramInlineKeyboardMarkup"]

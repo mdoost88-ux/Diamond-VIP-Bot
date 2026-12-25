@@ -5090,6 +5090,7 @@ async def _finish_episode_batch_job(context: ContextTypes.DEFAULT_TYPE, user_id=
     collecting = user_data.get("episode_batch_collect")
     if not collecting or not collecting.get("items"):
         return
+    await _drain_episode_batch_status(collecting.get("session_id"))
     received_count = len(collecting.get("items", []))
     expected_count = int(collecting.get("expected_count", received_count))
     if received_count < expected_count and not collecting.get("publish_received") and not preview_only:
@@ -5354,6 +5355,70 @@ def _episode_missing_slots(parent_id, planned_count=None):
     return [number for number in range(1, total + 1) if number not in filled]
 
 
+_EPISODE_BATCH_STATUS_QUEUES = {}
+
+
+async def _episode_batch_status_worker(session_id, bot, chat_id, state):
+    """Render queued progress snapshots in order on the one recorded status message."""
+    queue = state["queue"]
+    while True:
+        try:
+            snapshot, text_value, markup = queue.get_nowait()
+        except asyncio.QueueEmpty:
+            break
+        try:
+            await _edit_episode_batch_status(bot, snapshot, chat_id, text_value, markup)
+            # Let Telegram clients display this intermediate state before the next edit.
+            await asyncio.sleep(0.8)
+        finally:
+            queue.task_done()
+    if _EPISODE_BATCH_STATUS_QUEUES.get(int(session_id)) is state:
+        _EPISODE_BATCH_STATUS_QUEUES.pop(int(session_id), None)
+
+
+async def _queue_episode_batch_status(bot, collecting, chat_id, text_value, markup=None):
+    """Queue an immutable progress snapshot without blocking the incoming-file handler."""
+    session_id = collecting.get("session_id")
+    if not session_id:
+        return "failed"
+    sid = int(session_id)
+    state = _EPISODE_BATCH_STATUS_QUEUES.get(sid)
+    if state is None or state["task"].done():
+        state = {"queue": asyncio.Queue(), "task": None}
+        _EPISODE_BATCH_STATUS_QUEUES[sid] = state
+    snapshot = dict(collecting)
+    snapshot["items"] = list(collecting.get("items", []))
+    state["queue"].put_nowait((snapshot, text_value, markup))
+    if state["task"] is None or state["task"].done():
+        state["task"] = asyncio.create_task(
+            _episode_batch_status_worker(sid, bot, chat_id, state)
+        )
+    log.info(
+        "Episode batch progress queued (session=%s, received=%s, expected=%s, pending=%s)",
+        sid, len(snapshot["items"]), snapshot.get("expected_count"),
+        state["queue"].qsize()
+    )
+    return "queued"
+
+
+async def _drain_episode_batch_status(session_id):
+    """Wait until every queued progress snapshot for this session has been rendered."""
+    if not session_id:
+        return
+    state = _EPISODE_BATCH_STATUS_QUEUES.get(int(session_id))
+    if not state:
+        return
+    await state["queue"].join()
+    task = state.get("task")
+    if task:
+        await task
+
+
+def _episode_batch_status_queue_active(session_id):
+    state = _EPISODE_BATCH_STATUS_QUEUES.get(int(session_id or 0))
+    return bool(state and (not state["task"].done() or not state["queue"].empty()))
+
+
 def _episode_batch_queue_view(collecting, confirming=False):
     """Build a compact live upload status using the persisted received-file count."""
     session_id = collecting.get("session_id")
@@ -5513,7 +5578,7 @@ async def refresh_episode_batch_statuses(context: ContextTypes.DEFAULT_TYPE):
 
     for row in rows:
         collecting = _load_episode_batch_collecting(int(row["id"]))
-        if not collecting:
+        if not collecting or _episode_batch_status_queue_active(int(row["id"])):
             continue
         text_value, markup = _episode_batch_queue_view(collecting)
         await _edit_episode_batch_status(
@@ -5630,6 +5695,13 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # session, also persist it so incoming files keep editing this same message.
         collecting["status_message_id"] = q.message.message_id
         collecting["status_chat_id"] = q.message.chat_id
+        if collecting.get("status") == "collecting":
+            await _drain_episode_batch_status(collecting.get("session_id"))
+            collecting = _load_episode_batch_collecting(
+                int(requested_session_id), include_closed=True
+            ) or collecting
+            collecting["status_message_id"] = q.message.message_id
+            collecting["status_chat_id"] = q.message.chat_id
         status_text, status_markup = _episode_batch_queue_view(collecting)
         if collecting.get("status") != "collecting":
             # Closed sessions are read-only: retain a refresh button, but do not
@@ -11941,14 +12013,13 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # Intermediate files update the original queue-status message only.
         # Keep the collecting session open; build the final preview exactly once
         # after the requested count has actually been received.
+        status_text, status_markup = _episode_batch_queue_view(collecting)
+        await _queue_episode_batch_status(
+            context.bot, collecting, msg.chat_id, status_text, status_markup
+        )
         if received >= expected:
             await _finish_episode_batch_job(
                 context, update.effective_user.id, msg.chat_id, preview_only=False
-            )
-        else:
-            status_text, status_markup = _episode_batch_queue_view(collecting)
-            await _edit_episode_batch_status(
-                context.bot, collecting, msg.chat_id, status_text, status_markup
             )
         return
     if context.user_data.get("admin_state") == "archive_replace_file":

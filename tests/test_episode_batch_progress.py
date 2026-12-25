@@ -33,6 +33,10 @@ def load_helpers(db):
         "_episode_missing_slots",
         "_save_episode_batch_status_reference",
         "_edit_episode_batch_status",
+        "_queue_episode_batch_status",
+        "_episode_batch_status_worker",
+        "_drain_episode_batch_status",
+        "_episode_batch_status_queue_active",
     }
     nodes = [
         node for node in tree.body
@@ -45,6 +49,7 @@ def load_helpers(db):
 
     namespace = {
         "db": db,
+        "_EPISODE_BATCH_STATUS_QUEUES": {},
         "stamp": lambda: "2026-12-16T12:00:00+00:00",
         "InlineKeyboardButton": FakeButton,
         "TelegramInlineKeyboardMarkup": FakeMarkup,
@@ -179,6 +184,60 @@ class EpisodeBatchProgressTests(unittest.TestCase):
             "دریافتی: 0",
             "باقی‌مانده: 3",
         ])
+
+
+    def test_queued_progress_snapshots_render_in_order_on_same_message(self):
+        bot = FakeBot(edit_result="edited")
+        base = {
+            "session_id": 1,
+            "status_chat_id": 100,
+            "status_message_id": 200,
+            "expected_count": 3,
+            "items": [],
+        }
+
+        async def run():
+            for received in (1, 2):
+                snapshot = dict(base)
+                snapshot["items"] = [{"file_name": f"episode_{received:02d}.mp4"}]
+                await self.helpers["_queue_episode_batch_status"](
+                    bot, snapshot, 100,
+                    f"تعداد کل فایل‌ها: 3\nدریافتی: {received}\nباقی‌مانده: {3-received}",
+                    None,
+                )
+            await self.helpers["_drain_episode_batch_status"](1)
+
+        asyncio.run(run())
+        self.assertEqual(
+            [edit["text"].splitlines()[1] for edit in bot.edits],
+            ["دریافتی: 1", "دریافتی: 2"],
+        )
+        self.assertEqual([edit["message_id"] for edit in bot.edits], [200, 200])
+        self.assertEqual([edit["chat_id"] for edit in bot.edits], [100, 100])
+        self.assertEqual(bot.sends, [])
+
+    def test_drain_waits_for_queued_progress_before_returning(self):
+        bot = FakeBot(edit_result="edited")
+        collecting = {
+            "session_id": 1, "status_chat_id": 100, "status_message_id": 200,
+            "expected_count": 3, "items": [{"file_name": "episode_01.mp4"}],
+        }
+
+        async def run():
+            await self.helpers["_queue_episode_batch_status"](
+                bot, collecting, 100, "progress 1", None
+            )
+            second = dict(collecting)
+            second["items"] = collecting["items"] + [{"file_name": "episode_02.mp4"}]
+            await self.helpers["_queue_episode_batch_status"](
+                bot, second, 100, "progress 2", None
+            )
+            self.assertEqual(bot.edits, [])
+            await self.helpers["_drain_episode_batch_status"](1)
+            return len(bot.edits)
+
+        self.assertEqual(asyncio.run(run()), 2)
+        self.assertEqual([edit["text"] for edit in bot.edits], ["progress 1", "progress 2"])
 
     def test_status_update_edits_existing_message(self):
         bot = FakeBot(edit_result="edited")
@@ -322,7 +381,7 @@ class EpisodeBatchProgressTests(unittest.TestCase):
                    line_for["_finish_episode_batch_job"]]
         self.assertEqual(ordered, sorted(ordered))
         names = [name for _, name in calls]
-        self.assertIn("_edit_episode_batch_status", names)
+        self.assertIn("_queue_episode_batch_status", names)
         self.assertIn("_episode_batch_queue_view", names)
 
 
@@ -408,6 +467,7 @@ def load_admin_media_upload_branch(db):
         "_normalize_episode_filename": lambda value: str(value or "").strip().lower(),
         "admin_can_text_state": lambda user_id, state: state == "episode_batch_collect",
         "_finish_episode_batch_job": finish_job,
+        "_queue_episode_batch_status": namespace["_edit_episode_batch_status"],
     })
     args = ast.arguments(
         posonlyargs=[],
@@ -545,7 +605,7 @@ class AdminMediaUploadIntegrationTests(unittest.TestCase):
         calls = self.namespace.get("finish_calls", [])
         self.assertEqual(len(calls), 1)
         self.assertIs(calls[-1][1].get("preview_only"), False)
-        self.assertEqual(len(self.bot.edits), 2)
+        self.assertEqual(len(self.bot.edits), 3)
 
 
 
@@ -843,6 +903,7 @@ def load_refresh_job(db):
         "_episode_batch_queue_view",
         "_save_episode_batch_status_reference",
         "_edit_episode_batch_status",
+        "_episode_batch_status_queue_active",
         "refresh_episode_batch_statuses",
     }
     nodes = [
@@ -855,6 +916,7 @@ def load_refresh_job(db):
 
     namespace = {
         "db": db,
+        "_EPISODE_BATCH_STATUS_QUEUES": {},
         "stamp": lambda: "2026-12-24T12:00:00+00:00",
         "_episode_filename_number": lambda value: 1,
         "InlineKeyboardButton": FakeButton,
@@ -1068,7 +1130,7 @@ class AlbumProgressVisibilityRegressionTests(unittest.TestCase):
             for node in calls
         ]
         self.assertEqual(names.count("_finish_episode_batch_job"), 1)
-        self.assertIn("_edit_episode_batch_status", names)
+        self.assertIn("_queue_episode_batch_status", names)
         self.assertIn("_episode_batch_queue_view", names)
         self.assertFalse(any(
             isinstance(node.func, ast.Attribute)

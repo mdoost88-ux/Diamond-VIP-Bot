@@ -196,7 +196,7 @@ class EpisodeBatchProgressTests(unittest.TestCase):
             )
         )
 
-        self.assertEqual(result, "edited")
+        self.assertEqual(result, "updated")
         self.assertEqual(len(bot.edits), 1)
         self.assertEqual(bot.edits[0]["message_id"], 200)
         self.assertEqual(bot.edits[0]["chat_id"], 100)
@@ -224,7 +224,7 @@ class EpisodeBatchProgressTests(unittest.TestCase):
             )
         )
 
-        self.assertIsNone(result)
+        self.assertEqual(result, "unchanged")
         self.assertEqual(len(bot.edits), 1)
         self.assertEqual(bot.sends, [])
 
@@ -244,7 +244,7 @@ class EpisodeBatchProgressTests(unittest.TestCase):
             )
         )
 
-        self.assertIsNone(result)
+        self.assertEqual(result, "failed")
         self.assertEqual(len(bot.edits), 1)
         self.assertEqual(bot.edits[0]["message_id"], 200)
         self.assertEqual(bot.sends, [])
@@ -265,7 +265,7 @@ class EpisodeBatchProgressTests(unittest.TestCase):
             )
         )
 
-        self.assertIsNone(result)
+        self.assertEqual(result, "failed")
         self.assertEqual(bot.edits, [])
         self.assertEqual(bot.sends, [])
 

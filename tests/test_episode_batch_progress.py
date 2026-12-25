@@ -495,9 +495,9 @@ class AdminMediaUploadIntegrationTests(unittest.TestCase):
     def tearDown(self):
         self.db.close()
 
-    def test_real_admin_media_branch_requests_one_preview_after_each_album_file(self):
-        # Telegram delivers album members as separate Message updates. Every
-        # update must be durably counted and invoke exactly one preview render.
+    def test_real_admin_media_branch_updates_queue_after_each_file_then_previews_once(self):
+        # Each Telegram Message is one completed file. The queue stays open
+        # until the requested count is reached, then shows the final preview.
         first = FakeIncomingMessage(501, "file-1", "unique-1", "episode_01.mp4", "album-77")
         second = FakeIncomingMessage(502, "file-2", "unique-2", "episode_02.mp4", "album-77")
         third = FakeIncomingMessage(503, "file-3", "unique-3", "episode_03.mp4", "album-77")
@@ -506,37 +506,46 @@ class AdminMediaUploadIntegrationTests(unittest.TestCase):
         self.assertEqual(self.db.execute(
             "SELECT COUNT(*) FROM episode_batch_items WHERE session_id=11"
         ).fetchone()[0], 1)
-        self.assertEqual(self.bot.edits, [])
-        calls = self.namespace.get("finish_calls", [])
-        self.assertEqual(len(calls), 1)
-        self.assertIs(calls[0][1].get("preview_only"), True)
+        self.assertEqual(len(self.bot.edits), 1)
+        self.assertEqual(self.bot.edits[0]["message_id"], 200)
+        self.assertEqual(self.bot.edits[0]["text"].splitlines(), [
+            "تعداد کل فایل‌ها: 3", "دریافتی: 1", "باقی‌مانده: 2"
+        ])
+        self.assertEqual(self.namespace.get("finish_calls", []), [])
+        self.assertEqual(self.db.execute(
+            "SELECT status_received_count FROM episode_batch_sessions WHERE id=11"
+        ).fetchone()[0], 1)
 
         asyncio.run(self.run_upload(self.context, self.update, second))
         self.assertEqual(self.db.execute(
             "SELECT COUNT(*) FROM episode_batch_items WHERE session_id=11"
         ).fetchone()[0], 2)
-        calls = self.namespace.get("finish_calls", [])
-        self.assertEqual(len(calls), 2)
-        self.assertTrue(all(call[1].get("preview_only") is True for call in calls))
-        self.assertEqual(self.bot.edits, [])
+        self.assertEqual(len(self.bot.edits), 2)
+        self.assertEqual(self.bot.edits[1]["text"].splitlines(), [
+            "تعداد کل فایل‌ها: 3", "دریافتی: 2", "باقی‌مانده: 1"
+        ])
+        self.assertEqual(self.namespace.get("finish_calls", []), [])
+        self.assertEqual(self.db.execute(
+            "SELECT status_received_count FROM episode_batch_sessions WHERE id=11"
+        ).fetchone()[0], 2)
 
         # Repeated delivery of the same Telegram message is idempotent.
         asyncio.run(self.run_upload(self.context, self.update, second))
         self.assertEqual(self.db.execute(
             "SELECT COUNT(*) FROM episode_batch_items WHERE session_id=11"
         ).fetchone()[0], 2)
-        self.assertEqual(len(self.namespace.get("finish_calls", [])), 2)
+        self.assertEqual(len(self.bot.edits), 2)
+        self.assertEqual(self.namespace.get("finish_calls", []), [])
 
-        # The third album member reaches the requested count and switches to
-        # the final preview; intermediate members never close the queue.
+        # Only the third file closes collection and invokes the final preview.
         asyncio.run(self.run_upload(self.context, self.update, third))
         self.assertEqual(self.db.execute(
             "SELECT COUNT(*) FROM episode_batch_items WHERE session_id=11"
         ).fetchone()[0], 3)
         calls = self.namespace.get("finish_calls", [])
-        self.assertEqual(len(calls), 3)
-        self.assertIs(calls[-1][1].get("preview_only"), False)
-        self.assertEqual(self.bot.edits, [])
+        self.assertEqual(len(calls), 1)
+        self.assertIs(calls[0][1].get("preview_only"), False)
+        self.assertEqual(len(self.bot.edits), 2)
 
 
 

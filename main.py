@@ -9379,6 +9379,13 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.message.reply_text(report_chunk)
         final_markup = TelegramInlineKeyboardMarkup(control_buttons) if control_buttons else None
         await q.edit_message_text(text=report_chunks[-1], reply_markup=final_markup)
+        # Inline report actions cannot carry a Telegram reply keyboard. Activate
+        # the persistent admin navigation separately so Back/Admin/Home remain
+        # available below the chat while preserving the report's action buttons.
+        await q.message.reply_text(
+            "کلیدهای راهبری پنل مدیریت در پایین صفحه فعال هستند.",
+            reply_markup=persistent_admin_keyboard(),
+        )
         return
 
     if action == "receipt_archive":

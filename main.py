@@ -5068,7 +5068,7 @@ def _episode_batch_preview(state):
         keyboard.append([InlineKeyboardButton("🔄 نمایش وضعیت صف دریافت", callback_data="episode_batch_queue_status")])
     elif new_items and not unnamed:
         keyboard.append([InlineKeyboardButton("✅ تأیید و ذخیره فایل‌های جدید", callback_data="episode_batch_confirm")])
-    if pending_items:
+    if pending_items and (not is_collecting or is_complete):
         keyboard.append([InlineKeyboardButton("🔢 باز کردن آرشیو برای تعیین شماره فایل‌های محفوظ‌شده", callback_data=f"archive_open_{int(state['parent_id'])}")])
     keyboard.append([InlineKeyboardButton("❌ لغو عملیات", callback_data="episode_batch_cancel")])
     return "\n".join(lines), TelegramInlineKeyboardMarkup(keyboard)

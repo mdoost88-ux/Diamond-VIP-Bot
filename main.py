@@ -12146,9 +12146,9 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "file_name": file_name, "episode_number": None, "source_chat_id": msg.chat_id,
                 "source_message_id": msg.message_id, "can_delete": bool(created)}
             context.user_data["admin_state"] = "episode_single_number"
-            delete_markup = TelegramInlineKeyboardMarkup([[
+            delete_markup = AdminInlineKeyboardMarkup([[
                 InlineKeyboardButton("🗑 حذف این فایل", callback_data="episode_single_delete_confirm")
-            ]]) if created else None
+            ]]) if created else AdminInlineKeyboardMarkup([])
             await msg.reply_text(f"⚠️ شماره پیشنهادی {requested_number:02d} قبلاً اشغال است. فایل با شناسه #{pending_id} در آرشیو محفوظ شد. شماره آزاد دیگری وارد کنید؛ اگر شماره‌ای نمی‌خواهید تعیین کنید، می‌توانید همین فایل را حذف کنید.",
                                  reply_markup=delete_markup)
             return

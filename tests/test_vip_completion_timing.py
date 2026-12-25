@@ -96,14 +96,14 @@ class VipCompletionTimingTests(unittest.TestCase):
         self.assertTrue(eligible)
         self.assertTrue(earned)
 
-    def test_new_purchase_period_does_not_auto_qualify_old_series_for_new_episode(self):
+    def test_new_purchase_period_auto_qualifies_old_series_when_episode_is_published(self):
         eligible, earned = self.eligible(
             "purchase_v2",
             series_published_at="2026-12-08T09:00:00+00:00",
             episode_published_at="2026-12-08T10:10:00+00:00",
         )
-        self.assertFalse(eligible)
-        self.assertFalse(earned)
+        self.assertTrue(eligible)
+        self.assertTrue(earned)
 
     def test_existing_purchase_contract_keeps_old_episode_publication_rule(self):
         eligible, earned = self.eligible(

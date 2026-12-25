@@ -5241,13 +5241,18 @@ async def _finish_episode_batch_job(context: ContextTypes.DEFAULT_TYPE, user_id=
                 collecting["status_chat_id"] = sent_preview.chat_id
                 collecting["status_message_id"] = sent_preview.message_id
                 user_data["episode_batch_collect"] = collecting
-                _save_episode_batch_status_reference(collecting)
+                _save_episode_batch_status_reference(collecting, mark_received=True)
         except Exception:
             log.exception(
                 "Could not send fallback episode batch preview "
                 "(chat_id=%s, session_id=%s)",
                 status_chat_id or chat_id, collecting.get("session_id")
             )
+    if preview_sent:
+        # The preview (partial or final) already displays this durable count.
+        # Prevent the periodic queue refresh from overwriting it before the
+        # administrator confirms or resumes the session.
+        _save_episode_batch_status_reference(collecting, mark_received=True)
 
 
 def _load_episode_batch_collecting(session_id=None, include_closed=False):
@@ -11933,30 +11938,13 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
             collecting["items"] = sorted(items, key=lambda x: int(x["message_id"]))[:expected]
         context.user_data["episode_batch_collect"] = collecting
         _save_episode_batch_status_reference(collecting)
-        # Refresh the original status message after every successfully persisted
-        # file, including the final slot, so the tick and remaining count stay exact.
-        status_text, status_markup = _episode_batch_queue_view(collecting)
-        status_edit_started = _db_time.monotonic()
-        status_edit_result = await _edit_episode_batch_status(
-            context.bot, collecting, msg.chat_id, status_text, status_markup
-        )
-        log.info(
-            "Episode batch progress render completed "
-            "(session=%s, message=%s, received=%s, expected=%s, edit_result=%s, edit_ms=%.1f)",
-            session_id, msg.message_id, received, expected,
-            status_edit_result,
-            (_db_time.monotonic() - status_edit_started) * 1000
-        )
-        # Show a live preview after each intermediate file. The preview-only
-        # path does not close the collecting session or persist pending rows;
-        # the normal finalizer runs only when the requested count is complete.
+        # Render one live preview for this received file. The preview renderer edits
+        # the recorded status message itself; a separate queue-status edit here
+        # would immediately be overwritten by the preview and hide intermediate
+        # album counts. Keep each Telegram album member as its own render event.
         await _finish_episode_batch_job(
             context, update.effective_user.id, msg.chat_id, preview_only=(received < expected)
         )
-        # Telegram delivers album members as separate updates; leave a short
-        # render window so the administrator can see each intermediate count.
-        if getattr(msg, "media_group_id", None):
-            await asyncio.sleep(0.75)
         return
     if context.user_data.get("admin_state") == "archive_replace_file":
         episode_id = context.user_data.get("archive_product_id")

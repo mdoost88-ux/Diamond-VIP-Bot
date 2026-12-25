@@ -52,6 +52,19 @@ class GlobalNavigationFooterTests(unittest.TestCase):
         self.assertIn("_BOTTOM_NAV_ADMIN.set(True)", body)
         self.assertIn("reply_markup=InlineKeyboardMarkup(buttons)", body)
 
+    def test_vip_subscription_report_activates_persistent_admin_navigation(self):
+        node = next(
+            item for item in self.tree.body
+            if isinstance(item, ast.AsyncFunctionDef) and item.name == "callbacks"
+        )
+        body = ast.get_source_segment(self.source, node)
+        report_start = body.index('if action == "manage_subscriptions":')
+        report_end = body.index('if action == "receipt_archive":', report_start)
+        report = body[report_start:report_end]
+        self.assertIn("reply_markup=persistent_admin_keyboard()", report)
+        self.assertIn("q.message.reply_text(", report)
+        self.assertIn("await q.edit_message_text(text=report_chunks[-1]", report)
+
     def test_raw_telegram_inline_constructor_is_only_used_by_shared_wrapper(self):
         direct = []
         for node in ast.walk(self.tree):

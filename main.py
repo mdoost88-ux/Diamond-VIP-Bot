@@ -12133,7 +12133,7 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context.user_data["admin_state"] = "episode_single_number"
             delete_markup = AdminInlineKeyboardMarkup([[
                 InlineKeyboardButton("🗑 حذف این فایل", callback_data="episode_single_delete_confirm")
-            ]]) if created else None
+            ]]) if created else AdminInlineKeyboardMarkup([])
             await msg.reply_text(f"📥 فایل «{file_name or 'بدون نام'}» در آرشیو سریال «{parent['name']}» محفوظ شد.\n"
                                  f"شناسه فایل: #{pending_id}\nشماره قسمت را وارد کنید (۱ تا ۹۹۹۹). اگر شماره را نمی‌دانید، می‌توانید همین فایل را حذف کنید.",
                                  reply_markup=delete_markup)

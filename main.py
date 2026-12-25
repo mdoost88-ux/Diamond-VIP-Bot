@@ -9384,7 +9384,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # available below the chat while preserving the report's action buttons.
         await q.message.reply_text(
             "کلیدهای راهبری پنل مدیریت در پایین صفحه فعال هستند.",
-            reply_markup=persistent_admin_keyboard(),
+            reply_markup=persistent_back_only_keyboard(admin=True),
         )
         return
 

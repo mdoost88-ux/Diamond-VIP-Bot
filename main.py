@@ -5016,10 +5016,18 @@ def _episode_batch_preview(state):
     changed_rows = [x for x in items if x.get("kind") == "existing" and x.get("old_number") != x.get("new_number")]
     unnamed = [x for x in new_items if not str(x.get("episode_name") or "").strip()]
     lines = [f"📺 پیش‌نمایش فایل‌های سریال «{parent_name}»"]
-    if is_collecting:
+    if "received_count" in state:
         lines += [f"📥 فایل‌های دریافت‌شده: {received_count} از {expected_count}",
-                  f"باقی‌مانده: {max(0, expected_count - received_count)}",
-                  "⏳ دریافت هنوز باز است؛ با رسیدن هر فایل، همین پیش‌نمایش به‌روز می‌شود.", ""]
+                  f"باقی‌مانده: {max(0, expected_count - received_count)}"]
+        if is_collecting:
+            lines.append("⏳ دریافت هنوز باز است؛ با رسیدن هر فایل، همین پیش‌نمایش به‌روز می‌شود.")
+        elif received_count < expected_count:
+            lines.append("⏸️ دریافت فعلاً پایان داده شد؛ پس از تأیید، فایل‌های باقی‌مانده قابل دریافت خواهند بود.")
+        else:
+            lines.append("✅ تعداد فایل‌های درخواستی کامل دریافت شد.")
+        lines.append("")
+    if is_collecting and is_complete:
+        lines.append("✅ دریافت کامل شد؛ برای ثبت نهایی، پیش‌نمایش را تأیید کنید.")
     lines.append("فهرست وضعیت فایل‌ها:")
     for item in sorted(items, key=lambda x: int(x.get("new_number", 0))):
         if item.get("kind") == "existing":

@@ -103,7 +103,10 @@ class EpisodeQueueViewTests(unittest.TestCase):
             "episode_batch_cancel_waiting",
             "episode_batch_cancel_all_confirm",
         }.issubset(callbacks), f"missing callbacks: {sorted({"episode_batch_finish_received", "episode_batch_queue_status_6", "episode_batch_cancel_waiting", "episode_batch_cancel_all_confirm"} - callbacks)}; actual: {sorted(callbacks)}")
-        self.assertTrue(\n            {"home", "back"}.isdisjoint(callbacks),\n            f"shared navigation must stay in the persistent bottom keyboard: {sorted(callbacks)}",\n        )
+        self.assertTrue(
+            {"home", "back"}.isdisjoint(callbacks),
+            f"shared navigation must stay in the persistent bottom keyboard: {sorted(callbacks)}",
+        )
 
         _, confirm = self.out["confirm"]
         confirm_callbacks = {cb for _, cb in confirm}
@@ -111,7 +114,10 @@ class EpisodeQueueViewTests(unittest.TestCase):
             "episode_batch_cancel_waiting_yes",
             "episode_batch_queue_status_9",
         }.issubset(confirm_callbacks))
-        self.assertTrue(\n            {"home", "back"}.isdisjoint(confirm_callbacks),\n            f"shared navigation must not be duplicated under confirmation messages: {sorted(confirm_callbacks)}",\n        )
+        self.assertTrue(
+            {"home", "back"}.isdisjoint(confirm_callbacks),
+            f"shared navigation must not be duplicated under confirmation messages: {sorted(confirm_callbacks)}",
+        )
 
     def test_admin_text_and_admin_media_do_not_use_undefined_uid(self):
         tree = ast.parse((ROOT / "main.py").read_text(encoding="utf-8"))

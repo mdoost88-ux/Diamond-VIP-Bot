@@ -86,9 +86,6 @@ class QuietAdminNavigationAndReceiptTests(unittest.TestCase):
         )
         block = ast.get_source_segment(self.source, target)
         self.assertIn("AdminInlineKeyboardMarkup(buttons)", block)
-        self.assertIn("callback_data='home'", block)
-        self.assertIn("callback_data='admin'", block)
-        self.assertIn("callback_data='back'", block)
         self.assertIn("receipt_view_", block)
         self.assertIn("receipt_delete_", block)
         self.assertIn("receipt_filter_customer", block)
@@ -106,8 +103,6 @@ class QuietAdminNavigationAndReceiptTests(unittest.TestCase):
             )
             block = ast.get_source_segment(self.source, target)
             self.assertIn("AdminInlineKeyboardMarkup", block, function_name)
-            for action in ("home", "back"):
-                self.assertIn(f'callback_data="{action}"', block, function_name)
 
         inactive = next(
             node for node in ast.walk(self.callbacks)

@@ -29,18 +29,40 @@ from telegram.error import RetryAfter
 _SHARED_BOTTOM_NAV_LABELS = {"🔙 بازگشت", "🏠 منوی اصلی", "⚙️ پنل مدیریت", "🔙 پنل مدیریت"}
 
 def TelegramInlineKeyboardMarkup(rows, *args, **kwargs):
-    """Build page-action inline menus; shared navigation stays only in the persistent bottom keyboard."""
-    # Keep the compatibility argument for existing callers, but never render a
-    # second navigation row beneath the message. The persistent reply keyboard
-    # already owns Home, Admin (for the owner), and Back on every menu page.
-    kwargs.pop("navigation", True)
-    cleaned_rows = []
-    for row in rows:
-        cleaned = [button for button in row
-                   if str(getattr(button, "text", button)).strip() not in _SHARED_BOTTOM_NAV_LABELS]
-        if cleaned:
-            cleaned_rows.append(cleaned)
+    """Build inline page menus; optionally place shared admin navigation in this message."""
+    navigation = kwargs.pop("navigation", "bottom")
+    if navigation == "inline":
+        # Inline messages cannot carry a persistent reply keyboard. Replace any
+        # legacy shared-navigation buttons with one canonical footer row.
+        navigation_actions = {"home", "admin", "back"}
+        cleaned_rows = []
+        for row in rows:
+            cleaned = [
+                button for button in row
+                if str(getattr(button, "text", button)).strip() not in _SHARED_BOTTOM_NAV_LABELS
+                and str(getattr(button, "callback_data", "")) not in navigation_actions
+            ]
+            if cleaned:
+                cleaned_rows.append(cleaned)
+        cleaned_rows.append([
+            InlineKeyboardButton("🏠 منوی اصلی", callback_data="home"),
+            InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin"),
+            InlineKeyboardButton("🔙 بازگشت", callback_data="back"),
+        ])
+    else:
+        cleaned_rows = []
+        for row in rows:
+            cleaned = [button for button in row
+                       if str(getattr(button, "text", button)).strip() not in _SHARED_BOTTOM_NAV_LABELS]
+            if cleaned:
+                cleaned_rows.append(cleaned)
     return _TelegramInlineKeyboardMarkup(cleaned_rows, *args, **kwargs)
+
+
+def AdminInlineKeyboardMarkup(rows, *args, **kwargs):
+    """Render an admin page with Home, Admin and Back in the same inline message."""
+    kwargs["navigation"] = "inline"
+    return TelegramInlineKeyboardMarkup(rows, *args, **kwargs)
 
 # All navigation/action keyboards are rendered as persistent reply keyboards at the bottom.
 # URL-only buttons (e.g. a private content access link) remain inline because Telegram
@@ -4312,10 +4334,10 @@ async def render_customer_history(message, user_id, offset=0):
     ])
     text_value = "\n".join(lines)
     try:
-        await message.edit_text(text_value, reply_markup=TelegramInlineKeyboardMarkup(buttons))
+        await message.edit_text(text_value, reply_markup=AdminInlineKeyboardMarkup(buttons))
     except Exception as exc:
         if "message is not modified" not in str(exc).lower():
-            await message.reply_text(text_value, reply_markup=TelegramInlineKeyboardMarkup(buttons))
+            await message.reply_text(text_value, reply_markup=AdminInlineKeyboardMarkup(buttons))
 
 
 def mark_stale_episode_deliveries_unknown(minutes=15):
@@ -4367,7 +4389,7 @@ async def show_failed_deliveries(update: Update, context: ContextTypes.DEFAULT_T
     if not rows and not attempts:
         await update.callback_query.edit_message_text(
             "کنترل ارسال\n\nدر حال حاضر موردی برای بررسی یا ارسال مجدد وجود ندارد.",
-            reply_markup=TelegramInlineKeyboardMarkup([[
+            reply_markup=AdminInlineKeyboardMarkup([[
                 InlineKeyboardButton("🏠 منوی اصلی", callback_data="home"),
                 InlineKeyboardButton("🔙 بازگشت", callback_data="back")
             ]])
@@ -4415,7 +4437,7 @@ async def show_failed_deliveries(update: Update, context: ContextTypes.DEFAULT_T
     ])
     await update.callback_query.edit_message_text(
         clean_user_message_text("\n".join(lines)),
-        reply_markup=TelegramInlineKeyboardMarkup(buttons)
+        reply_markup=AdminInlineKeyboardMarkup(buttons)
     )
 
 
@@ -4608,7 +4630,7 @@ async def render_receipt_archive(message, context, edit=False):
             InlineKeyboardButton('🔙 بازگشت', callback_data='back'),
         ]
     ]
-    markup=TelegramInlineKeyboardMarkup(buttons)
+    markup=AdminInlineKeyboardMarkup(buttons)
     if edit:
         try: await message.edit_text(clean_user_message_text('\n'.join(lines)), reply_markup=markup)
         except Exception: await message.reply_text(clean_user_message_text('\n'.join(lines)), reply_markup=markup)
@@ -4764,7 +4786,7 @@ async def render_pending_orders(message, offset=0, edit=False):
     ).fetchall()
     if not rows:
         text = "📋 سفارش در انتظار بررسی وجود ندارد."
-        markup = TelegramInlineKeyboardMarkup([[
+        markup = AdminInlineKeyboardMarkup([[
             InlineKeyboardButton("🏠 منوی اصلی", callback_data="home"),
             InlineKeyboardButton("🔙 بازگشت", callback_data="back")
         ]])
@@ -4805,7 +4827,7 @@ async def render_pending_orders(message, offset=0, edit=False):
             InlineKeyboardButton("🔙 بازگشت", callback_data="back")
         ])
         text = "".join(lines)
-        markup = TelegramInlineKeyboardMarkup(keyboard)
+        markup = AdminInlineKeyboardMarkup(keyboard)
     if edit:
         try:
             await message.edit_text(text, reply_markup=markup)
@@ -5771,7 +5793,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         buttons = [[InlineKeyboardButton(str(row["name"])[:55], callback_data=f"episode_renumber_series_{int(row['id'])}")] for row in series_rows]
         buttons.append([InlineKeyboardButton("🔙 بازگشت", callback_data="back")])
-        await q.message.reply_text("🔢 تغییر شماره قسمت\nابتدا سریال را انتخاب کنید:", reply_markup=TelegramInlineKeyboardMarkup(buttons))
+        await q.message.reply_text("🔢 تغییر شماره قسمت\nابتدا سریال را انتخاب کنید:", reply_markup=AdminInlineKeyboardMarkup(buttons))
         return
 
     if action.startswith("episode_renumber_series_"):
@@ -5792,7 +5814,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             (series_id,)
         ).fetchall()
         if not episodes:
-            await q.message.reply_text(f"برای سریال «{series['name']}» هنوز قسمتی ثبت نشده است.", reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton("🔙 انتخاب سریال", callback_data="episode_renumber_menu")]]))
+            await q.message.reply_text(f"برای سریال «{series['name']}» هنوز قسمتی ثبت نشده است.", reply_markup=AdminInlineKeyboardMarkup([[InlineKeyboardButton("🔙 انتخاب سریال", callback_data="episode_renumber_menu")]]))
             return
         rows = []
         for ep in episodes:
@@ -5802,7 +5824,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 label += " (بدون فایل)"
             rows.append([InlineKeyboardButton(label[:60], callback_data=f"episode_renumber_pick_{int(ep['id'])}")])
         rows.append([InlineKeyboardButton("🔙 انتخاب سریال دیگر", callback_data="episode_renumber_menu")])
-        await q.message.reply_text(f"سریال: «{series['name']}»\nقسمتی را که می‌خواهید شماره‌اش تغییر کند انتخاب کنید:", reply_markup=TelegramInlineKeyboardMarkup(rows))
+        await q.message.reply_text(f"سریال: «{series['name']}»\nقسمتی را که می‌خواهید شماره‌اش تغییر کند انتخاب کنید:", reply_markup=AdminInlineKeyboardMarkup(rows))
         return
 
     if action.startswith("episode_renumber_pick_"):
@@ -5836,7 +5858,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         await q.message.reply_text(
             "آیا فقط همین فایل تازه‌واردِ در انتظار شماره‌گذاری حذف شود؟",
-            reply_markup=TelegramInlineKeyboardMarkup([[
+            reply_markup=AdminInlineKeyboardMarkup([[
                 InlineKeyboardButton("بله، حذف شود", callback_data="episode_single_delete_yes"),
                 InlineKeyboardButton("خیر، نگه‌دار", callback_data="episode_single_delete_cancel"),
             ]]),
@@ -6041,7 +6063,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await _edit_episode_batch_status(
                 context.bot, collecting, q.message.chat_id,
                 "✅ صف خالی لغو شد؛ هیچ فایلی ثبت یا از آرشیو حذف نشد.",
-                TelegramInlineKeyboardMarkup([[InlineKeyboardButton("🗃 بازگشت به آرشیو سریال‌ها", callback_data="archive_series")],
+                AdminInlineKeyboardMarkup([[InlineKeyboardButton("🗃 بازگشت به آرشیو سریال‌ها", callback_data="archive_series")],
                                               [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")]])
             )
             return
@@ -6823,7 +6845,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text(
             "⚙️ وضعیت ربات\\n\\n"
             "ربات در حال اجراست. قیمت پلن‌های VIP و قیمت خرید تکی سریال‌ها از بخش «امور مالی» مدیریت می‌شوند.",
-            reply_markup=TelegramInlineKeyboardMarkup([
+            reply_markup=AdminInlineKeyboardMarkup([
                 [InlineKeyboardButton("🔙 بازگشت به تنظیمات", callback_data="admin_sec_settings")],
                 [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
             ])
@@ -6833,7 +6855,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if action == "admin_backup":
         if not is_admin(uid):
             return
-        feedback_markup = TelegramInlineKeyboardMarkup([
+        feedback_markup = AdminInlineKeyboardMarkup([
             [InlineKeyboardButton("🔙 بازگشت به پشتیبان‌گیری", callback_data="admin_sec_maintenance")],
             [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
         ])
@@ -6866,7 +6888,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "♻️ بازیابی نسخه پشتیبان\n\nفایل پشتیبان معتبر SQLite با پسوند .db یا .sqlite یا .sqlite3 را ارسال کنید. "
             "پس از بررسی سلامت فایل، پیش از جایگزینی پایگاه داده تأیید نهایی از شما گرفته می‌شود. "
             "این کار اطلاعات فعلی را با اطلاعات نسخه پشتیبان جایگزین می‌کند.",
-            reply_markup=TelegramInlineKeyboardMarkup([
+            reply_markup=AdminInlineKeyboardMarkup([
                 [InlineKeyboardButton("🔙 بازگشت", callback_data="back")],
             ])
         )
@@ -6908,7 +6930,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             context.user_data.pop("pending_db_restore_path", None)
             await q.edit_message_text(
                 "✅ نسخه پشتیبان بازیابی شد. نسخه ایمنی قبلی فقط موقتاً در فضای /tmp نگهداری و سپس پاک می‌شود.",
-                reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")]])
+                reply_markup=AdminInlineKeyboardMarkup([[InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")]])
             )
         except Exception as restore_error:
             log.exception("Database restore failed")
@@ -7287,7 +7309,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["view_series_search_message_id"] = int(q.message.message_id)
         await q.edit_message_text(
             "🔎 نام کامل یا بخشی از نام سریال را برای جستجو بفرستید:",
-            reply_markup=TelegramInlineKeyboardMarkup([
+            reply_markup=AdminInlineKeyboardMarkup([
                 [InlineKeyboardButton("↩️ بازگشت به فهرست سریال‌ها", callback_data="view_series")]
             ])
         )
@@ -7869,7 +7891,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ])
         await q.message.reply_text(
             "🎬 سریال موردنظر را انتخاب کنید. این ابزار فقط برای مدیر فعال است و دیتابیس را تغییر نمی‌دهد.",
-            reply_markup=TelegramInlineKeyboardMarkup(teaser_buttons)
+            reply_markup=AdminInlineKeyboardMarkup(teaser_buttons)
         )
         return
 
@@ -7981,7 +8003,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             title += "\nهنوز محتوایی ثبت نشده است."
         else:
             title += "\nبرای مدیریت سریال و تمام فایل‌های قسمت آن، نام سریال را انتخاب کنید."
-        await q.message.reply_text(title, reply_markup=TelegramInlineKeyboardMarkup(archive_buttons))
+        await q.message.reply_text(title, reply_markup=AdminInlineKeyboardMarkup(archive_buttons))
         return
 
     if action == "archive_search":
@@ -8152,7 +8174,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             lines.append("✅ سریال نیمه‌تمام یا آماده اعلام پایان وجود ندارد.")
         buttons.append([InlineKeyboardButton("➕ ثبت سریال جدید", callback_data="add_series")])
         buttons.append([InlineKeyboardButton("🔙 بازگشت به آرشیو", callback_data="archive_series")])
-        await q.edit_message_text("\n".join(lines), reply_markup=TelegramInlineKeyboardMarkup(buttons))
+        await q.edit_message_text("\n".join(lines), reply_markup=AdminInlineKeyboardMarkup(buttons))
         return
 
     if action == "series_status_review":
@@ -8165,7 +8187,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         title = f"⚠️ بررسی وضعیت سریال‌های قدیمی\nتعداد نیازمند تعیین وضعیت: {len(unknown)}\n\nهر عنوان را باز کنید و وضعیت واقعی آن را مشخص کنید. تا آن زمان تحویل خودکار VIP انجام نمی‌شود."
         if not unknown:
             title = "✅ همه سریال‌های آرشیو وضعیت مشخص دارند."
-        await q.edit_message_text(title, reply_markup=TelegramInlineKeyboardMarkup(buttons))
+        await q.edit_message_text(title, reply_markup=AdminInlineKeyboardMarkup(buttons))
         return
 
     if (action.startswith("series_set_ongoing_") or action.startswith("series_set_waiting_")
@@ -8200,13 +8222,13 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 except Exception:
                     log.exception("Legacy series review backfill failed user=%s series=%s", subscriber_id, series_id)
             await q.answer("وضعیت در حال انتشار ثبت شد.", show_alert=True)
-            await q.edit_message_text(f"⏳ سریال «{series['name']}» در حال انتشار ثبت شد. انتشار قسمت‌های جدید برای مشترکان واجد شرایط پیگیری می‌شود.", reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت به سریال", callback_data=f"archive_open_{series_id}")],[InlineKeyboardButton("📋 بررسی موارد بعدی", callback_data="series_status_review")]]))
+            await q.edit_message_text(f"⏳ سریال «{series['name']}» در حال انتشار ثبت شد. انتشار قسمت‌های جدید برای مشترکان واجد شرایط پیگیری می‌شود.", reply_markup=AdminInlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت به سریال", callback_data=f"archive_open_{series_id}")],[InlineKeyboardButton("📋 بررسی موارد بعدی", callback_data="series_status_review")]]))
         elif action.startswith("series_set_waiting_"):
             set_series_waiting(series_id, uid)
             await q.answer("وضعیت انتظار ادامه ثبت شد.", show_alert=True)
             await q.edit_message_text(
                 f"⏸ سریال «{series['name']}» در وضعیت «در انتظار ادامه» قرار گرفت. این وضعیت به معنی پایان سریال نیست؛ با انتشار قسمت جدید، روند انتشار دوباره فعال می‌شود.",
-                reply_markup=TelegramInlineKeyboardMarkup([
+                reply_markup=AdminInlineKeyboardMarkup([
                     [InlineKeyboardButton("🔙 بازگشت به سریال", callback_data=f"archive_open_{series_id}")],
                     [InlineKeyboardButton("📋 بررسی موارد بعدی", callback_data="series_status_review")]
                 ])
@@ -8215,7 +8237,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             count = mark_series_completed(series_id, uid)
             auto_sent, auto_failed = await deliver_completed_series_to_active_vips(context, series_id)
             await q.answer("پایان‌یافته ثبت شد.", show_alert=True)
-            await q.edit_message_text(f"🏁 سریال «{series['name']}» پایان‌یافته ثبت شد. تعداد قسمت‌های موجود: {count}.\nتحویل خودکار برای مشترکان واجد شرایط: {auto_sent} موفق، {auto_failed} ناموفق.", reply_markup=TelegramInlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت به سریال", callback_data=f"archive_open_{series_id}")],[InlineKeyboardButton("📋 بررسی موارد بعدی", callback_data="series_status_review")]]))
+            await q.edit_message_text(f"🏁 سریال «{series['name']}» پایان‌یافته ثبت شد. تعداد قسمت‌های موجود: {count}.\nتحویل خودکار برای مشترکان واجد شرایط: {auto_sent} موفق، {auto_failed} ناموفق.", reply_markup=AdminInlineKeyboardMarkup([[InlineKeyboardButton("🔙 بازگشت به سریال", callback_data=f"archive_open_{series_id}")],[InlineKeyboardButton("📋 بررسی موارد بعدی", callback_data="series_status_review")]]))
         return
 
     if action.startswith("series_finish_"):
@@ -8469,13 +8491,13 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         try:
             await q.edit_message_text(
                 archive_text,
-                reply_markup=TelegramInlineKeyboardMarkup(inline_rows),
+                reply_markup=AdminInlineKeyboardMarkup(inline_rows),
                 disable_web_page_preview=True,
             )
         except Exception as edit_exc:
             if "message is not modified" not in str(edit_exc).lower():
                 log.warning("Admin archive page edit failed product=%s page=%s: %s", pid, episode_page, edit_exc)
-                await q.message.reply_text(archive_text, reply_markup=TelegramInlineKeyboardMarkup(inline_rows),
+                await q.message.reply_text(archive_text, reply_markup=AdminInlineKeyboardMarkup(inline_rows),
                                            disable_web_page_preview=True)
         return
 
@@ -8612,7 +8634,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 buttons.append([InlineKeyboardButton("📋 مشاهده فهرست پیگیری", callback_data="series_upload_review")])
                 buttons.append([InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")])
                 await q.message.reply_text("\n".join(lines),
-                    reply_markup=TelegramInlineKeyboardMarkup(buttons))
+                    reply_markup=AdminInlineKeyboardMarkup(buttons))
                 return
         if action == "add_episode":
             series = db.execute("SELECT id,name FROM products WHERE category='series' AND deleted_at IS NULL ORDER BY id DESC").fetchall()
@@ -8698,7 +8720,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["admin_state"] = None
         await q.message.reply_text(
             prompt_text,
-            reply_markup=TelegramInlineKeyboardMarkup(buttons),
+            reply_markup=AdminInlineKeyboardMarkup(buttons),
         )
         return
 
@@ -8710,7 +8732,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["new_kind"] = "series"
         await update_series_flow_prompt(
             q, context, "نام سریال را بفرستید.",
-            reply_markup=TelegramInlineKeyboardMarkup([
+            reply_markup=AdminInlineKeyboardMarkup([
                 [InlineKeyboardButton("🔙 بازگشت", callback_data="back")],
                 [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
                 [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")],
@@ -8725,7 +8747,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update_series_flow_prompt(
             q, context,
             f"تعداد کل قسمت‌های این سریال را وارد کنید. قیمت پیشنهادی بر اساس قیمت پایه فعلی هر قسمت ({money(get_series_episode_base_price())}) محاسبه می‌شود.",
-            reply_markup=TelegramInlineKeyboardMarkup([
+            reply_markup=AdminInlineKeyboardMarkup([
                 [InlineKeyboardButton("🔙 بازگشت به نام سریال", callback_data="series_name_prompt")],
                 [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
                 [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")],
@@ -8741,7 +8763,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not name or count < 1:
             await update_series_flow_prompt(
                 q, context, "اطلاعات سریال ناقص است؛ تعداد قسمت را دوباره وارد کنید.",
-                reply_markup=TelegramInlineKeyboardMarkup([
+                reply_markup=AdminInlineKeyboardMarkup([
                     [InlineKeyboardButton("🔙 بازگشت به نام سریال", callback_data="series_name_prompt")],
                     [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
                 ])
@@ -8752,7 +8774,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update_series_flow_prompt(
             q, context,
             f"تعداد قسمت‌ها: {count}\nقیمت پیشنهادی خودکار: {money(count * get_series_episode_base_price())} تومان\n\nقیمت خودکار تأیید می‌شود یا قیمت دستی وارد می‌کنید؟",
-            reply_markup=TelegramInlineKeyboardMarkup([
+            reply_markup=AdminInlineKeyboardMarkup([
                 [InlineKeyboardButton("✅ تأیید قیمت خودکار", callback_data="series_price_auto")],
                 [InlineKeyboardButton("✏️ تعیین قیمت دستی", callback_data="series_price_manual")],
                 [InlineKeyboardButton("🔙 بازگشت به تعداد قسمت‌ها", callback_data="series_episode_count_prompt")],
@@ -8774,7 +8796,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update_series_flow_prompt(
                 q, context,
                 f"⚠️ سریال «{duplicate['name']}» قبلاً ثبت شده است؛ ثبت مجدد انجام نشد.",
-                reply_markup=TelegramInlineKeyboardMarkup([
+                reply_markup=AdminInlineKeyboardMarkup([
                     [InlineKeyboardButton("🔙 بازگشت به نام سریال", callback_data="series_name_prompt")],
                     [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
                 ])
@@ -8788,7 +8810,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         db.commit()
         await deliver_new_content_to_active_vips(context, int(cur.lastrowid))
         await update_series_flow_prompt(q, context, f"✅ سریال ثبت شد.\nتعداد قسمت برنامه‌ریزی‌شده: {count}\nقیمت ثبت‌شده: {money(price)} تومان (هر قسمت {money(base_price)}).",
-                                        reply_markup=TelegramInlineKeyboardMarkup([
+                                        reply_markup=AdminInlineKeyboardMarkup([
                                             [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
                                             [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")],
                                         ]))
@@ -8800,7 +8822,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["admin_state"] = "new_series_manual_price"
         try:
             await update_series_flow_prompt(q, context, "قیمت کل سریال را به تومان و فقط با عدد مثبت وارد کنید.",
-                reply_markup=TelegramInlineKeyboardMarkup([
+                reply_markup=AdminInlineKeyboardMarkup([
                     [InlineKeyboardButton("🔙 بازگشت به انتخاب قیمت", callback_data="series_price_choice")],
                     [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
                     [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")],
@@ -9024,7 +9046,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"📺 سریال انتخاب‌شده: {series['name']}\n"
             f"قیمت فعلی: {money(series['price'])}\n\n"
             "قیمت جدید همین سریال را به تومان و فقط با عدد مثبت بفرستید. قیمت سریال‌های دیگر تغییر نمی‌کند.\nبرای لغو قیمت دستی و بازگشت به قیمت پایه، دکمه زیر را بزنید.",
-            reply_markup=TelegramInlineKeyboardMarkup([
+            reply_markup=AdminInlineKeyboardMarkup([
                 [InlineKeyboardButton("↩️ بازگشت به قیمت پایه", callback_data=f"series_auto_price_{series_id}")]
             ]),
         )
@@ -9486,15 +9508,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # render the final section and its controls in the existing menu message.
         for report_chunk in report_chunks[:-1]:
             await q.message.reply_text(report_chunk)
-        final_markup = TelegramInlineKeyboardMarkup(control_buttons) if control_buttons else None
+        final_markup = AdminInlineKeyboardMarkup(control_buttons)
         await q.edit_message_text(text=report_chunks[-1], reply_markup=final_markup)
-        # Inline report actions cannot carry a Telegram reply keyboard. Activate
-        # the persistent admin navigation separately so Back/Admin/Home remain
-        # available below the chat while preserving the report's action buttons.
-        await q.message.reply_text(
-            "کلیدهای راهبری پنل مدیریت در پایین صفحه فعال هستند.",
-            reply_markup=persistent_back_only_keyboard(admin=True),
-        )
         return
 
     if action == "receipt_archive":
@@ -9559,7 +9574,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # This must remain an INLINE keyboard: the local InlineKeyboardMarkup helper
         # converts callback buttons to a ReplyKeyboardMarkup, which Telegram cannot
         # attach to editMessageText. That mismatch made the delete button appear inert.
-        confirmation_markup = TelegramInlineKeyboardMarkup([
+        confirmation_markup = AdminInlineKeyboardMarkup([
             [InlineKeyboardButton("🗑 بله، سفارش و رسید حذف شوند", callback_data=f"receipt_delete_confirm_{oid}")],
             [InlineKeyboardButton("انصراف و بازگشت به آرشیو", callback_data="receipt_archive")]
         ])
@@ -9624,7 +9639,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         await raw_q.message.edit_text(
             f"آیا درخواست شماره {oid} به‌طور کامل از دیتابیس حذف شود؟ این عملیات قابل بازگشت نیست.",
-            reply_markup=TelegramInlineKeyboardMarkup([
+            reply_markup=AdminInlineKeyboardMarkup([
                 [InlineKeyboardButton("بله، حذف شود", callback_data=f"purge_order_yes_{oid}"),
                  InlineKeyboardButton("انصراف", callback_data="purge_order_no")]
             ])
@@ -9679,7 +9694,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not total:
             await raw_q.message.edit_text(
                 "درخواست بدون رسیدِ منقضی‌شده‌ای برای حذف وجود ندارد.",
-                reply_markup=TelegramInlineKeyboardMarkup([
+                reply_markup=AdminInlineKeyboardMarkup([
                     [InlineKeyboardButton("🔙 بازگشت به فهرست درخواست‌ها", callback_data="purge_all_orders_no")]
                 ])
             )
@@ -9690,7 +9705,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "✅ درخواست‌های بدون رسید که هنوز ۲۴ ساعت از ثبتشان نگذشته نیز محفوظ می‌مانند.\n"
             "✅ سفارش‌ها و رسیدهای تأییدشده و بایگانی‌شده حذف نمی‌شوند.\n"
             "این عملیات قابل بازگشت نیست. آیا ادامه می‌دهید؟",
-            reply_markup=TelegramInlineKeyboardMarkup([
+            reply_markup=AdminInlineKeyboardMarkup([
                 [InlineKeyboardButton("بله، همه حذف شوند", callback_data="purge_all_orders_yes"),
                  InlineKeyboardButton("انصراف", callback_data="purge_all_orders_no")]
             ])
@@ -9974,7 +9989,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not rows:
             await q.edit_message_text(
                 "🎬 هنوز سریالی در آرشیو ثبت نشده است.",
-                reply_markup=TelegramInlineKeyboardMarkup([
+                reply_markup=AdminInlineKeyboardMarkup([
                     [InlineKeyboardButton("➕ افزودن سریال", callback_data="add_series")],
                     [InlineKeyboardButton("↩️ بازگشت به مدیریت سریال‌ها", callback_data="admin_sec_series")],
                 ])
@@ -9990,7 +10005,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text(
             "🎬 فهرست سریال‌ها\nهمه سریال‌های ثبت‌شده در این فهرست قابل مدیریت‌اند. "
             "وضعیت انتشار را از صفحه همان سریال پیگیری کنید؛ غیرفعال‌سازی سریال وجود ندارد.",
-            reply_markup=TelegramInlineKeyboardMarkup(buttons)
+            reply_markup=AdminInlineKeyboardMarkup(buttons)
         )
         return
 
@@ -10007,7 +10022,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ]
         buttons = [series_buttons[i:i + 2] for i in range(0, len(series_buttons), 2)]
         buttons.append([InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin"), InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")])
-        await q.edit_message_text("🗑 حذف محتوا\nابتدا سریال موردنظر را انتخاب کنید:", reply_markup=TelegramInlineKeyboardMarkup(buttons))
+        await q.edit_message_text("🗑 حذف محتوا\nابتدا سریال موردنظر را انتخاب کنید:", reply_markup=AdminInlineKeyboardMarkup(buttons))
         return
 
     if action.startswith("delete_series_episodes_"):
@@ -10027,7 +10042,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ]
         buttons = [episode_buttons[i:i + 4] for i in range(0, len(episode_buttons), 4)]
         buttons.append([InlineKeyboardButton("🔙 بازگشت به سریال", callback_data=f"delete_series_{series_id}")])
-        await q.edit_message_text(f"🗑 حذف قسمت از سریال «{series['name']}»\nقسمت موردنظر را انتخاب کنید:", reply_markup=TelegramInlineKeyboardMarkup(buttons))
+        await q.edit_message_text(f"🗑 حذف قسمت از سریال «{series['name']}»\nقسمت موردنظر را انتخاب کنید:", reply_markup=AdminInlineKeyboardMarkup(buttons))
         return
 
     if action.startswith("delete_series_"):
@@ -10044,7 +10059,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE):
             [InlineKeyboardButton("📂 انتخاب قسمت برای حذف جداگانه", callback_data=f"delete_series_episodes_{series_id}")],
             [InlineKeyboardButton("🔙 بازگشت به انتخاب سریال", callback_data="manage_delete")],
         ]
-        await q.edit_message_text(f"سریال: {series['name']}\nتعداد قسمت‌های ثبت‌شده: {len(episodes)}\n\nنوع حذف را انتخاب کنید:", reply_markup=TelegramInlineKeyboardMarkup(buttons))
+        await q.edit_message_text(f"سریال: {series['name']}\nتعداد قسمت‌های ثبت‌شده: {len(episodes)}\n\nنوع حذف را انتخاب کنید:", reply_markup=AdminInlineKeyboardMarkup(buttons))
         return
 
     if action.startswith("delete_"):
@@ -10607,7 +10622,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         context.user_data["pending_single_episode"] = pending
         context.user_data["admin_state"] = "episode_single_confirm"
-        markup = TelegramInlineKeyboardMarkup([[InlineKeyboardButton(f"✅ تأیید قسمت {requested:02d}", callback_data="episode_single_confirm")],
+        markup = AdminInlineKeyboardMarkup([[InlineKeyboardButton(f"✅ تأیید قسمت {requested:02d}", callback_data="episode_single_confirm")],
                                                [InlineKeyboardButton("✏️ اصلاح دوباره", callback_data="episode_single_edit_number")],
                                                [InlineKeyboardButton("❌ لغو", callback_data="episode_single_cancel")]])
         await update.message.reply_text(f"شماره جدید برای فایل {pending.get('file_name') or ''}: قسمت {requested:02d}. تأیید می‌کنید؟", reply_markup=markup)
@@ -11051,7 +11066,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             report = "\n".join(lines)
             for start in range(0, len(report), 3500):
                 is_last_chunk = start + 3500 >= len(report)
-                markup = (TelegramInlineKeyboardMarkup([
+                markup = (AdminInlineKeyboardMarkup([
                     [InlineKeyboardButton("📚 مشاهده تاریخچه کامل و صفحه‌بندی‌شده", callback_data=f"customer_history_{target_uid}_0")],
                     [InlineKeyboardButton("🔎 جست‌وجوی مشتری دیگر", callback_data="customer_lookup")],
                 ]) if is_last_chunk else None)
@@ -11114,13 +11129,13 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             try:
                 await context.bot.edit_message_text(
                     chat_id=int(chat_id), message_id=int(message_id),
-                    text=result_text, reply_markup=TelegramInlineKeyboardMarkup(buttons)
+                    text=result_text, reply_markup=AdminInlineKeyboardMarkup(buttons)
                 )
             except Exception:
                 log.exception("Could not update view-series search message")
-                await update.message.reply_text(result_text, reply_markup=TelegramInlineKeyboardMarkup(buttons))
+                await update.message.reply_text(result_text, reply_markup=AdminInlineKeyboardMarkup(buttons))
         else:
-            await update.message.reply_text(result_text, reply_markup=TelegramInlineKeyboardMarkup(buttons))
+            await update.message.reply_text(result_text, reply_markup=AdminInlineKeyboardMarkup(buttons))
         return
 
     if state in ("archive_edit_name", "archive_edit_price"):
@@ -11276,7 +11291,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         for index, chunk in enumerate(chunks):
             await update.message.reply_text(
                 chunk,
-                reply_markup=(TelegramInlineKeyboardMarkup([
+                reply_markup=(AdminInlineKeyboardMarkup([
                     [InlineKeyboardButton("✅ تأیید و اعمال قیمت پایه", callback_data="series_episode_base_price_confirm"),
                      InlineKeyboardButton("لغو", callback_data="series_episode_base_price_cancel")]
                 ]) if index == len(chunks) - 1 else None)
@@ -11607,7 +11622,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     update, context,
                     f"⚠️ این نام قبلاً برای سریال «{duplicate['name']}» ثبت شده است.\\n"
                     "لطفاً نام دیگری وارد کنید؛ هنوز هیچ سریال یا فایلی ثبت نشده است.",
-                    reply_markup=TelegramInlineKeyboardMarkup([
+                    reply_markup=AdminInlineKeyboardMarkup([
                         [InlineKeyboardButton("🔙 بازگشت به مدیریت سریال‌ها", callback_data="admin_sec_series")],
                         [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
                     ])
@@ -11625,7 +11640,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update_series_flow_prompt(
                 update, context,
                 f"تعداد کل قسمت‌های این سریال را وارد کنید. قیمت پیشنهادی بر اساس قیمت پایه فعلی هر قسمت ({money(get_series_episode_base_price())}) محاسبه می‌شود.",
-                reply_markup=TelegramInlineKeyboardMarkup([
+                reply_markup=AdminInlineKeyboardMarkup([
                     [InlineKeyboardButton("🔙 بازگشت به نام سریال", callback_data="series_name_prompt")],
                     [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
                     [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")],
@@ -11647,7 +11662,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update_series_flow_prompt(
             update, context,
             f"تعداد قسمت‌ها: {count}\nقیمت پیشنهادی خودکار: {money(proposed)} تومان\n\nقیمت خودکار تأیید می‌شود یا قیمت دستی وارد می‌کنید؟",
-            reply_markup=TelegramInlineKeyboardMarkup([
+            reply_markup=AdminInlineKeyboardMarkup([
                 [InlineKeyboardButton("✅ تأیید قیمت خودکار", callback_data="series_price_auto")],
                 [InlineKeyboardButton("✏️ تعیین قیمت دستی", callback_data="series_price_manual")],
                 [InlineKeyboardButton("🔙 بازگشت به تعداد قسمت‌ها", callback_data="series_episode_count_prompt")],
@@ -11672,7 +11687,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update_series_flow_prompt(
                 update, context,
                 f"⚠️ سریال «{duplicate['name']}» قبلاً ثبت شده است؛ ثبت مجدد انجام نشد.",
-                reply_markup=TelegramInlineKeyboardMarkup([
+                reply_markup=AdminInlineKeyboardMarkup([
                     [InlineKeyboardButton("🔙 بازگشت به نام سریال", callback_data="series_name_prompt")],
                     [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
                 ])
@@ -11686,7 +11701,7 @@ async def admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         db.commit()
         await deliver_new_content_to_active_vips(context, int(cur.lastrowid))
         await update_series_flow_prompt(update, context, f"✅ سریال ثبت شد.\nتعداد قسمت برنامه‌ریزی‌شده: {count}\nقیمت دستی ثبت‌شده: {money(price)} تومان.",
-                                        reply_markup=TelegramInlineKeyboardMarkup([
+                                        reply_markup=AdminInlineKeyboardMarkup([
                                             [InlineKeyboardButton("⚙️ پنل مدیریت", callback_data="admin")],
                                             [InlineKeyboardButton("🏠 منوی اصلی", callback_data="home")],
                                         ]))
@@ -11815,7 +11830,7 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await msg.reply_text(
                 "⚠️ فایل پشتیبان سالم است. با تأیید، اطلاعات فعلی پایگاه داده با این نسخه جایگزین می‌شود. "
                 "پیش از جایگزینی یک نسخه ایمنی از پایگاه داده فعلی تهیه خواهد شد. آیا ادامه می‌دهید؟",
-                reply_markup=TelegramInlineKeyboardMarkup([
+                reply_markup=AdminInlineKeyboardMarkup([
                     [InlineKeyboardButton("♻️ تأیید و بازیابی", callback_data="admin_restore_confirm")],
                     [InlineKeyboardButton("لغو", callback_data="admin")],
                 ])

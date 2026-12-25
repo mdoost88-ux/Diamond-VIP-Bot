@@ -5006,12 +5006,21 @@ def _media_identity(msg):
 def _episode_batch_preview(state):
     parent_name = state.get("parent_name", "سریال")
     items = state.get("combined", [])
+    is_collecting = bool(state.get("is_collecting"))
+    received_count = int(state.get("received_count", 0))
+    expected_count = int(state.get("expected_count", received_count))
+    is_complete = received_count >= expected_count
     new_items = [x for x in items if x.get("kind") == "new"]
     duplicate_items = [x for x in items if x.get("kind") == "duplicate"]
-    pending_items = [x for x in items if x.get("kind") == "pending_saved"]
+    pending_items = [x for x in items if x.get("kind") in ("pending_saved", "duplicate_number", "invalid")]
     changed_rows = [x for x in items if x.get("kind") == "existing" and x.get("old_number") != x.get("new_number")]
     unnamed = [x for x in new_items if not str(x.get("episode_name") or "").strip()]
-    lines = [f"📺 پیش‌نمایش فایل‌های سریال «{parent_name}»", "", "فهرست وضعیت فایل‌ها:"]
+    lines = [f"📺 پیش‌نمایش فایل‌های سریال «{parent_name}»"]
+    if is_collecting:
+        lines += [f"📥 فایل‌های دریافت‌شده: {received_count} از {expected_count}",
+                  f"باقی‌مانده: {max(0, expected_count - received_count)}",
+                  "⏳ دریافت هنوز باز است؛ با رسیدن هر فایل، همین پیش‌نمایش به‌روز می‌شود.", ""]
+    lines.append("فهرست وضعیت فایل‌ها:")
     for item in sorted(items, key=lambda x: int(x.get("new_number", 0))):
         if item.get("kind") == "existing":
             label = f"نام فعلی: {item.get('old_name') or 'بدون نام'}"
@@ -5039,21 +5048,25 @@ def _episode_batch_preview(state):
             lines.append(f"• {file_label} — {item.get('invalid_reason') or 'نیازمند بررسی مدیر'}")
     lines.append("شماره فایل‌های قابل تشخیص فقط از نام همان فایل خوانده می‌شود؛ ترتیب آپلود در شماره‌گذاری دخالتی ندارد.")
     keyboard = []
-    for item in new_items:
-        idx = int(item["batch_index"])
-        current_name = str(item.get("episode_name") or "").strip()
-        caption = f"✏️ ویرایش نام قسمت {idx + 1}: {current_name or 'وارد نشده'}"
-        keyboard.append([InlineKeyboardButton(caption[:60], callback_data=f"episode_batch_name_{idx}")])
-    for item in pending_items:
-        # Only expose the direct-delete action for a pending row created by
-        # this upload. A pre-existing archive row must never be deleted here.
-        if item.get("pending_created"):
-            idx = int(item.get("batch_index", 0))
-            keyboard.append([InlineKeyboardButton(
-                f"🗑 حذف فایل نامشخص {idx + 1}",
-                callback_data=f"episode_batch_delete_pending_{idx}"
-            )])
-    if new_items and not unnamed:
+    if not is_collecting or is_complete:
+        for item in new_items:
+            idx = int(item["batch_index"])
+            current_name = str(item.get("episode_name") or "").strip()
+            caption = f"✏️ ویرایش نام قسمت {idx + 1}: {current_name or 'وارد نشده'}"
+            keyboard.append([InlineKeyboardButton(caption[:60], callback_data=f"episode_batch_name_{idx}")])
+        for item in pending_items:
+            # Only expose the direct-delete action for a pending row created by
+            # this upload. A pre-existing archive row must never be deleted here.
+            if item.get("kind") == "pending_saved" and item.get("pending_created"):
+                idx = int(item.get("batch_index", 0))
+                keyboard.append([InlineKeyboardButton(
+                    f"🗑 حذف فایل نامشخص {idx + 1}",
+                    callback_data=f"episode_batch_delete_pending_{idx}"
+                )])
+    if is_collecting and not is_complete:
+        keyboard.append([InlineKeyboardButton("⏹ پایان دریافت و بررسی فایل‌های رسیده", callback_data="episode_batch_finish_received")])
+        keyboard.append([InlineKeyboardButton("🔄 نمایش وضعیت صف دریافت", callback_data="episode_batch_queue_status")])
+    elif new_items and not unnamed:
         keyboard.append([InlineKeyboardButton("✅ تأیید و ذخیره فایل‌های جدید", callback_data="episode_batch_confirm")])
     if pending_items:
         keyboard.append([InlineKeyboardButton("🔢 باز کردن آرشیو برای تعیین شماره فایل‌های محفوظ‌شده", callback_data=f"archive_open_{int(state['parent_id'])}")])
@@ -5061,7 +5074,7 @@ def _episode_batch_preview(state):
     return "\n".join(lines), TelegramInlineKeyboardMarkup(keyboard)
 
 
-async def _finish_episode_batch_job(context: ContextTypes.DEFAULT_TYPE, user_id=None, chat_id=None):
+async def _finish_episode_batch_job(context: ContextTypes.DEFAULT_TYPE, user_id=None, chat_id=None, preview_only=False):
     if user_id is None or chat_id is None:
         data = context.job.data or {}
         user_id, chat_id = data.get("user_id"), data.get("chat_id")
@@ -5071,11 +5084,12 @@ async def _finish_episode_batch_job(context: ContextTypes.DEFAULT_TYPE, user_id=
         return
     received_count = len(collecting.get("items", []))
     expected_count = int(collecting.get("expected_count", received_count))
-    if received_count < expected_count and not collecting.get("publish_received"):
+    if received_count < expected_count and not collecting.get("publish_received") and not preview_only:
         return
     status_message_id = collecting.get("status_message_id")
     status_chat_id = collecting.get("status_chat_id", chat_id)
-    user_data.pop("episode_batch_collect", None)
+    if not preview_only:
+        user_data.pop("episode_batch_collect", None)
     parent_id = collecting.get("parent_id")
     parent = db.execute(
         "SELECT id,name,planned_episode_count FROM products WHERE id=? AND category='series' AND active=1 AND deleted_at IS NULL",
@@ -5158,24 +5172,29 @@ async def _finish_episode_batch_job(context: ContextTypes.DEFAULT_TYPE, user_id=
     # Files without a reliable number, and files whose suggested number is
     # occupied, are durably kept in the selected series as inactive pending rows.
     pending_saved = []
-    for item in combined:
-        if item.get("kind") in ("invalid", "duplicate_number"):
-            source = uploaded[int(item["batch_index"])]
-            pending_id, created = _save_pending_episode(
-                int(parent_id), source["file_id"], source["file_type"], source.get("file_unique_id"),
-                source.get("file_name"), source["source_chat_id"], source["message_id"])
-            item["pending_product_id"] = pending_id
-            item["kind"] = "pending_saved"
-            item["pending_created"] = created
-            pending_saved.append(item)
+    if not preview_only:
+        for item in combined:
+            if item.get("kind") in ("invalid", "duplicate_number"):
+                source = uploaded[int(item["batch_index"])]
+                pending_id, created = _save_pending_episode(
+                    int(parent_id), source["file_id"], source["file_type"], source.get("file_unique_id"),
+                    source.get("file_name"), source["source_chat_id"], source["message_id"])
+                item["pending_product_id"] = pending_id
+                item["kind"] = "pending_saved"
+                item["pending_created"] = created
+                pending_saved.append(item)
     state = {"session_id": collecting.get("session_id"), "parent_id": int(parent_id), "parent_name": parent["name"],
+             "is_collecting": bool(preview_only),
              "pending_saved_count": len(pending_saved),
              "received_count": len(uploaded), "expected_count": int(collecting.get("expected_count", len(uploaded))),
              "existing_ids": [int(row["id"]) for row in existing],
              "existing_snapshot": [(int(row["id"]), _episode_display_number(row), str(row["name"] or ""), str(row["file_name"] or "")) for row in existing],
              "combined": combined}
     user_data["episode_batch_state"] = state
-    user_data["admin_state"] = None
+    if not preview_only:
+        user_data["admin_state"] = None
+    else:
+        user_data["admin_state"] = "episode_batch_collect"
     text_value, markup = _episode_batch_preview(state)
     # Preview must replace the original upload-status message. Never send a
     # fallback message: that created duplicate screens and hid edit failures.
@@ -5205,11 +5224,16 @@ async def _finish_episode_batch_job(context: ContextTypes.DEFAULT_TYPE, user_id=
                   collecting.get("session_id"))
     if not preview_sent:
         try:
-            await context.bot.send_message(
+            sent_preview = await context.bot.send_message(
                 chat_id=status_chat_id or chat_id,
                 text=text_value,
                 reply_markup=markup
             )
+            if preview_only:
+                collecting["status_chat_id"] = sent_preview.chat_id
+                collecting["status_message_id"] = sent_preview.message_id
+                user_data["episode_batch_collect"] = collecting
+                _save_episode_batch_status_reference(collecting)
         except Exception:
             log.exception(
                 "Could not send fallback episode batch preview "
@@ -11920,8 +11944,16 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # not immediately overwrite it before the admin's client displays it.
         if getattr(msg, "media_group_id", None):
             await asyncio.sleep(0.75)
-        # Keep the completed count visible until the admin explicitly opens
-        # the preview; otherwise the final status can disappear immediately.
+        # Show a live preview after each intermediate file. The preview-only
+        # path does not close the collecting session or persist pending rows;
+        # the normal finalizer runs only when the requested count is complete.
+        await _finish_episode_batch_job(
+            context, sender_id, msg.chat_id, preview_only=(received < expected)
+        )
+        # Telegram delivers album members as separate updates; leave a short
+        # render window so the administrator can see each intermediate count.
+        if getattr(msg, "media_group_id", None):
+            await asyncio.sleep(0.75)
         return
     if context.user_data.get("admin_state") == "archive_replace_file":
         episode_id = context.user_data.get("archive_product_id")

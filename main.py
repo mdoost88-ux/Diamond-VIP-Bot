@@ -5399,7 +5399,7 @@ async def _edit_episode_batch_status(bot, collecting, chat_id, text_value, marku
             "Episode batch status message ID is missing (chat_id=%s); no replacement was sent",
             target_chat_id
         )
-        return None
+        return "failed"
 
     for attempt in range(4):
         try:
@@ -5415,7 +5415,7 @@ async def _edit_episode_batch_status(bot, collecting, chat_id, text_value, marku
                 "(session=%s, chat_id=%s, message_id=%s, attempt=%s)",
                 collecting.get("session_id"), target_chat_id, message_id, attempt + 1
             )
-            return result
+            return "updated"
         except RetryAfter as exc:
             delay = getattr(exc, "retry_after", 1)
             if hasattr(delay, "total_seconds"):
@@ -5437,7 +5437,7 @@ async def _edit_episode_batch_status(bot, collecting, chat_id, text_value, marku
                     "(chat_id=%s, message_id=%s)",
                     target_chat_id, message_id
                 )
-                return None
+                return "unchanged"
             transient = any(token in str(exc).lower() for token in
                             ("timed out", "timeout", "network", "temporarily unavailable"))
             if transient and attempt < 3:
@@ -5447,13 +5447,13 @@ async def _edit_episode_batch_status(bot, collecting, chat_id, text_value, marku
                 "Could not update episode batch status (chat_id=%s, message_id=%s): %s",
                 target_chat_id, message_id, exc
             )
-            return None
+            return "failed"
     log.error(
         "Episode batch status update failed after 4 rate-limited attempts "
         "(chat_id=%s, message_id=%s)",
         target_chat_id, message_id
     )
-    return None
+    return "failed"
 
 
 async def refresh_episode_batch_statuses(context: ContextTypes.DEFAULT_TYPE):
@@ -11912,7 +11912,7 @@ async def admin_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "Episode batch progress render completed "
             "(session=%s, message=%s, received=%s, expected=%s, edit_result=%s, edit_ms=%.1f)",
             session_id, msg.message_id, received, expected,
-            "returned" if status_edit_result is not None else "no-op-or-failed",
+            status_edit_result,
             (_db_time.monotonic() - status_edit_started) * 1000
         )
         # Telegram delivers album members as separate updates. Leave a short

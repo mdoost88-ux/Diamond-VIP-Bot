@@ -3029,12 +3029,11 @@ def record_vip_series_start(user_id, series_id, episode_id=None, at_time=None):
 
 
 def vip_series_earned_in_active_period(user_id, series_id, at_time=None):
-    """Check when the series itself (or, for migrated legacy contracts, an episode) was published.
+    """Return whether the series or any available episode was published during this VIP period.
 
-    Periods migrated from the previous subscription system retain their former
-    publication rule. New-policy periods earn automatic access only when the
-    series itself is published during that period; a new episode of an older
-    series does not create a new automatic series entitlement.
+    A qualifying episode of an already-running series earns the complete series
+    from episode one; the period progress ledger preserves delivery through
+    completion even when the subscription expires.
     """
     at_time = at_time or now()
     period = current_vip_period(user_id, at_time)
@@ -3046,31 +3045,26 @@ def vip_series_earned_in_active_period(user_id, series_id, at_time=None):
         return False
     if period:
         start = period["start_date"]
-        # The migration and manual-review sources represent contracts created
-        # under the previous program; do not silently change their entitlement rules.
-        preserve_legacy_rule = str(period["source"] or "migration") not in ("purchase_v2", "manual_v2")
     elif sub:
-        # Accounts without a period ledger are also legacy contracts.
+        # Accounts without a period ledger are legacy contracts.
         start = sub["start_date"]
-        preserve_legacy_rule = True
     else:
         return False
 
+    # A series earns VIP access when either the series itself OR any of its
+    # episodes is published during the subscriber's valid period. This applies
+    # to new and migrated contracts alike: an episode released from an older,
+    # already-ongoing series earns the whole series from episode one, with
+    # future episodes continuing through the period-scoped grace ledger.
     end = stamp(at_time)
-    if preserve_legacy_rule:
-        row = db.execute("""SELECT 1 FROM products s
-            WHERE s.id=? AND s.category='series' AND s.active=1 AND s.deleted_at IS NULL
-            AND s.published_at IS NOT NULL AND s.published_at>=? AND s.published_at<=?
-            UNION ALL
-            SELECT 1 FROM products e WHERE e.parent_id=? AND e.category='episode'
-            AND e.active=1 AND e.deleted_at IS NULL AND e.file_id IS NOT NULL
-            AND e.published_at IS NOT NULL AND e.published_at>=? AND e.published_at<=?
-            LIMIT 1""", (int(series_id), start, end, int(series_id), start, end)).fetchone()
-    else:
-        row = db.execute("""SELECT 1 FROM products s
-            WHERE s.id=? AND s.category='series' AND s.active=1 AND s.deleted_at IS NULL
-            AND s.published_at IS NOT NULL AND s.published_at>=? AND s.published_at<=?
-            LIMIT 1""", (int(series_id), start, end)).fetchone()
+    row = db.execute("""SELECT 1 FROM products s
+        WHERE s.id=? AND s.category='series' AND s.active=1 AND s.deleted_at IS NULL
+        AND s.published_at IS NOT NULL AND s.published_at>=? AND s.published_at<=?
+        UNION ALL
+        SELECT 1 FROM products e WHERE e.parent_id=? AND e.category='episode'
+        AND e.active=1 AND e.deleted_at IS NULL AND e.file_id IS NOT NULL
+        AND e.published_at IS NOT NULL AND e.published_at>=? AND e.published_at<=?
+        LIMIT 1""", (int(series_id), start, end, int(series_id), start, end)).fetchone()
     return bool(row)
 
 
@@ -4060,12 +4054,76 @@ async def deliver_new_content_to_active_vips(context, product_id, notify_admin=T
 
 
 async def retry_vip_deliveries(context: ContextTypes.DEFAULT_TYPE):
-    """Retry pending deliveries; expired users may receive only series already earned during VIP."""
+    """Retry pending/failed deliveries and re-evaluate skipped series for active VIP periods."""
     rows = db.execute("""SELECT user_id,product_id FROM vip_deliveries
         WHERE status IN ('pending','failed') AND retry_count < 8
         AND (retry_at IS NULL OR retry_at<=?) ORDER BY created_at LIMIT 50""", (stamp(),)).fetchall()
     for row in rows:
         await process_vip_delivery(context, row["user_id"], row["product_id"])
+
+    # Older releases could incorrectly mark an ongoing series as skipped when
+    # only the series' original publication date was checked. Re-evaluate these
+    # records for every currently active subscriber using the corrected rule.
+    # Earned access is recorded before retrying so it survives subscription expiry.
+    current_stamp = stamp()
+    skipped_rows = db.execute("""SELECT d.user_id,d.product_id FROM vip_deliveries d
+        JOIN subscriptions sub ON sub.user_id=d.user_id AND sub.status='active'
+        WHERE d.status='skipped'
+          AND NOT EXISTS (
+              SELECT 1 FROM vip_migration_review mr
+              WHERE mr.user_id=d.user_id AND mr.blocks_access=1 AND mr.resolved_at IS NULL
+          )
+          AND (
+            EXISTS (
+                SELECT 1 FROM vip_subscription_periods p
+                WHERE p.user_id=d.user_id AND p.start_date<=? AND p.end_date>?
+                  AND (
+                    EXISTS (SELECT 1 FROM products s WHERE s.id=d.product_id
+                        AND s.category='series' AND s.active=1 AND s.deleted_at IS NULL
+                        AND s.published_at IS NOT NULL
+                        AND s.published_at>=p.start_date AND s.published_at<=?)
+                    OR EXISTS (SELECT 1 FROM products e WHERE e.parent_id=d.product_id
+                        AND e.category='episode' AND e.active=1 AND e.deleted_at IS NULL
+                        AND e.file_id IS NOT NULL AND e.published_at IS NOT NULL
+                        AND e.published_at>=p.start_date AND e.published_at<=?)
+                  )
+            )
+            OR (
+                NOT EXISTS (SELECT 1 FROM vip_subscription_periods p WHERE p.user_id=d.user_id)
+                AND sub.start_date<=? AND sub.end_date>?
+                AND (
+                    EXISTS (SELECT 1 FROM products s WHERE s.id=d.product_id
+                        AND s.category='series' AND s.active=1 AND s.deleted_at IS NULL
+                        AND s.published_at IS NOT NULL
+                        AND s.published_at>=sub.start_date AND s.published_at<=?)
+                    OR EXISTS (SELECT 1 FROM products e WHERE e.parent_id=d.product_id
+                        AND e.category='episode' AND e.active=1 AND e.deleted_at IS NULL
+                        AND e.file_id IS NOT NULL AND e.published_at IS NOT NULL
+                        AND e.published_at>=sub.start_date AND e.published_at<=?)
+                )
+            )
+          )
+        ORDER BY d.created_at LIMIT 50""",
+        (current_stamp, current_stamp, current_stamp, current_stamp,
+         current_stamp, current_stamp, current_stamp, current_stamp)).fetchall()
+    for row in skipped_rows:
+        user_id, series_id = int(row["user_id"]), int(row["product_id"])
+        at_time = now()
+        if (is_subscription_suspended(user_id) or vip_migration_access_blocked(user_id)
+                or not subscription_is_valid(user_id, at_time)
+                or not vip_series_auto_eligible(user_id, series_id, at_time)):
+            continue
+        if not record_vip_series_start(user_id, series_id, at_time=at_time):
+            continue
+        changed = db.execute(
+            "UPDATE vip_deliveries SET status='pending',error=NULL,retry_at=NULL,retry_count=0 "
+            "WHERE user_id=? AND product_id=? AND status='skipped'",
+            (user_id, series_id)
+        )
+        db.commit()
+        if changed.rowcount == 1:
+            await process_vip_delivery(context, user_id, series_id)
+
     episode_rows = db.execute(
         "SELECT user_id,episode_id FROM vip_episode_deliveries WHERE status IN ('pending','failed') "
         "ORDER BY created_at LIMIT 50"

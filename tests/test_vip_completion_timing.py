@@ -96,14 +96,14 @@ class VipCompletionTimingTests(unittest.TestCase):
         self.assertTrue(eligible)
         self.assertTrue(earned)
 
-    def test_new_purchase_period_does_not_auto_qualify_old_series_for_new_episode(self):
+    def test_new_purchase_period_auto_qualifies_old_series_when_episode_is_published(self):
         eligible, earned = self.eligible(
             "purchase_v2",
             series_published_at="2026-12-08T09:00:00+00:00",
             episode_published_at="2026-12-08T10:10:00+00:00",
         )
-        self.assertFalse(eligible)
-        self.assertFalse(earned)
+        self.assertTrue(eligible)
+        self.assertTrue(earned)
 
     def test_existing_purchase_contract_keeps_old_episode_publication_rule(self):
         eligible, earned = self.eligible(
@@ -123,14 +123,14 @@ class VipCompletionTimingTests(unittest.TestCase):
         self.assertTrue(eligible)
         self.assertTrue(earned)
 
-    def test_new_manual_contract_uses_new_series_publication_rule(self):
+    def test_new_manual_contract_auto_qualifies_old_series_when_episode_is_published(self):
         eligible, earned = self.eligible(
             "manual_v2",
             series_published_at="2026-12-08T09:00:00+00:00",
             episode_published_at="2026-12-08T10:10:00+00:00",
         )
-        self.assertFalse(eligible)
-        self.assertFalse(earned)
+        self.assertTrue(eligible)
+        self.assertTrue(earned)
 
     def test_migrated_previous_contract_keeps_old_episode_publication_rule(self):
         eligible, earned = self.eligible(
@@ -350,6 +350,71 @@ class VipAccessTimingGateTests(unittest.TestCase):
         self.assertFalse(result)
         self.assertEqual(recorded, [])
 
+
+
+class SkippedVipDeliveryReconciliationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_active_eligible_skipped_series_are_requeued_and_earned(self):
+        class Cursor:
+            def __init__(self, rows=None, rowcount=0):
+                self.rows = rows or []
+                self.rowcount = rowcount
+            def fetchall(self):
+                return self.rows
+
+        class FakeDB:
+            def __init__(self):
+                self.updates = []
+            def execute(self, sql, params=()):
+                if "FROM vip_deliveries" in sql and "d.status='skipped'" in sql:
+                    return Cursor([
+                        {"user_id": 42, "product_id": 7},
+                        {"user_id": 43, "product_id": 8},
+                    ])
+                if "FROM vip_deliveries" in sql:
+                    return Cursor([])
+                if "FROM vip_episode_deliveries" in sql:
+                    return Cursor([])
+                if "UPDATE vip_deliveries SET status='pending'" in sql:
+                    self.updates.append(params)
+                    return Cursor(rowcount=1)
+                raise AssertionError(f"Unexpected SQL: {sql}")
+            def commit(self):
+                pass
+
+        db = FakeDB()
+        recorded = []
+        processed = []
+
+        async def process(_context, user_id, series_id):
+            processed.append((user_id, series_id))
+
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        node = next(
+            item for item in tree.body
+            if isinstance(item, ast.AsyncFunctionDef)
+            and item.name == "retry_vip_deliveries"
+        )
+        namespace = {
+            "ContextTypes": type("ContextTypes", (), {"DEFAULT_TYPE": object}),
+            "db": db,
+            "stamp": lambda value=None: "2026-12-08T10:30:00+00:00",
+            "now": lambda: datetime.fromisoformat("2026-12-08T10:30:00+00:00"),
+            "is_subscription_suspended": lambda user_id: False,
+            "vip_migration_access_blocked": lambda user_id: False,
+            "subscription_is_valid": lambda user_id, at_time=None: user_id == 42,
+            "vip_series_auto_eligible": lambda user_id, series_id, at_time=None: user_id == 42,
+            "record_vip_series_start": lambda user_id, series_id, at_time=None: (
+                recorded.append((user_id, series_id)) or True
+            ),
+            "process_vip_delivery": process,
+            "deliver_new_content_to_active_vips": process,
+        }
+        exec(compile(ast.Module(body=[node], type_ignores=[]), str(SOURCE), "exec"), namespace)
+        await namespace["retry_vip_deliveries"](object())
+
+        self.assertEqual(recorded, [(42, 7)])
+        self.assertEqual(db.updates, [(42, 7)])
+        self.assertEqual(processed, [(42, 7)])
 
 
 class PostExpiryPurchaseUiTests(unittest.TestCase):

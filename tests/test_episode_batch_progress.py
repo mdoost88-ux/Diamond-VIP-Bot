@@ -1218,6 +1218,8 @@ class AutomaticPerFilePreviewTests(unittest.TestCase):
         ]
         self.assertIn("episode_batch_confirm", callbacks)
         self.assertNotIn("episode_batch_finish_received", callbacks)
+        self.assertIn("فایل‌های دریافت‌شده: 5 از 5", _text)
+        self.assertIn("باقی‌مانده: 0", _text)
 
     def test_admin_media_requests_preview_only_for_intermediate_files(self):
         tree = ast.parse(SOURCE.read_text(encoding="utf-8"))

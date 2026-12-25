@@ -3,6 +3,7 @@ import ast
 import asyncio
 import logging
 import sqlite3
+import time as _db_time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -430,6 +431,7 @@ def load_admin_media_upload_branch(db):
 
     namespace.update({
         "db": db,
+        "_db_time": _db_time,
         "_media_identity": lambda msg: (
             msg.document.file_id,
             "document",

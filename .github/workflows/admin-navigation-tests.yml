@@ -1,0 +1,29 @@
+name: Admin Navigation Regression Tests
+
+on:
+  push:
+    branches:
+      - fix/admin-inline-navigation-fallback
+    paths:
+      - "main.py"
+      - "tests/test_global_navigation_footer.py"
+      - "tests/test_quiet_admin_navigation_receipt.py"
+      - ".github/workflows/admin-navigation-tests.yml"
+
+jobs:
+  admin-navigation-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Test global navigation
+        run: python -m unittest discover -s tests -p "test_global_navigation_footer.py" -v
+
+      - name: Test admin navigation and receipt archive
+        run: python -m unittest discover -s tests -p "test_quiet_admin_navigation_receipt.py" -v

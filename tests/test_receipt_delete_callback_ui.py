@@ -21,7 +21,7 @@ class ReceiptDeleteCallbackUiTests(unittest.TestCase):
             and "receipt_delete_confirm_" in ast.unparse(node.test)
         )
         block = ast.get_source_segment(source, target)
-        self.assertIn("TelegramInlineKeyboardMarkup", block)
+        self.assertIn("AdminInlineKeyboardMarkup", block)
         self.assertIn("raw_q.message.edit_text", block)
         self.assertIn("raw_q.message.reply_text", block)
         self.assertIn("except Exception", block)

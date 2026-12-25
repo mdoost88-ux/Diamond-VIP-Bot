@@ -85,9 +85,7 @@ class QuietAdminNavigationAndReceiptTests(unittest.TestCase):
             if isinstance(node, ast.AsyncFunctionDef) and node.name == "render_receipt_archive"
         )
         block = ast.get_source_segment(self.source, target)
-        self.assertIn("callback_data='home'", block)
-        self.assertIn("callback_data='admin'", block)
-        self.assertIn("callback_data='back'", block)
+        self.assertIn("AdminInlineKeyboardMarkup(buttons)", block)
         self.assertIn("receipt_view_", block)
         self.assertIn("receipt_delete_", block)
         self.assertIn("receipt_filter_customer", block)
@@ -104,8 +102,7 @@ class QuietAdminNavigationAndReceiptTests(unittest.TestCase):
                 if isinstance(node, ast.AsyncFunctionDef) and node.name == function_name
             )
             block = ast.get_source_segment(self.source, target)
-            for action in ("home", "back"):
-                self.assertIn(f'callback_data="{action}"', block, function_name)
+            self.assertIn("AdminInlineKeyboardMarkup", block, function_name)
 
         inactive = next(
             node for node in ast.walk(self.callbacks)

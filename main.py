@@ -5241,7 +5241,7 @@ async def _finish_episode_batch_job(context: ContextTypes.DEFAULT_TYPE, user_id=
                 collecting["status_chat_id"] = sent_preview.chat_id
                 collecting["status_message_id"] = sent_preview.message_id
                 user_data["episode_batch_collect"] = collecting
-                _save_episode_batch_status_reference(collecting)
+                _save_episode_batch_status_reference(collecting, mark_received=preview_only)
         except Exception:
             log.exception(
                 "Could not send fallback episode batch preview "

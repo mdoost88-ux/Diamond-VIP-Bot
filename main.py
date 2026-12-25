@@ -3046,31 +3046,26 @@ def vip_series_earned_in_active_period(user_id, series_id, at_time=None):
         return False
     if period:
         start = period["start_date"]
-        # The migration and manual-review sources represent contracts created
-        # under the previous program; do not silently change their entitlement rules.
-        preserve_legacy_rule = str(period["source"] or "migration") not in ("purchase_v2", "manual_v2")
     elif sub:
-        # Accounts without a period ledger are also legacy contracts.
+        # Accounts without a period ledger are legacy contracts.
         start = sub["start_date"]
-        preserve_legacy_rule = True
     else:
         return False
 
+    # A series earns VIP access when either the series itself OR any of its
+    # episodes is published during the subscriber's valid period. This applies
+    # to new and migrated contracts alike: an episode released from an older,
+    # already-ongoing series earns the whole series from episode one, with
+    # future episodes continuing through the period-scoped grace ledger.
     end = stamp(at_time)
-    if preserve_legacy_rule:
-        row = db.execute("""SELECT 1 FROM products s
-            WHERE s.id=? AND s.category='series' AND s.active=1 AND s.deleted_at IS NULL
-            AND s.published_at IS NOT NULL AND s.published_at>=? AND s.published_at<=?
-            UNION ALL
-            SELECT 1 FROM products e WHERE e.parent_id=? AND e.category='episode'
-            AND e.active=1 AND e.deleted_at IS NULL AND e.file_id IS NOT NULL
-            AND e.published_at IS NOT NULL AND e.published_at>=? AND e.published_at<=?
-            LIMIT 1""", (int(series_id), start, end, int(series_id), start, end)).fetchone()
-    else:
-        row = db.execute("""SELECT 1 FROM products s
-            WHERE s.id=? AND s.category='series' AND s.active=1 AND s.deleted_at IS NULL
-            AND s.published_at IS NOT NULL AND s.published_at>=? AND s.published_at<=?
-            LIMIT 1""", (int(series_id), start, end)).fetchone()
+    row = db.execute("""SELECT 1 FROM products s
+        WHERE s.id=? AND s.category='series' AND s.active=1 AND s.deleted_at IS NULL
+        AND s.published_at IS NOT NULL AND s.published_at>=? AND s.published_at<=?
+        UNION ALL
+        SELECT 1 FROM products e WHERE e.parent_id=? AND e.category='episode'
+        AND e.active=1 AND e.deleted_at IS NULL AND e.file_id IS NOT NULL
+        AND e.published_at IS NOT NULL AND e.published_at>=? AND e.published_at<=?
+        LIMIT 1""", (int(series_id), start, end, int(series_id), start, end)).fetchone()
     return bool(row)
 
 
